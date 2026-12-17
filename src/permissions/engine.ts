@@ -1,37 +1,18 @@
 import {randomUUID} from 'node:crypto';
-import {readFile, realpath, rename, rm, writeFile} from 'node:fs/promises';
+import {readFile, rename, rm, writeFile} from 'node:fs/promises';
 import {isAbsolute, join, relative, sep} from 'node:path';
 import {z} from 'zod';
 import {withFileLock} from '../store/file-lock.js';
-import {StateFile} from '../config/model-preferences.js';
+import {canonicalPath, samePath} from '../config/project-data.js';
+import {DEFAULT_PERMISSION_MODE, permissionModeSchema, permissionRuleSchema, PermissionModeStore, UserRuleStore,
+  SKIPPED_CHECKS_REASON, type PermissionMode, type PermissionDecision, type PermissionRule, type PermissionScope, type NewPermissionRule, type PermissionChange} from './user-stores.js';
+export * from './user-stores.js';
 
 import {shellWords, shellImpact, shellCommands, routineShell} from './shell.js';
 import {readOnlyShell} from './read-only.js';
 import {RUNTIME_WRITE_DANGER, riskyPath} from './paths.js';
 import {isScratchpadPath} from '../kernel/scratchpad.js';
 export {shellWords} from './shell.js';
-export const permissionModeSchema = z.enum(['default', 'auto', 'creative']);
-/** Mode used when neither the config nor the project file names one. */
-export const DEFAULT_PERMISSION_MODE: z.infer<typeof permissionModeSchema> = 'auto';
-/** The rule reason recorded for every call of a run whose permission checks are skipped (`PermissionEngine.skipChecks`). */
-export const SKIPPED_CHECKS_REASON = 'Permission checks are skipped for this headless run (--dangerously-skip-permissions).';
-export const permissionScopeSchema = z.enum(['session', 'project', 'user']);
-export const permissionDecisionSchema = z.enum(['allow', 'ask', 'deny']);
-export const permissionRuleSchema = z.strictObject({
-  id: z.string().min(1), scope: permissionScopeSchema, decision: permissionDecisionSchema,
-  tool: z.string().regex(/^[a-zA-Z][a-zA-Z0-9_.:-]*$/), pattern: z.string().min(1).max(2000),
-  /** Evaluation statistics: how often this rule decided a call, and when last. Persisted for project and user rules. */
-  hits: z.number().int().min(0).optional(), lastHit: z.number().int().min(0).optional(),
-});
-export type PermissionRule = z.infer<typeof permissionRuleSchema>;
-export type PermissionScope = z.infer<typeof permissionScopeSchema>;
-export type PermissionDecision = z.infer<typeof permissionDecisionSchema>;
-export type PermissionMode = z.infer<typeof permissionModeSchema>;
-export type NewPermissionRule = Omit<PermissionRule, 'id' | 'hits' | 'lastHit'>;
-/** What changed in the authorization state; session-scoped changes name their session so other sessions can ignore them. */
-export type PermissionChange = {readonly scope: PermissionScope | 'mode'; readonly sessionId?: string};
-const modeFileSchema = z.strictObject({version: z.literal(1), mode: permissionModeSchema});
-const userFileSchema = z.strictObject({version: z.literal(1), rules: z.array(permissionRuleSchema)});
 export interface PermissionTarget {tool: string; paths: readonly string[]; risky: boolean; command?: string; effect?: 'read' | 'write' | 'unknown'; danger?: string;
   /** Set by the tools only when every path is a Markdown record of a memory folder (`paths.ts:isMemoryRecord()`); such a Write or Edit needs no approval in any mode. */
   memoryRecord?: true}
@@ -60,8 +41,9 @@ export class PermissionEngine {
   private readonly listeners = new Set<(change: PermissionChange) => void>();
   private readonly pendingHits = new Map<string, {hits: number; lastHit: number}>();
   private statsTimer: NodeJS.Timeout | undefined;
-  private readonly userStore?: StateFile<z.infer<typeof userFileSchema>>;
-  private readonly modeStore?: StateFile<z.infer<typeof modeFileSchema>>;
+  private readonly userStore: UserRuleStore | undefined;
+  private readonly modeStore: PermissionModeStore | undefined;
+  private readonly unsubscribe: (() => void)[] = [];
   subscribe(listener: (change: PermissionChange) => void): () => void {this.listeners.add(listener); return () => {this.listeners.delete(listener);};}
   private changed(change: PermissionChange): void {for (const listener of this.listeners) listener(change);}
   /**
@@ -97,29 +79,33 @@ export class PermissionEngine {
    * `modeFile` (`~/.logox/permission-mode.json`) remembers the mode the user chose, shared by every project; without it a chosen mode lasts for this engine only.
    * `mode` is the configured mode, used when nothing was remembered.
    */
-  constructor(readonly root: string, public mode: PermissionMode = DEFAULT_PERMISSION_MODE, private readonly file = join(root, '.logox', 'permissions.json'), userFile?: string, modeFile?: string) {
-    if (userFile) this.userStore = new StateFile(userFile, userFileSchema);
-    if (modeFile) this.modeStore = new StateFile(modeFile, modeFileSchema);
+  constructor(readonly root: string, public mode: PermissionMode = DEFAULT_PERMISSION_MODE, private readonly file = join(root, '.logox', 'permissions.json'), userFile?: string, modeFile?: string,
+    stores: {modeStore?: PermissionModeStore; userRuleStore?: UserRuleStore} = {}) {
+    this.userStore = stores.userRuleStore ?? (userFile ? new UserRuleStore(userFile) : undefined);
+    this.modeStore = stores.modeStore ?? (modeFile ? new PermissionModeStore(modeFile, mode) : undefined);
+    if (this.modeStore) this.unsubscribe.push(this.modeStore.subscribe(next => {
+      this.mode = next;
+      this.changed({scope: 'mode'});
+    }, () => this.guardMode?.()));
+    if (this.userStore) this.unsubscribe.push(this.userStore.subscribe(() => {
+      const before = this.policyKey();
+      this.put('user', this.drain(this.userStore!.get()));
+      if (this.policyKey() !== before) this.changed({scope: 'user'});
+    }));
+  }
+  dispose(): void {
+    for (const stop of this.unsubscribe.splice(0)) stop();
+    this.listeners.clear();
+    if (this.statsTimer) clearTimeout(this.statsTimer);
   }
   get userScopeAvailable(): boolean {return this.userStore !== undefined;}
   private async readProject() {
     let raw: string;
     try {raw = await readFile(this.file, 'utf8');} catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error;}
     const saved = z.strictObject({root: z.string(), rules: z.array(permissionRuleSchema)}).parse(JSON.parse(raw));
-    const currentRoot = await realpath(this.root);
-    const samePath = process.platform === 'win32'
-      ? saved.root.toLowerCase() === currentRoot.toLowerCase()
-      : saved.root === currentRoot;
-    if (!samePath || saved.rules.some(rule => rule.scope !== 'project')) throw new Error('Permission file project identity mismatch');
+    if (!samePath(saved.root, await canonicalPath(this.root)) || saved.rules.some(rule => rule.scope !== 'project')) throw new Error('Permission file project identity mismatch');
     if (new Set(saved.rules.map(rule => rule.id)).size !== saved.rules.length) throw new Error('Duplicate permission rule ID; original file preserved');
     return saved;
-  }
-  private async readUser(): Promise<PermissionRule[]> {
-    const saved = await this.userStore?.read();
-    if (!saved) return [];
-    if (saved.rules.some(rule => rule.scope !== 'user')) throw new Error('User permission file scope mismatch; original file preserved');
-    if (new Set(saved.rules.map(rule => rule.id)).size !== saved.rules.length) throw new Error('Duplicate permission rule ID; original file preserved');
-    return saved.rules;
   }
   private of(scope: PermissionScope, sessionId?: string): PermissionRule[] {
     return scope === 'session' ? this.rulesForSession(sessionId) : this.rules.filter(rule => rule.scope === scope);
@@ -134,10 +120,9 @@ export class PermissionEngine {
     this.rules = SCOPE_ORDER.filter(item => item !== 'session').flatMap(item => merged.filter(rule => rule.scope === item));
   }
   async load(): Promise<void> {
-    const saved = await this.readProject(), user = await this.readUser();
-    this.rules = [...saved?.rules ?? [], ...user];
-    const remembered = await this.modeStore?.read().catch(() => undefined);
-    if (remembered) this.mode = remembered.mode;
+    const [saved] = await Promise.all([this.readProject(), this.userStore?.load(), this.modeStore?.load()]);
+    this.rules = [...saved?.rules ?? [], ...this.userStore?.get() ?? []];
+    if (this.modeStore) this.mode = this.modeStore.get();
   }
   snapshot(sessionId?: string): readonly PermissionRule[] {
     return [...this.of('session', sessionId), ...this.of('project'), ...this.of('user')].map(rule => ({...rule}));
@@ -147,26 +132,21 @@ export class PermissionEngine {
     return JSON.stringify([this.mode, this.snapshot(sessionId).map(({id, scope, decision, tool, pattern}) => [id, scope, decision, tool, pattern])]);
   }
   /** Adds un-persisted hits to a copy of the stored rules; `applied` records how many were taken so concurrent hits are never lost. */
-  private drain(stored: readonly PermissionRule[], applied: Map<string, number>): PermissionRule[] {
+  private drain(stored: readonly PermissionRule[], applied?: Map<string, number>): PermissionRule[] {
     return stored.map(rule => {
       const pending = this.pendingHits.get(rule.id);
       if (!pending) return rule;
-      applied.set(rule.id, pending.hits);
+      applied?.set(rule.id, pending.hits);
       return {...rule, hits: (rule.hits ?? 0) + pending.hits, lastHit: Math.max(rule.lastHit ?? 0, pending.lastHit)};
     });
   }
-  private settle(applied: ReadonlyMap<string, number>, rules: PermissionRule[]): PermissionRule[] {
+  private settle(applied: ReadonlyMap<string, number>): void {
     for (const [id, count] of applied) {
       const pending = this.pendingHits.get(id);
       if (!pending) continue;
       pending.hits -= count;
       if (pending.hits <= 0) this.pendingHits.delete(id);
     }
-    // Hits that arrived while the write was in flight stay visible until the next flush.
-    return rules.map(rule => {
-      const rest = this.pendingHits.get(rule.id);
-      return rest ? {...rule, hits: (rule.hits ?? 0) + rest.hits, lastHit: Math.max(rule.lastHit ?? 0, rest.lastHit)} : rule;
-    });
   }
   /** Changes the rules of one scope. Persistent scopes re-read their file under its lock; `quiet` skips listeners (statistics are not an authorization change). */
   private mutate(scope: PermissionScope, change: (rules: PermissionRule[]) => PermissionRule[], options: {quiet?: boolean; sessionId?: string} = {}): Promise<void> {
@@ -177,14 +157,8 @@ export class PermissionEngine {
         const store = this.userStore;
         if (!store) throw new Error('The user rule scope is not available');
         const applied = new Map<string, number>();
-        let result: PermissionRule[] = [];
-        await store.update(current => {
-          applied.clear();
-          if (current?.rules.some(rule => rule.scope !== 'user')) throw new Error('User permission file scope mismatch; original file preserved');
-          result = change(this.drain(current?.rules ?? [], applied));
-          return {version: 1 as const, rules: result};
-        });
-        this.put('user', this.settle(applied, result));
+        await store.update(current => change(this.drain(current, applied)), () => this.settle(applied));
+        return; // The shared store publishes to every engine, including this one.
       } else {
         await withFileLock(this.file, async () => {
           const saved = await this.readProject();
@@ -193,11 +167,12 @@ export class PermissionEngine {
           if (JSON.stringify(next) !== JSON.stringify(saved?.rules ?? [])) {
             const temporary = this.file + '.' + randomUUID() + '.tmp';
             try {
-              await writeFile(temporary, JSON.stringify({root: await realpath(this.root), rules: next}, null, 2) + '\n', {flag: 'wx', mode: 0o600});
+              await writeFile(temporary, JSON.stringify({root: await canonicalPath(this.root), rules: next}, null, 2) + '\n', {flag: 'wx', mode: 0o600});
               await rename(temporary, this.file);
             } finally {await rm(temporary, {force: true});}
           }
-          this.put('project', this.settle(applied, next));
+          this.settle(applied);
+          this.put('project', this.drain(next));
         });
       }
       if (!options.quiet) {
@@ -226,8 +201,8 @@ export class PermissionEngine {
   async setMode(mode: PermissionMode): Promise<void> {
     const next = permissionModeSchema.parse(mode);
     const operation = this.queue.then(async () => {
+      if (this.modeStore) return this.modeStore.set(next);
       this.guardMode?.();
-      await this.modeStore?.save({version: 1, mode: next});
       this.mode = next;
       this.changed({scope: 'mode'});
     });

@@ -97,7 +97,7 @@ export interface ActorServicesOptions {
   cancelTool?(actorId: string, toolId?: string, reason?: string): {success: boolean; message: string};
   cancelActor?(actorId: string, scope: 'tool' | 'activity', toolId?: string, reason?: string, activityId?: string): {success: boolean; message: string};
   getSnapshot?(): RuntimeSnapshot;
-  projectDir?: string;
+  projectDir: string;
   coordinationPath?: string;
   requireIdle(): void;
   authorize?(call: ToolCall, context: ActorContext): Promise<boolean>;
@@ -410,7 +410,7 @@ export class ActorServices {
           if (!tasks.length) {applyBatch?.(); return {text: applyBatch ? resumedBatchResult(resumeBatch) : endedBatchResult(resumeBatch), isError: false};}
         }
         // The deterministic gates come first and are never skipped: no work files under `.logox/` and no concurrent overlapping `owns`.
-        const projectDir = this.options.projectDir ?? process.cwd();
+        const projectDir = this.options.projectDir;
         const reserved = reservedOwns(tasks, projectDir);
         if (reserved.length) return {text: reservedOwnsRefusal(reserved), isError: true};
         const conflicts = ownsConflicts(tasks, projectDir, graph);
@@ -536,7 +536,7 @@ export class ActorServices {
           for (const waiting of this.restartBlockers.values()) waiting.delete(activityId);
         }
         return {
-          text: paused.size === tasks.length ? resumedPausedResult(receipt) : dispatchedResult(receipt, group.batchId, [...dispatchNotes(tasks, this.options.projectDir ?? process.cwd()), ...liveOwnsNotes(tasks, snapshot?.activities.filter(activity => activity.sessionId === context.sessionId) ?? [], this.options.projectDir ?? process.cwd(), graph), ...resumeNotes, ...this.queuedNotes(receipt, snapshot), ...(planNote ? [planNote] : []), ...(reopened.length ? [nodesReopenedNote(reopened)] : [])], briefLine),
+          text: paused.size === tasks.length ? resumedPausedResult(receipt) : dispatchedResult(receipt, group.batchId, [...dispatchNotes(tasks, this.options.projectDir), ...liveOwnsNotes(tasks, snapshot?.activities.filter(activity => activity.sessionId === context.sessionId) ?? [], this.options.projectDir, graph), ...resumeNotes, ...this.queuedNotes(receipt, snapshot), ...(planNote ? [planNote] : []), ...(reopened.length ? [nodesReopenedNote(reopened)] : [])], briefLine),
           isError: false,
         };
       }
@@ -914,7 +914,7 @@ export class ActorServices {
       const round = (await this.options.journal.rounds(sessionId, ownerId, entries)).find(record => record.activityId === activityId);
       const source = this.origins.get(activityId) ?? origin;
       const memory = round?.memory, model = memory?.source;
-      return buildRuntimeRecord({actor: ownerId, cwd: this.options.projectDir ?? process.cwd(),
+      return buildRuntimeRecord({actor: ownerId, cwd: this.options.projectDir,
         messages: entries.filter(entry => entry.activityId === activityId).map(storedMessage),
         ownedFiles: source.ownedFiles, acceptance: source.acceptance,
         roundKnown: model === 'model' || model === 'runtime',

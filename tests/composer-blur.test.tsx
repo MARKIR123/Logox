@@ -24,7 +24,7 @@ function mount() {
   const previous = chalk.level; chalk.level = 3;
   const input = new Input(), output = new TerminalScreen();
   output.columns = 80; output.rows = 24;
-  const instance = renderTerminal(<App stage sessionId="s" store={store} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
+  const instance = renderTerminal(<App projectRoot={process.cwd()} stage sessionId="s" store={store} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, incrementalRendering: true, patchConsole: false, exitOnCtrlC: false});
   const settle = async (ms = 400) => {await delay(ms); await instance.waitUntilRenderFlush();};
   const key = async (text: string) => {input.write(text); await settle();};

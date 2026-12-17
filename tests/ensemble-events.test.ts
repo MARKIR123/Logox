@@ -28,7 +28,7 @@ async function fixture(execute: (prompt: string, context: ActorContext, services
     services.definition(context); await execute(prompt, context, services);
   }, {concurrency: 'actor', deliveries, member: owner => catalog.find(owner), handoff: result => services.handoff(result),
     settled: (activity, status) => services.settled(activity, status)});
-  services = new ActorServices({sessionId: 's', catalog, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
+  services = new ActorServices({projectDir: directory, sessionId: 's', catalog, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
     resources: new Resources(directory, {home: directory, boundary: directory}), getSnapshot: () => store.getSnapshot(),
     getActiveTask: owner => ensemble.getActiveTask(owner), canReceiveMessage: owner => ensemble.canReceiveMessage(owner),
     requireIdle() {}, enqueue: (owner, prompt, source, origin) => ensemble.dispatch(owner, prompt, source, origin),
@@ -107,7 +107,7 @@ test('an early Director wake still says which reports are outstanding', async ()
   const catalog = new ActorCatalog(directory, {home: directory}); await catalog.load();
   const journal = new Journal(join(directory, 'journal')), store = new RuntimeStore(), deliveries = new DeliveryQueue('s', journal);
   const wakes: string[] = [];
-  const services = new ActorServices({sessionId: 's', catalog, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
+  const services = new ActorServices({projectDir: directory, sessionId: 's', catalog, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
     resources: new Resources(directory, {home: directory, boundary: directory}), getSnapshot: () => store.getSnapshot(), requireIdle() {},
     enqueue: (_owner, prompt) => {wakes.push(prompt); return {activityId: 'wake-' + wakes.length, done: new Promise<void>(() => {}), cancel() {}} satisfies TaskHandle;}});
   try {
@@ -130,7 +130,7 @@ test('a wake with nothing held carries no outstanding line', async () => {
   const catalog = new ActorCatalog(directory, {home: directory}); await catalog.load();
   const journal = new Journal(join(directory, 'journal')), store = new RuntimeStore(), deliveries = new DeliveryQueue('s', journal);
   const wakes: string[] = [];
-  const services = new ActorServices({sessionId: 's', catalog, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
+  const services = new ActorServices({projectDir: directory, sessionId: 's', catalog, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
     resources: new Resources(directory, {home: directory, boundary: directory}), getSnapshot: () => store.getSnapshot(), requireIdle() {},
     enqueue: (_owner, prompt) => {wakes.push(prompt); return {activityId: 'wake', done: new Promise<void>(() => {}), cancel() {}};}});
   try {

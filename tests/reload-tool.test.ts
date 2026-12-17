@@ -32,7 +32,7 @@ const context: ActorContext = {sessionId: 's', ownerId: 'logox', activityId: 'ro
   say() {}, report() {}, record: async () => {}, permission: async () => false, ask: async () => ({status: 'cancelled', reason: 'test'})};
 
 test('Reload accepts only a direct authorized Director request, with no arguments', async () => {
-  const toolRegistry = new ToolRegistry();
+  const toolRegistry = new ToolRegistry(process.cwd());
   const requests: string[] = [], checks: string[] = [];
   let allow = false;
   const f = await delegationFixture(async () => {}, {toolRegistry,

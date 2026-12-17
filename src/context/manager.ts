@@ -6,7 +6,7 @@ import {createRuntimeContextMessage} from '../runtime/context-updates.js';
 import {normalizeMessages} from '../runtime/messages.js';
 import {inputMessage, storedImages} from '../runtime/provenance.js';
 import {Journal, storedMessage, type HistoryEntry, type TaskCheckpoint} from '../store/journal.js';
-import {digest, estimateMessage, estimateRequest, estimateText, TokenMeter, watermarks} from './budget.js';
+import {digest, prefixDigest, estimateMessage, estimateRequest, estimateText, TokenMeter, watermarks} from './budget.js';
 import {CacheClock} from './cache-clock.js';
 import type {CacheLifetime} from '../providers/cache.js';
 import {supersededReads} from './supersession.js';
@@ -51,7 +51,7 @@ export interface ContextOptions {
   /** The plan segments of the session (see `PlanSegments`); absent or failing: every fold rule that depends on them keeps its plan-less behaviour. */
   segments?(identity: Identity): PlanSegments | undefined | Promise<PlanSegments | undefined>;
   /** Working directory that relative `Read` paths resolve against when deciding which reads a later read supersedes; defaults to the process directory. */
-  cwd?: string;
+  cwd: string;
   /** Source of list prices for the cost stored with each turn's usage (see `cost.ts:costOf`). */
   pricing?: Parameters<typeof costOf>[1];
 }
@@ -362,13 +362,21 @@ export class ContextManager {
     const closed = rounds.filter(round => round.closed);
     const protectedPairs = new Set((policy.keep_recent_tools ? pairs.slice(-policy.keep_recent_tools) : []).map(pair => pair.resultIndex));
     const pairByCall = new Map(pairs.map(pair => [pair.call.id, pair]));
+    // The image check, token estimate and final request share the loaded view.
+    // Compaction candidates can change between estimates and must be projected anew.
+    let originalProjection: ModelMessage[] | undefined;
     const projected = (candidate: ContextState, end = entries.length): ModelMessage[] => {
+      const original = candidate === state && end === entries.length;
+      if (original && originalProjection) return originalProjection;
       // The saved cut omits completed thinking. Interrupted reasoning stays available for replay.
-      const raw = entries.map((entry, index) => {
-        const value = candidate.thinkingCut !== undefined && index < candidate.thinkingCut ? withoutThinking(message(entry)) : message(entry);
+      const raw = sourceMessages.map((source, index) => {
+        const value = candidate.thinkingCut !== undefined && index < candidate.thinkingCut ? withoutThinking(source) : source;
         return candidate.imageCut !== undefined && index < candidate.imageCut ? imagesAsText(value) : value;
       });
       for (const archive of candidate.archives) {
+        // An overview only replays discovery pairs and runtime context. LoadTools
+        // results already bypass archiving, so no archive paths are needed here.
+        if (candidate.memo && archive.resultIndex < candidate.memo.end) continue;
         const result = raw[archive.resultIndex], assistant = raw[archive.callIndex];
         if (result?.role !== 'tool' || assistant?.role !== 'assistant') throw new Error('Archive boundaries do not match messages');
         if (canonicalToolName(result.name) === 'LoadTools') continue;
@@ -440,7 +448,9 @@ export class ContextManager {
       }
       if (candidate.restored?.length && restoreAt !== undefined && end >= entries.length) output.splice(restoreAt, 0, {role: 'assistant', text: restoredFilesText(candidate.restored)});
       // Reasoning and signatures belong to the provider protocol; fold whole rounds without stripping required fields.
-      return normalizeMessages(withoutMemoryOnlyText(output));
+      const normalized = normalizeMessages(withoutMemoryOnlyText(output));
+      if (original) originalProjection = normalized;
+      return normalized;
     };
     const requestFor = (candidate: ContextState): ModelRequest => {
       const ledger = journal.path(identity.sessionId, identity.ownerId);
@@ -497,7 +507,7 @@ export class ContextManager {
     let expired: boolean | undefined;
     const cacheCold = () => expired ??= this.cacheExpired(identity, entries.findLast(entry => entry.role === 'assistant')?.time);
     // Reads a later read covers and this view does not yet show as tombstones. Never on an append-only protocol.
-    const cwd = this.options.cwd ?? process.cwd();
+    const cwd = this.options.cwd;
     const unseen = (value: ContextState): Record<string, string> => appendOnly ? {} :
       Object.fromEntries([...supersededReads(sourceMessages, cwd)].filter(([id]) => !value.superseded?.[id]));
     // A valid overview waits for the cache to expire. A routine fold would break the same prefix while it waits.
@@ -513,7 +523,7 @@ export class ContextManager {
           this.foldListener?.(identity, event, next);
         };
         const now = this.options.now?.() ?? Date.now();
-        const valid = fold.sourceLength <= entries.length && digest(entries.slice(0, fold.sourceLength)) === fold.sourceHash && (fold.end === entries.length || entries[fold.end]?.role === 'user') &&
+        const valid = fold.sourceLength <= entries.length && prefixDigest(entries, fold.sourceLength) === fold.sourceHash && (fold.end === entries.length || entries[fold.end]?.role === 'user') &&
           !(state.memo && state.memo.end >= fold.end) && !rounds.some(round => !round.closed && round.start < fold.end);
         if (!valid || !policy.cliff_compaction || this.options.peerWork?.(identity)) await settle('discarded', 'discarded');
         else if (!cacheCold()) waitingForExpiry = true;
@@ -734,7 +744,7 @@ export class ContextManager {
       const spans = view.rounds.filter(round => candidate.folded.includes(round.start));
       const folded = (index: number) => !!candidate.memo && index < candidate.memo.end || spans.some(round => index >= round.start && index < round.end);
       const archived = new Set(candidate.archives.map(archive => archive.resultIndex));
-      const paths = restoreCandidates(view.sourceMessages, this.options.cwd ?? process.cwd(), folded, (callId, index) => !archived.has(index) && !candidate.superseded?.[callId]);
+      const paths = restoreCandidates(view.sourceMessages, this.options.cwd, folded, (callId, index) => !archived.has(index) && !candidate.superseded?.[callId]);
       const {files, reads} = await snapshotFiles(paths, room);
       if (files.length) candidate.restored = files;
       return reads;

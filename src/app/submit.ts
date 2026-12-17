@@ -24,7 +24,8 @@ import type {CommandSurfaces} from '../commands/surfaces.js';
 import {loadConfig} from '../config/config.js';
 import {effortSchema} from '../config/model-preferences.js';
 import {markOnboardingDone, markOnboardingSkipped, ONBOARDING_VERSION} from '../config/onboarding-preferences.js';
-import {sanitizeUserName, saveUserName, setUserLabel, USER_NAME_MAX_CELLS} from '../config/user-profile.js';
+import type {UiPreferences} from '../config/ui-settings.js';
+import {sanitizeUserName, USER_NAME_MAX_CELLS} from '../config/user-profile.js';
 import type {ContextManager} from '../context/manager.js';
 import type {ResourceOptions, Resources} from '../resources/manager.js';
 import {reloadResources} from '../resources/reload.js';
@@ -74,7 +75,7 @@ export interface SubmitDeps {
   editFile?: ((path: string) => Promise<{readonly ok: boolean; readonly message: string}>) | undefined;
   /** The session's background Shell jobs behind `/jobs`. */
   shellJobs: ShellJobs;
-  profileReady: Promise<void>;
+  ui: UiPreferences;
   signal: AbortSignal;
   notice: Notice; receipt: Receipt;
   queryResult(owner: string, title: string, query: () => Promise<string | {text: string; lines: readonly ResultLine[]} | undefined>): Promise<void>;
@@ -90,7 +91,7 @@ export interface SubmitDeps {
 
 export function createSubmit(deps: SubmitDeps) {
   const {session, cwd, homeDir, state, env, resourceOptions, store, journal, surfaces, authentication, ensemble, permissions, tools, toolRegistry,
-    actors, actorServices, plans, resources, contexts, registry, modelPool, owners, memory, anamnesis, shellJobs, profileReady, signal, notice, receipt, queryResult, input, modelSelection,
+    actors, actorServices, plans, resources, contexts, registry, modelPool, owners, memory, anamnesis, shellJobs, ui, signal, notice, receipt, queryResult, input, modelSelection,
     providers, pages, buildContext, sessionCommand, requireIdle} = deps;
   const {beginTask, dispatchInput, ownerIsBusy} = input;
   const anamnesisCommand = createAnamnesisCommand({surfaces, anamnesis, registry, modelPool, receipt, env, ...(deps.editFile ? {editFile: deps.editFile} : {})});
@@ -191,7 +192,7 @@ export function createSubmit(deps: SubmitDeps) {
       }
       return;
     }
-    if (/^\/(new|resume|clear|rewind)(?:\s|$)/.test(text) && await sessionCommand(text)) return;
+    if (/^\/(new|resume|rename|clear|rewind)(?:\s|$)/.test(text) && await sessionCommand(text)) return;
     if (text === '/setup' || text === '/login' || text.startsWith('/login ')) {
       if (ensemble.isBusy()) throw new InputRejected('Tasks are running. Wait or cancel before logging in.');
       state.loginOwner = source;
@@ -250,10 +251,8 @@ export function createSubmit(deps: SubmitDeps) {
       const reset = arg === '--reset';
       const next = reset ? undefined : sanitizeUserName(arg);
       if (!reset && !next) throw new InputRejected('Usage: /name <new name> | /name --reset');
-      await profileReady;
-      try {state.userName = await saveUserName(homeDir, next);}
+      try {await ui.saveName(next);}
       catch {throw new Error('Could not save the preferred name; it is unchanged.');}
-      setUserLabel(state.userName);
       receipt(state.userName ? 'Preferred name set to ' + state.userName + '.' + (sanitizeUserName(arg) !== arg ? ' (Limited to ' + USER_NAME_MAX_CELLS + ' cells, control characters removed.)' : '') : 'Preferred name cleared.', 'status', undefined, source);
       return;
     }
@@ -273,7 +272,7 @@ export function createSubmit(deps: SubmitDeps) {
       state.reloadTask = queryResult(source, 'Resource reload', async () => {
         const programsChanged = await toolRegistry.reloadUserConfigs();
         const report = await reloadResources(resources, () => loadConfig(cwd, {}, env,
-          resourceOptions?.home, resourceOptions?.boundary), programsChanged);
+          resourceOptions?.home, resourceOptions?.boundary, undefined, tools.options.dataDir), programsChanged);
         if (report.prefixChanged) contexts.invalidatePrefix();
         const actorState = await actors.reload(); await memory.refresh(); contexts.invalidatePrefix();
         for (const issue of actorState.issues) notice('Actor failed to load: ' + issue.path + ' · ' + issue.reason, 'command_error', source);
@@ -360,7 +359,7 @@ export function createSubmit(deps: SubmitDeps) {
     if (text === '/doctor') {
       const {runDoctorChecks, doctorLines} = await import('../doctor.js');
       await queryResult(source, 'Logox Doctor', async () => {
-        const lines = doctorLines(runDoctorChecks(cwd));
+        const lines = doctorLines(await runDoctorChecks(cwd, homeDir));
         return {text: lines.map(line => line.text).join('\n'), lines};
       });
       return;

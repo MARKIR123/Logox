@@ -34,7 +34,7 @@ test('a model turn stores its provider usage, model and priced cost on the assis
     const registry = new ProviderRegistry(config, {}, fetch, new AuthStorage(join(directory, 'auth.json')));
     const models = new TaskModels({registry, defaultModel: () => undefined, ledger: new TaskModelLedger(join(directory, 'models'))});
     const journal = new Journal(join(directory, 'journal'));
-    const contexts = new ContextManager({journal, pricing: config, policy: config.context, maxOutput: 3000, model: id => models.model(id), summarizer: id => models.summarizer(id)});
+    const contexts = new ContextManager({cwd: directory, journal, pricing: config, policy: config.context, maxOutput: 3000, model: id => models.model(id), summarizer: id => models.summarizer(id)});
     ensemble = new Ensemble('s', store, journal, createAgent({cwd: directory, store, tools: new Tools(directory), context: contexts, taskModels: models,
       provider: () => registry.provider(), iterations: 5, retries: 0, requestBase: async () => ({system: 'rules', tools: []})}));
     const task = ensemble.dispatch('techne', 'say done');

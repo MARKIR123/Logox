@@ -24,7 +24,7 @@ export class ToolRegistry {
   private readonly registrations = new Map<string, ResolvedTool>();
   private readonly userOverrides = new Map<string, UserToolConfig>();
   private readonly categories: ReadonlyMap<string, string>;
-  constructor(readonly projectDir = process.cwd(), readonly userHomeDir = homedir(),
+  constructor(readonly projectDir: string, readonly userHomeDir = homedir(),
     toolsDirectory = defaultToolsDirectory(), private readonly script: boolean | (() => boolean) = false) {
     this.categories = readToolCategories(toolsDirectory);
     for (const item of builtinToolRegistrations()) this.register(item.metadata, item.definition);
@@ -61,7 +61,12 @@ export class ToolRegistry {
     const metadata = toolMetadataSchema.parse({...base, ...this.userOverrides.get(name)});
     return metadata;
   }
-  getTerminalVisibility(name: string): ToolTerminalVisibility {return this.getMetadata(name)?.terminalVisibility ?? 'card';}
+  getTerminalVisibility(toolName: string): ToolTerminalVisibility {
+    // Both sources were validated at registration/reload. This runs several times per tool in a timeline.
+    const name = this.canonical(toolName);
+    const base = this.registrations.get(name);
+    return base ? this.userOverrides.get(name)?.terminalVisibility ?? base.metadata.terminalVisibility : 'card';
+  }
   resolveForActor(actorId: string, extras: readonly ToolRegistration[] = []): readonly ResolvedTool[] {
     const entries = new Map(this.registrations);
     for (const item of extras) {
@@ -138,4 +143,4 @@ export class ToolRegistry {
 }
 
 /** Compatibility for stateless presentation helpers; application assembly owns its own registry. */
-export const defaultToolRegistry = new ToolRegistry();
+export const defaultToolRegistry = new ToolRegistry(defaultToolsDirectory());

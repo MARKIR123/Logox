@@ -11,7 +11,7 @@ import {sameTeamInputs} from '../src/runtime/team-events.js';
 import {Steps} from '../src/runtime/steps.js';
 import {touchImages} from '../src/tui/terminal/image-source.js';
 import {RuntimeStore, STREAM_COALESCE_MS} from '../src/runtime/store.js';
-import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {buildStageRows, stageScrollerIndex} from '../src/tui/timeline/stage.js';
 import {layoutMarkdown} from '../src/tui/timeline/markdown.js';
 import {TerminalPlane, STREAM_THEATER_MS, type PlanePerch} from '../src/tui/terminal/terminal-plane.js';
 import {encodeTransparentSixel} from '../src/tui/terminal/sixel.js';
@@ -19,6 +19,24 @@ import {loadCritter} from '../src/tui/theater/critter-art.js';
 import {composeCritter} from '../src/tui/theater/critter.js';
 import {critterShadows} from '../src/tui/theater/critter-ground.js';
 import type {ActorView, StageGeometry} from '../src/tui/theater/layout.js';
+
+test('long-session gate checks tail latency and rejects missing, non-finite or boundary values', async () => {
+  const {longSessionFailures} = await import(new URL('../../scripts/perf/bench-long-session.mjs', import.meta.url).href) as {
+    longSessionFailures(metrics: Record<string, Record<string, number>>): string[];
+  };
+  const limits = {'tool-step': 15, 'script-step': 15, hover: 5, plan: 25, 'plan-heap': 10, stream: 5, 'warm-prep': 30, rss: 50};
+  const metrics = Object.fromEntries(Object.keys(limits).map(name => ['long:' + name, {p50: 0, p95: 0, max: 0}]));
+  assert.deepEqual(longSessionFailures(metrics), []);
+  assert.equal(longSessionFailures({}).length, Object.keys(limits).length);
+  for (const [name, limit] of Object.entries(limits)) {
+    const field = ['plan-heap', 'warm-prep', 'rss'].includes(name) ? 'max' : 'p95';
+    for (const value of [limit, NaN]) {
+      const errors = longSessionFailures({...metrics, ['long:' + name]: {p50: 0, p95: 0, max: 0, [field]: value}});
+      assert.equal(errors.length, 1);
+      assert.ok(errors[0]!.startsWith(name + ' ' + field));
+    }
+  }
+});
 
 test('RuntimeStore coalesces streaming appends, keeps structural arrays stable, and flushes on demand', async () => {
   const store = new RuntimeStore();
@@ -152,7 +170,7 @@ test('buildStageRows reuses cached settled rows, tool groups, actor cards, and r
   for (const row of cachedItems) assert.ok(rows3.includes(row), 'an image revision must not rebuild settled text and collapsed cards');
 });
 
-test('a delivered live frame is reusable only for an identical render with inactive controls', () => {
+test('live frames reuse an identical layout and invalidate on controls, width, folds and text', () => {
   const store = new RuntimeStore();
   const sessionId = 'live-frame';
   store.activities.create({sessionId, activityId: 'live', ownerId: 'logox', kind: 'director',
@@ -172,8 +190,8 @@ test('a delivered live frame is reusable only for an identical render with inact
   assert.equal(adopt(), delivered);
   assert.notEqual(adopt({}, 90, {live: true}), delivered);
   const fresh = build();
-  assert.notEqual(adopt(), fresh, 'another frame cannot authorize a live cache hit');
-  assert.notEqual(build(), build(), 'ordinary refreshes still update running rows');
+  assert.equal(adopt(), fresh, 'the current layout wins over an older delivered frame');
+  assert.equal(build(), build(), 'the plane animates a stable live layout');
   const last = build();
   store.appendMessage(id, ' and second');
   store.flush();
@@ -210,6 +228,102 @@ test('progress refreshes folded and open worker cards without invalidating team 
   assert.equal(sameTeamInputs(base, store.getSnapshot()), false);
   first.finish(id, 'completed');
   assert.doesNotMatch(draw(false), /Writing Write/);
+});
+
+test('structural changes, hover and draft edits keep a settled prefix with fifty conversations', () => {
+  const store = new RuntimeStore(), sessionId = 'paired-prefix';
+  const ownerId = 'logox';
+  const draw = (hover: string | null = null, responses = {}) =>
+    buildStageRows(store.getSnapshot(), sessionId, ownerId, 112, {}, hover, responses);
+  const round = (activityId: string, status: 'running' | 'completed') => {
+    store.activities.create({sessionId, activityId, ownerId, kind: 'director', title: activityId, status, stage: '', detail: ''});
+    store.message(sessionId, ownerId, 'user', 'Start ' + activityId, {activityId, inputKind: 'human'});
+  };
+  const send = (type: 'ask' | 'reply', i: number, activityId = 'done') => {
+    const to = type === 'ask' ? 'techne' : ownerId;
+    const call = {id: type + i, name: 'SendMessage', arguments: JSON.stringify({type, to, message: type + ' number ' + i})};
+    return store.message(sessionId, type === 'ask' ? ownerId : 'techne', 'notice', 'Sent', {activityId, kind: 'tool',
+      step: {title: 'SendMessage', call, state: 'completed', elapsedMs: 12}});
+  };
+  round('done', 'completed');
+  for (let i = 0; i < 50; i++) {send('ask', i); send('reply', i);}
+  send('ask', 50);
+  const card = store.message(sessionId, ownerId, 'notice', 'Script\nReceipt', {activityId: 'done', kind: 'tool',
+    step: {title: 'Script', state: 'completed', elapsedMs: 12, call: {id: 'script', name: 'Script', arguments: '{}'}}});
+  round('active', 'running');
+  const first = draw();
+  // Spacers have no per-message memo. Their identity proves the checkpoint itself survived.
+  const gap = first.findIndex(row => row.tone === 'spacer');
+  assert.ok(gap >= 0);
+  store.message(sessionId, ownerId, 'notice', 'Script', {activityId: 'active', kind: 'tool',
+    step: {title: 'Script', state: 'running', elapsedMs: 12, call: {id: 'live', name: 'Script', arguments: '{}'}}});
+  assert.equal(draw()[gap], first[gap]);
+  const hover = draw(card);
+  assert.equal(hover[gap], first[gap]);
+  assert.ok(hover.find(row => row.messageId === card)?.text.includes('▸'));
+  assert.equal(draw()[gap], first[gap]);
+  store.interactions.open({sessionId, ownerId, activityId: 'active', kind: 'permission', title: 'Write',
+    tool: 'Write', arguments: {file_path: 'a.ts'}, reason: 'Write a.ts'});
+  store.interactions.open({sessionId, ownerId, activityId: 'active', kind: 'question', title: 'Pick one',
+    questions: [{id: 'q', header: 'Pick', question: 'Which?', options: [{id: 'a', label: 'A', description: 'a'}, {id: 'b', label: 'B', description: 'b'}]}]});
+  const pending = draw();
+  assert.equal(pending[gap], first[gap]);
+  assert.equal(draw(), pending);
+  const id = store.getSnapshot().interactions[0]!.requestId;
+  const drafts = {[id]: {selected: 1, questionIndex: 0, text: '', error: 'Please explain'}};
+  const edited = draw(null, drafts);
+  assert.equal(edited[gap], first[gap]);
+  assert.ok(edited.some(row => row.text.includes('Please explain')));
+  assert.equal(draw(null, drafts), edited);
+  send('reply', 50, 'active');
+  const changed = draw();
+  assert.notEqual(changed[gap], first[gap], 'a late reply changes the earlier ask');
+  assert.ok(changed.some(row => row.text.includes('reply number 50')));
+});
+
+test('a structural tool update regroups adjacent calls and restores the original row when the group splits', () => {
+  const store = new RuntimeStore(), sessionId = 'regroup', ownerId = 'logox';
+  store.message(sessionId, ownerId, 'assistant', 'Checking files');
+  for (const name of ['Read', 'Script']) {
+    store.message(sessionId, ownerId, 'notice', name + '\nResult', {kind: 'tool', step: {
+      title: name, state: 'completed', elapsedMs: 5, call: {id: name, name, arguments: '{"file_path":"a.ts"}'},
+    }});
+  }
+  const before = store.getSnapshot();
+  const draw = (snapshot: typeof before) => buildStageRows(snapshot, sessionId, ownerId, 110, {}, null, {}, undefined, {toolOutput: 'concise'});
+  const individual = draw(before);
+  const [intro, read, script] = before.messages;
+  const changed = {...before, messages: [intro!, read!, {...script!, step: read!.step!}]};
+  const grouped = draw(changed);
+  assert.ok(grouped.length < individual.length);
+  assert.deepEqual(draw(before).map(r => r.text), individual.map(r => r.text));
+  const revised = {...changed, messages: changed.messages.map(m => ({...m}))};
+  assert.deepEqual(draw(revised).map(r => r.text), grouped.map(r => r.text));
+});
+
+test('a long autonomous turn resumes before its streaming suffix and keeps one scroller round', () => {
+  const store = new RuntimeStore(), sessionId = 'long-turn', activityId = 'active', ownerId = 'logox';
+  store.activities.create({sessionId, activityId, ownerId, kind: 'director', title: 'Review', status: 'running', stage: '', detail: ''});
+  store.message(sessionId, ownerId, 'user', 'Review', {activityId, inputKind: 'human'});
+  for (let i = 0; i < 220; i++) {
+    store.message(sessionId, ownerId, 'notice', 'Script\nResult', {activityId, kind: 'tool',
+      step: {title: 'Script', state: 'completed', elapsedMs: 10, call: {id: String(i), name: 'Script', arguments: '{}'}}});
+    if (i % 10 === 9) store.message(sessionId, ownerId, 'assistant', 'Checked ' + i, {activityId});
+  }
+  const live = store.message(sessionId, ownerId, 'assistant', 'Summary', {activityId});
+  const draw = () => buildStageRows(store.getSnapshot(), sessionId, ownerId, 96, {}, null);
+  const before = draw();
+  const gap = before.findLastIndex((row, i) => i < before.length - 5 && row.tone === 'spacer');
+  assert.ok(gap > 200);
+  for (const chunk of [' looks', ' good.']) {
+    store.appendMessage(live, chunk);
+    store.flush();
+    const after = draw();
+    assert.equal(after[gap], before[gap]);
+    assert.equal(stageScrollerIndex(after)?.rounds.length, 1);
+    assert.equal(stageScrollerIndex(after)?.rounds[0]?.durationMs, 2200);
+  }
+  assert.ok(draw().some(row => row.text.includes('Summary looks good.')));
 });
 
 test('interleaved streaming projections match a fresh render across actor windows', () => {

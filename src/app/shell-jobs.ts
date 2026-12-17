@@ -1,6 +1,5 @@
 // Background Shell jobs at the session level: routes each job's exit (and interactive-stall) notification, and gives the footer pill and the jobs page
 // their plain-data view. The jobs themselves live in `src/tools/process.ts`; they outlive the activity that started them.
-import {readFile} from 'node:fs/promises';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {RuntimeNotice} from '../runtime/provenance.js';
 import {listBackgroundJobs, onBackgroundJobEvent, onBackgroundJobWake, onBackgroundJobsChanged, releaseBackgroundJobs, stopBackgroundJob, type BackgroundJob, type BackgroundJobEvent, type BackgroundJobWake} from '../tools/process.js';
@@ -104,7 +103,7 @@ export function createShellJobs(deps: ShellJobDeps): ShellJobs {
   const stopListening = () => {stopExits(); stopWakes();};
   return {
     list: () => listBackgroundJobs(deps.sessionId).map(job => view(job, deps.nameOf)),
-    subscribe: listener => onBackgroundJobsChanged(listener),
+    subscribe: listener => onBackgroundJobsChanged(deps.sessionId, listener),
     stop: id => {
       const job = listBackgroundJobs(deps.sessionId).find(item => item.id === id);
       if (!job || job.exitCode !== undefined || job.stopped) return false;
@@ -114,7 +113,7 @@ export function createShellJobs(deps: ShellJobDeps): ShellJobs {
     log: async id => {
       const job = listBackgroundJobs(deps.sessionId).find(item => item.id === id);
       if (!job) return undefined;
-      if (job.logPath) try {return await readFile(job.logPath, 'utf8');} catch {}
+      if (job.readLog) try {return await job.readLog() ?? job.tail;} catch {}
       return job.tail;
     },
     running: () => listBackgroundJobs(deps.sessionId).filter(job => job.exitCode === undefined && !job.stopped).length,

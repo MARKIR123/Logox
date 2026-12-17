@@ -20,7 +20,7 @@ import {DeliveryQueue} from './delivery-queue.js';
 import {checkpointOrigin, type RestartDependencies} from './restart.js';
 import type {DeliveryKind} from '../runtime/delivery.js';
 import {UserCancelledError} from '../kernel/agent.js';
-import {killActiveProcess, killActivityProcesses, killBackgroundJobs} from '../tools/process.js';
+import {killActiveProcess, killActivityProcesses, closeBackgroundJobs} from '../tools/process.js';
 import {createRuntimeContextMessage, type RuntimeContextMessage} from '../runtime/context-updates.js';
 import {DIRECTOR_STOP_DEFAULT_REASON, USER_INTERRUPT_MARKER, directorStopMarker, userInterruptMarkerWithWorking} from '../prompts/runtime/interruption.js';
 import {diagnosticOf, stopReasonFor, type StopCause, type StopReasonCode} from '../runtime/stop-reason.js';
@@ -127,6 +127,7 @@ export interface EnsembleOptions<Id extends string = ActorId> {
   roundStart?(context: ActorContext<Id>, info: {keepLast: boolean}): Promise<void>;
   directAnchor?(result: {sessionId: string; ownerId: Id; activityId: string; status: RoundStatus}): Promise<void>;
   handoff?(result: TaskResult<Id>): Promise<void>;
+  closeWarning?(message: string): void;
 }
 export interface TaskHandle {readonly activityId: string; readonly done: Promise<void>; cancel(): void}
 interface Task<Id extends string> {ownerId: Id; prompt: string}
@@ -434,8 +435,13 @@ export class EnsembleRuntime<Id extends string> {
     for (const task of [...this.tasks.values()]) this.cancel(task.activityId, 'shutdown');
     await Promise.allSettled([...this.activeSlots.values()]);
     // Session close is where background jobs die with their session (they outlive the activities that started them).
-    killBackgroundJobs(undefined, this.sessionId);
-    await Promise.allSettled([...this.pendingWrites.keys()]);
+    try {
+      await closeBackgroundJobs(this.sessionId);
+    } catch (error) {
+      this.options.closeWarning?.(error instanceof Error ? error.message : String(error));
+    } finally {
+      await Promise.allSettled([...this.pendingWrites.keys()]);
+    }
   }
   private identityOrigin(origin: TaskOrigin) {
     const {parentActivityId, rootActivityId, batchId, resumeTaskId, taskTitle} = origin;

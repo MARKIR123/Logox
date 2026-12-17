@@ -14,7 +14,7 @@ import {isReadOnlyTool} from '../tools/catalog.js';
 import {normalizeToolInput} from '../tools/normalize.js';
 import {sendMessageSchema} from '../tools/coordination/SendMessageTool/SendMessageTool.js';
 import {AUTOMA_TOOL_NAME} from '../tools/orchestration/AutomaTool/prompt.js';
-import {ledgerEffects} from '../tools/facts.js';
+import {indexedFacts, ledgerEffects} from '../tools/facts.js';
 import {outputForCall, settleToolResults, TurnOutputBudget} from './scratchpad.js';
 import {TOOL_CANCELLED_TEXT, DIRECTOR_INTERRUPTED_TOOL_TEXT, USER_INTERRUPTED_TOOL_TEXT} from '../prompts/runtime/interruption.js';
 import {automaContextNote, LOOP_STOP_ERROR} from '../prompts/runtime/recovery.js';
@@ -342,8 +342,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
           // Live cards still have the original result; only replay receives the index/reference.
           const facts = result.facts;
           const replay = readRef && read?.kind === 'text' ? {...facts, read: {...read, reused: true as const}}
-            : output.file && facts?.command ? {...facts, command: {...facts.command, indexed: true as const}}
-            : output.file && (read || facts?.search) ? {...facts, indexed: true as const} : undefined;
+            : output.file ? indexedFacts(facts) : undefined;
           await run.persist(toolMessage, signal || replay || result.programRuns ? {...step,
             ...(replay ? {facts: replay} : {}), ...(result.programRuns ? {programRuns: result.programRuns} : {}),
             ...(signal ? {automaContextSignal: signal} : {})} : step);

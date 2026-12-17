@@ -51,7 +51,7 @@ async function main(): Promise<void> {
 
   if (values.doctor) {
     const {runDoctorChecks, formatDoctorReport} = await import('./doctor.js');
-    const report = runDoctorChecks();
+    const report = await runDoctorChecks();
     process.stdout.write(formatDoctorReport(report));
     if (!report.allPassed) process.exitCode = 1;
     return;
@@ -140,17 +140,17 @@ async function main(): Promise<void> {
   ]);
   const [demo, loadedConfig] = await Promise.all([
     values.demo ? import('./demo.js').then(({createDemo}) => createDemo(values.session?.trim() ?? 'demo', process.cwd())) : Promise.resolve(undefined),
-    loadConfig(process.cwd(), overrides),
+    loadConfig(prior?.projectRoot ?? process.cwd(), overrides),
   ]);
   if (demo) await demo.ready;
-  applyTheme(loadedConfig.theme);
+  if (demo) applyTheme(loadedConfig.theme);
   const [native, uiModules] = await Promise.all([
-    demo ? Promise.resolve(undefined) : import('./application.js').then(({createTerminalApplication}) => createTerminalApplication({cwd: process.cwd(), config: loadedConfig, anamnesis: {recall: true},
+    demo ? Promise.resolve(undefined) : import('./application.js').then(({createTerminalApplication}) => createTerminalApplication({cwd: prior?.projectRoot ?? process.cwd(), config: loadedConfig, anamnesis: {recall: true},
       ...(selected ? {sessionId: selected} : {}), ...(values.resume ? {resume: true} : {})})),
     demo ? import('./tui/app.js') : import('./tui/application.js'),
   ]);
   const extensions = native && !values['no-extensions']
-    ? await loadTerminalExtensions(native, home, env, prior?.extensions) : undefined;
+    ? await loadTerminalExtensions(native, home, native.activeSession().projectRoot, env, prior?.extensions) : undefined;
   const application = extensions?.application ?? native;
   const runtime = demo ?? application!;
   const interrupts = new Set<() => void>();
@@ -159,13 +159,17 @@ async function main(): Promise<void> {
   const {ApplicationStage, withBuildReload} = uiModules as typeof import('./tui/application.js');
   let next: ResumeTarget | undefined;
   const terminal = interactive ? withBuildReload(application!, extensions?.version ?? readBuild, () => {
-    next = {sessionId: application!.sessionId, ...(extensions ? {extensions: extensions.snapshot()} : {})};
+    next = {projectRoot: application!.activeSession().projectRoot, sessionId: application!.sessionId, ...(extensions ? {extensions: extensions.snapshot()} : {})};
     instance.unmount();
   }, readBuild) : application;
   if (prior) application!.activeSession().systemNotice('New build loaded. Session restored. Prompt cache may be cold.', 'command_result');
   const {createElement} = React; // the CommonJS default export: a bundled dynamic import exposes no named exports
-  const instance = renderTerminal(demo ? createElement(App, {store: demo.store, sessionId: values.session ?? 'demo', demoScene: true, scenario: demo.scenario,
-    onSubmit: demo.submit, onDraft: demo.noteDraft, onCancel: demo.cancel, onClose: demo.close, registerInterrupt}) : createElement(ApplicationStage, {application: terminal!, registerInterrupt}), {
+  // A further interrupt during shutdown cannot await the same stuck runtime.close().
+  const onForceExit = () => {
+    try {instance.unmount();} finally {process.exit(130);}
+  };
+  const instance = renderTerminal(demo ? createElement(App, {projectRoot: process.cwd(), store: demo.store, sessionId: values.session ?? 'demo', demoScene: true, scenario: demo.scenario,
+    onSubmit: demo.submit, onDraft: demo.noteDraft, onCancel: demo.cancel, onClose: demo.close, registerInterrupt, onForceExit}) : createElement(ApplicationStage, {application: terminal!, registerInterrupt, onForceExit}), {
     ...(interactive && process.platform === 'win32' ? {handoff: {incoming: !!prior, outgoing: () => !!next}} : {}),
     alternateScreen: true, incrementalRendering: true, maxFps: 60, exitOnCtrlC: false,
     // Shift+Enter needs a terminal that reports modifiers on Enter: the kitty protocol where the terminal answers its query, win32 input records on Windows (`useTerminalInput`).

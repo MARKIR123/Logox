@@ -6,8 +6,12 @@
 - **Design rationale**: [docs/USAGE.md](../../docs/USAGE.md) (load order, keys); [docs/COLORS.md](../../docs/COLORS.md) (theme files and tokens); [docs/modules/task-models.md](../../docs/modules/task-models.md) (model selection).
 
 ## 2. Start Here
+Workspace registration checks `project-data.ts:isWorkspacePath()` before resolving the directory. On Windows include the drive or network share.
+
 | If you need to... | Start at | Then check |
 |---|---|---|
+| Resolve project identity and allocate a collision-safe workspace folder | `project-data.ts:canonicalPath()`, `project-data.ts:workspaceKeyFor()` | Pass `project-data.ts:workspaceDataDir()` through the host and config. See `tests/workspace-key.test.ts`. |
+| Configure workspace capacity | `config.ts:schema` | The strict workspace table sets maxActiveHosts (1–8, default 4) and idleEvictMs (at least 60000, default 600000). See `tests/shared-services.test.ts`. |
 | Follow the cascade or a TOML error | `config.ts:loadConfig()` | `config.ts:merge()`, `config.example.toml` |
 | Add or change a config key | `config.ts:schema` | `config.example.toml`, `docs/USAGE.md` |
 | Resolve a thinking protocol or effort levels | `config.ts:modelSettings()` | `model-preferences.ts:isOpenAiReasoningModel()`, `model-grouping.ts:detectEffortLevels()` |
@@ -17,11 +21,13 @@
 | Saved model/effort selection | `model-preferences.ts:preferenceSchema` | `model-preferences.ts:StateFile`, `src/store/file-lock.ts:withFileLock()` |
 | Collapse model variants in the picker | `model-grouping.ts:groupModelsForProvider()` | `model-grouping.ts:groupModelFamilies()` |
 | Statusbar modules, styles, palettes | `statusbar-preferences.ts:StatusbarPreferences` | `statusbar-palettes.json`, `~/.logox/statusbar.json` |
+| Theme scope | `config.ts:loadConfig()` ignores project themes | User settings only. Opening a session must not reset the palette or label (`tests/workspace-isolation.test.ts`). |
 | Theme files, `base` chains, user overrides | `theme-presets.ts:loadThemePresets()` | `theme-palette.ts:resolveThemeColors()`, `themes/logox-dark.json` |
 | The `/theme` list (shipped first, then user, unavailable files with their reason) | `theme-presets.ts:themeListing()` | `theme-presets.ts:themeIssues()`, `src/tui/panels/theme-layout.ts:themeLayout` |
 | Contrast ratios and confusable colours of a theme | `theme-legibility.ts:legibilityReport()` | `theme-legibility.ts:contrastRatio()`, `theme-legibility.ts:confusablePairs()` |
 | Add or change a `/settings` row (label, description, group, kind, options, default, persistence) | `settings-definitions.ts:settingDefinitions` | `ui-settings.ts:UiPreferences`, `tests/settings-definitions.test.ts` |
 | Presentation preferences read by renderers (tool tint, per-theme background overrides, thinking display, diff layout, tool output (`concise`/`verbose`), splash, enter key, notify) | `ui-settings.ts:uiSettings()` | `ui-settings.ts:applyUiSettings`, `~/.logox/ui-preferences.json` |
+| Shared display name | `ui-settings.ts:UiPreferences.saveName()` | Each session copies the initial name and follows `ui-settings.ts:UiPreferences.onUserName()` until close. |
 | Preferred user name (`/name`, onboarding step, live timeline label) | `user-profile.ts:sanitizeUserName()` | `user-profile.ts:saveUserName()`, `src/context/environment.ts:formatEnvironment()` |
 | First-run onboarding flag | `onboarding-preferences.ts:shouldOfferOnboarding()` | `~/.logox/` onboarding file |
 
@@ -65,8 +71,8 @@ Mention prompt-cache impact when a setting changes the tool list, as for Script 
 - **Switching provider drops the old endpoint, model and credentials** and keeps only `temperature`, `max_tokens`, `timeout`, `thinking_effort`. Enforced by `tests/config.test.ts`.
 - **Config never stores keys**: `api_key`, prototype keys and credentialed URLs are rejected. Enforced by `tests/config.test.ts`.
 - **Only `~/.logox/` is read**: `.logox-ts` is not a config, preference or theme source. Enforced by `tests/fresh-directory-models.test.ts`.
-- **Model preference lookup**: `state/model-preferences.json` in the project data folder (`project-data.ts:projectDataDir()`, `~/.logox/projects/<key>/`), then `~/.logox/model-preferences.json`; injected `home` must reach both load and save. Enforced by `tests/fresh-directory-models.test.ts`.
-- **One helper names the project data folder**: `project-data.ts:projectKey()` replaces every character outside `[A-Za-z0-9]` of the resolved project path with `-`; `projectDataDir(cwd, home)` is the only place that joins it. Callers pass the canonical (`realpath`) project and an injectable `home`. Enforced by `tests/session-project-data.test.ts`.
+- **Model preference lookup**: `state/model-preferences.json` in the project data folder (`src/host/workspace-registry.ts:resolveWorkspaceDataDir()`, `~/.logox/projects/<key>/`), then `~/.logox/model-preferences.json`; injected `home` must reach both load and save. Enforced by `tests/fresh-directory-models.test.ts`.
+- **Workspace allocation**: Only user TOML sets host limits. Resolve the canonical path through `src/host/workspace-registry.ts:resolveWorkspaceDataDir()` before accessing project state. Config reads do not register projects. See `tests/workspace-registry-catalog.test.ts` and `tests/config.test.ts`.
 - **An unreadable or invalid saved preference never aborts startup**: one diagnostic is emitted and config values win; the file is left untouched. Enforced by `tests/model-preferences-usage.test.ts` (diagnostic and fallback); byte preservation is *Unenforced*.
 - **`StateFile` writes are locked, temp-then-replace, and never overwrite a corrupt file**: Enforced by `tests/state-file-lock.test.ts`.
 - **Colors are data**: system colors live only in theme JSON (`logox-dark.json` is complete and the root); actor colors and card surfaces belong to `~/.logox/actors/<id>/config.yaml`. Enforced by `tests/color-literals.test.ts`, `tests/theme-colors.test.ts`.

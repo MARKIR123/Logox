@@ -25,7 +25,7 @@ async function mount(command = '/statusbar', saveGate?: Promise<void>) {
   const open = (tabs: readonly CommandTab[] = page.tabs, initialTab = page.initialTab) => surfaces.openPage(page.title, tabs, initialTab,
     {onSaveToggles: (_id, items, appearance) => {saved.push(items); appearances.push(appearance); return saveGate ? saveGate.then(() => ({})) : {};}});
   open(); let instance!: ReturnType<typeof render>;
-  await act(async () => {instance = render(<App stage store={store} sessionId="settings" surfaces={surfaces}
+  await act(async () => {instance = render(<App projectRoot={process.cwd()} stage store={store} sessionId="settings" surfaces={surfaces}
     onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {surfaces.close();}}/>,
     {stdin: input, stdout: output, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
   const flush = async () => {await act(async () => {await instance.waitUntilRenderFlush();});};

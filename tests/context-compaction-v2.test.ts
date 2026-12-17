@@ -47,7 +47,7 @@ test('index lines that keep the request over the high watermark are merged by a 
     return {message: {role: 'assistant', text: 'OVERVIEW of the early rounds'}, stop: 'complete'};
   }};
   const model = {identity: 'fixture', window: 2400};
-  const contexts = new ContextManager({journal: f.journal, maxOutput: 512, model: () => model, summarizer: () => ({model: {identity: 'summarizer', window: 200000}, provider}),
+  const contexts = new ContextManager({cwd: f.root, journal: f.journal, maxOutput: 512, model: () => model, summarizer: () => ({model: {identity: 'summarizer', window: 200000}, provider}),
     policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0})});
   try {
     const base = {system: 'Execution rules', tools: []};
@@ -70,7 +70,7 @@ test('thinking from before a compaction is not sent again; thinking produced aft
   const f = await history();
   const model = {identity: 'fixture', window: 16384};
   const provider: Provider = {async respond() { return {message: {role: 'assistant', text: 'OVERVIEW'}, stop: 'complete'}; }};
-  const contexts = new ContextManager({journal: f.journal, maxOutput: 512, model: () => model, summarizer: () => ({model, provider}),
+  const contexts = new ContextManager({cwd: f.root, journal: f.journal, maxOutput: 512, model: () => model, summarizer: () => ({model, provider}),
     policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 2})});
   try {
     const identity = {sessionId: 's', ownerId: 'techne', activityId: 'open'}, base = {system: 'rules', tools: []}, signal = new AbortController().signal;
@@ -118,7 +118,7 @@ test('compaction is bracketed by the compacting hook, which closes even when the
   const events: string[] = [];
   const provider: Provider = {async respond() { throw new Error('summary unavailable'); }};
   const model = {identity: 'fixture', window: 2400};
-  const contexts = new ContextManager({journal: f.journal, maxOutput: 512, model: () => model, summarizer: () => ({model, provider}),
+  const contexts = new ContextManager({cwd: f.root, journal: f.journal, maxOutput: 512, model: () => model, summarizer: () => ({model, provider}),
     compacting: (identity, active) => events.push(identity.activityId + ':' + active),
     policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0})});
   try {

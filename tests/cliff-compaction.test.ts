@@ -28,7 +28,7 @@ const noModel = () => {throw new Error('The cliff compaction never asks the mode
 async function workspace(options: {policy?: object; peers?: () => boolean; window?: number; cacheLifetime?: ContextOptions['cacheLifetime']} = {}) {
   const directory = await mkdtemp(join(tmpdir(), 'logox-cliff-'));
   const journal = new Journal(directory), clock = {now: T0}, events: FoldEvent[] = [], plan: {openRoot?: string | undefined} = {};
-  const manager = new ContextManager({journal, maxOutput: 256, now: () => clock.now, cacheLifetime: options.cacheLifetime ?? (() => ({ms: LIFETIME, confidence: 'known'})),
+  const manager = new ContextManager({cwd: directory, journal, maxOutput: 256, now: () => clock.now, cacheLifetime: options.cacheLifetime ?? (() => ({ms: LIFETIME, confidence: 'known'})),
     segments: () => ({openRoot: plan.openRoot, digest: () => undefined}),
     model: () => ({identity: 'test', window: options.window ?? 8000}), summarizer: noModel, peerWork: options.peers ?? (() => false),
     policy: () => contextPolicySchema.parse({keep_recent_rounds: 2, keep_recent_tools: 0, ...options.policy})});

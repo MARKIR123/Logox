@@ -31,7 +31,7 @@ export class ActorModelStorage {
     return this.cache;
   }
 
-  async read(): Promise<ActorModelMap> {
+  private async readFileMap(): Promise<ActorModelMap> {
     const merged: ActorModelMap = {};
     for (const p of [this.path]) {
       try {
@@ -40,8 +40,14 @@ export class ActorModelStorage {
         Object.assign(merged, parsed);
       } catch {}
     }
-    this.cache = merged;
     return merged;
+  }
+
+  async read(): Promise<ActorModelMap> {
+    const previous = this.cache;
+    const next = await this.readFileMap();
+    if (previous === this.cache) this.cache = next;
+    return this.cache;
   }
 
   get(actorId: string): ActorModel | undefined {
@@ -55,14 +61,14 @@ export class ActorModelStorage {
   async save(actorId: string, model: ActorModel | undefined, signal: AbortSignal = new AbortController().signal): Promise<void> {
     signal.throwIfAborted();
     await this.withLock(signal, async () => {
-      const map = await this.read();
+      const map = await this.readFileMap();
       if (model) {
         map[actorId] = actorModelSchema.parse(model);
       } else {
         delete map[actorId];
       }
-      this.cache = map;
       await this.atomicWrite(map, signal);
+      this.cache = map;
     });
   }
 

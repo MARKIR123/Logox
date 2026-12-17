@@ -55,8 +55,6 @@ export interface RequestAssemblyDeps {
   /** The session's plan board: Automa jobs link to its nodes and the Director is told what others changed. */
   plans: PlanBoard;
   terminalReload: boolean;
-  /** Resolves once the preferred name has loaded. */
-  profileReady: Promise<void>;
   /** A completed request starts an independent harvest timer for its owner. */
   harvest: HarvestTiming;
   /** The Director's open task reports by activity id, written by the ensemble hooks and drained here. */
@@ -73,7 +71,7 @@ export interface RequestAssemblyDeps {
 
 export function createRequestAssembly(deps: RequestAssemblyDeps) {
   const {session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry, modelPool, actors, actorServices,
-    taskModels, contexts, permissions, extensions, plans, profileReady, harvest, directorReports, configureMeter, memoryPrompt, recall, deliverToTask} = deps;
+    taskModels, contexts, permissions, extensions, plans, harvest, directorReports, configureMeter, memoryPrompt, recall, deliverToTask} = deps;
   const resources = extensions.resources;
   const environment = new EnvironmentState();
   const automaJournal = (sessionId: string) => join(stateDir, 'sessions', sessionId, 'subagents', 'automa.jsonl');
@@ -185,14 +183,13 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
   const requestBase = async (context: Parameters<ReturnType<typeof createAgent>>[1],
     assembly: AgentAssembly = {capabilities: FALLBACK_CAPABILITIES, history: []}) => {
     await configureMeter(context.ownerId);
-    await profileReady;
     const role = actorServices.definition(context);
     const model = taskModels.selection(context), thinking = taskModels.thinking(context);
     const policy = actorServices.skills(context);
     const actorScratchpad = getActorScratchpadDir(cwd, context.sessionId, context.ownerId);
     void ensureActorScratchpadDir(cwd, context.sessionId, context.ownerId);
     const permissionRules = permissions.snapshot(session).map(rule => rule.decision + ' ' + rule.tool + ' ' + rule.pattern).join(', ') || 'none';
-    const entries = await journal.load(context.sessionId, context.ownerId), history = entries.map(storedMessage);
+    const {entries} = await journal.loadHistory(context.sessionId, context.ownerId), history = entries.map(storedMessage);
     const memory = await memoryPrompt(context.ownerId, contexts.cacheExpired(context, entries.findLast(entry => entry.role === 'assistant')?.time));
     const language = sessionLanguage(store.getSnapshot().messages
       .filter(message => message.role === 'user' && message.inputKind === 'human').map(message => message.text));

@@ -44,11 +44,16 @@ max_retries = 3
 cache_keepalive = true # Keep an idle actor's short prompt cache warm while it is certain to wake again.
 request_fingerprints = true # Record one small hash-and-size line per model request (no message text) so cache misses can be explained; see scripts/cache-report.mjs.
 
+[workspace]
+maxActiveHosts = 4 # 1 to 8 open project hosts
+idleEvictMs = 600000 # At least 60000 milliseconds
+
 [permissions]
 mode = "auto" # auto (default), default, or creative; not an OS sandbox.
 readonly_concurrency = 4
 
 # Optional theme overrides.
+# User configuration only. Project files cannot change the theme.
 # [theme]
 # user = "#D77757"
 # accent = "#7DA1DE"

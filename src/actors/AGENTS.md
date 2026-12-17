@@ -3,7 +3,8 @@
 ## 1. Scope
 - **Owns**: Actor definitions and profile loading (`definitions.ts`, `catalog.ts`, `builtins.ts`, `profiles.ts`), the work-time prosoche (`prosoche.ts`), the `EnsembleRuntime` task queue, actor-facing service tools (`services.ts`), `SendMessage` routing (`collaboration.ts`), the durable delivery queue, Director facts, recovery budgets, per-actor model bindings, and `.logox/bulletin.md`.
 - **Does not own**: The single-agent LLM loop ([`src/kernel/agent.ts`](../kernel/agent.ts), see [`src/runtime/AGENTS.md`](../runtime/AGENTS.md)); tool schemas, registry and per-file edit observation (`src/tools/snapshots.ts`, [`src/tools/AGENTS.md`](../tools/AGENTS.md)); shared collaboration prompt text ([`src/prompts/AGENTS.md`](../prompts/AGENTS.md)); round memory ([`src/context/AGENTS.md`](../context/AGENTS.md)); card rendering ([`src/tui/AGENTS.md`](../tui/AGENTS.md)).
-- **Design rationale**: [docs/modules/actors.md](../../docs/modules/actors.md); every collaboration change follows the team principles in [docs/DESIGN-PRINCIPLES.md](../../docs/DESIGN-PRINCIPLES.md#团队协作).
+- **Design rationale**: [docs/modules/actors.md](../../docs/modules/actors.md)
+; every collaboration change follows the team principles in [docs/DESIGN-PRINCIPLES.md](../../docs/DESIGN-PRINCIPLES.md#团队协作).
 
 ## 2. Start Here
 | If you need to... | Start at | Then check |
@@ -23,11 +24,12 @@
 | Change recovery, stop gates or retry budgets | `recovery.ts` | `../kernel/execution-recovery.ts`, `services.ts:handoff()` |
 | Change how profiles are discovered, merged or validated | `catalog.ts:ActorCatalog.reload()` | `definitions.ts:mergeActorPromptLayer()`, `definitions.ts:parseActorProfile()` |
 | Fix a missing or corrupt shipped profile at startup | `profiles.ts:assertActorProfiles()` | `profiles.ts:seedActorProfiles()`, `scripts/install-actor-profiles.mjs` |
-| Persist an actor's default model | `actor-models-storage.ts` | `management.ts`, `~/.logox/actor-models.json` |
+| Persist an actor's default model (shared overrides invalidate each project catalog on read) | `actor-models-storage.ts` | `management.ts`, `~/.logox/actor-models.json` |
 | Change when the Director is asked to look at long-running companion work (work time, checkpoints, stuck signals, notice) | `prosoche.ts:Prosoche` | `prosoche.ts:checkActivity()`, `../prompts/runtime/director.ts:prosocheNotice()`, `src/config/config.ts` (`[kernel] check_after_minutes`), `src/application.ts` (wiring), `tests/prosoche.test.ts` |
 | Decide whether an idle actor is certain to wake (cache keep-alive), or whether the owner waits on peers, holds unfinished work or has dispatched work open | `facts.ts:certainToWake()` | `facts.ts:cacheWait()`, `facts.ts:settledForHarvest()`, `facts.ts:waitsOnPeers()`, `facts.ts:holdsUnfinished()`, `facts.ts:hasDispatchedWork()`, `facts.ts:runsTaskModel()`, `facts.ts:openWork()`, `src/app/request.ts` (`keepAlive`), `src/kernel/cache-keepalive.ts:CacheKeeper` |
 | Change how `CraftActor` recruits (confirm page, scope, write) | `management.ts:ActorManagement.craftActor()` | `../tools/orchestration/CraftActorTool/confirm.ts:craftConfirmPage()`, `catalog.ts:ActorCatalog.write()`, `../resources/builtin-skills/logox/workflows/craft-actor.md` |
 | Bulletin board and first-request handoff | `bulletin.ts:appendProjectBulletin()`, `bulletin-handoff.ts:boardHandoff()` | `../prompts/collaboration/common.ts:BULLETIN`, `tests/bulletin-handoff.test.ts`. Only explicitly marked topics nominate a team-visible project memory. Resolve from disk per query; ambiguous names, missing or linked sources must never supply a decision. |
+| Drain session jobs on shutdown | `ensemble.ts:EnsembleRuntime.close()` | `src/tools/process.ts:closeBackgroundJobs()` |
 
 ## 3. Common Changes
 ### Add a built-in actor
@@ -59,6 +61,7 @@ Follow "Add a built-in tool" in [`src/tools/AGENTS.md`](../tools/AGENTS.md), ste
 - Tests: `tests/actor-collaboration-enhancements.test.ts`, `tests/actor-collaboration.test.ts`.
 
 ## 4. Hard Boundaries
+- `prosoche.ts:Prosoche.start()` samples on activity changes and its timer. Message-only updates do not trigger a sample. See `tests/prosoche.test.ts`.
 
 - **All work of an open plan shares the plan's root; a human message joins it; with no open plan a human message starts a new root**: `../runtime/plan.ts:Plan` carries `root` (set at `create`, including the auto-create of `../store/plans.ts:PlanBoard.attach()`, and when an `add` reopens a closed plan; persisted by `../runtime/plan-file.ts`). `src/app/input.ts:dispatchInput` gives a human task `PlanBoard.openPlanRoot()` with `grantExecution` (no keyword rule), and `services.ts:ActorServices.execute()` dispatches a Director's tasks under it; every root-keyed mechanism (held reports, `facts.ts:openWork()`, fold on a new task) is therefore per plan. Recovery counts are per node (`recovery.ts:budgetKey()` = `<root>#<node>`, old plain keys still read; `recovery.ts:ActorRecovery.lift()` and `grantExecution()` clear a root's node keys too), and abandoning a whole plan cancels the live non-Director activities of its root (`PlanBoardOptions.onAbandon`, wired in `src/app/plans.ts:createPlans()`). Enforced by `tests/plan-root.test.ts`.
 - **Reload only schedules a restart**: `services.ts:ActorServices.execute()` accepts a direct Director call only with an interactive host callback, never via Script, worker or fork. Authorization precedes the callback (`tests/reload-tool.test.ts`).

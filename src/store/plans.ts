@@ -16,6 +16,7 @@ import {applyPlanOps, derivePlan, pathAndSubtree, planChanges, planDigest, rende
 import {mergePlans, parsePlan, renderPlan} from '../runtime/plan-file.js';
 import {PLAN_EMPTY_CALL, planChangesHeader, planFileGone, planUnknownLinkNode} from '../prompts/runtime/plan.js';
 import {replaceFile} from './replace-file.js';
+import {withFileLock} from './file-lock.js';
 
 export interface PlanBoardOptions {
   readonly cwd: string;
@@ -241,7 +242,12 @@ export class PlanBoard {
   }
   /** The root of the open plan (`active` or `done`): what a human message joins. Undefined when no plan is open or an old plan has no root. */
   openPlanRoot(): string | undefined {return this.openEntry()?.plan.root;}
-  private async applyNow(ops: readonly PlanOp[], actor: string, root?: string): Promise<PlanApply> {
+  private applyNow(ops: readonly PlanOp[], actor: string, root?: string): Promise<PlanApply> {
+    // The board queue is per session, but plan filenames are allocated across the whole project.
+    const apply = () => this.applyAndWrite(ops, actor, root);
+    return ops.some(op => op.op === 'create') ? withFileLock(join(this.dir, 'allocate'), apply) : apply();
+  }
+  private async applyAndWrite(ops: readonly PlanOp[], actor: string, root?: string): Promise<PlanApply> {
     this.refresh();
     const entry = this.currentEntry();
     const derived = entry ? this.derive(entry.plan) : undefined;

@@ -16,7 +16,7 @@ test('新活动开始不再强制折叠已关闭轮：Actor 与 Logox 都保持�
   const directory = await mkdtemp(join(tmpdir(), 'logox-failed-round-'));
   try {
     const journal = new Journal(directory);
-    const contexts = new ContextManager({journal, maxOutput: 512,
+    const contexts = new ContextManager({cwd: directory, journal, maxOutput: 512,
       policy: ({ownerId}) => contextPolicySchema.parse({keep_recent_rounds: ownerId === 'logox' ? 2 : 0, keep_recent_tools: 0}),
       model: () => ({identity: 'test', window: 131072}), summarizer: () => {throw new Error('不应发起额外模型请求');}});
     for (const ownerId of ['techne', 'logox']) {
@@ -35,7 +35,7 @@ test('Actor 缓存过期后新任务开始时用零旧轮和2/2/0工具组装实
   const directory = await mkdtemp(join(tmpdir(), 'logox-actor-context-'));
   try {
     const journal = new Journal(directory);
-    const options = {journal, now: () => Date.now() + 7_200_000, policy: ({ownerId}: {ownerId: string}) => contextPolicySchema.parse({keep_recent_rounds: ownerId === 'logox' ? 2 : 0, keep_recent_tools: ownerId === 'kalon' ? 0 : 2}),
+    const options = {cwd: directory, journal, now: () => Date.now() + 7_200_000, policy: ({ownerId}: {ownerId: string}) => contextPolicySchema.parse({keep_recent_rounds: ownerId === 'logox' ? 2 : 0, keep_recent_tools: ownerId === 'kalon' ? 0 : 2}),
       contract: ({ownerId}: {ownerId: string}) => ownerId + '：保留实际验证和未完成事项', maxOutput: 1024,
       model: () => ({identity: 'test', window: 131072}), summarizer: () => {throw new Error('常规折叠禁止多发汇总请求');}};
     const contexts = new ContextManager(options);
@@ -73,7 +73,7 @@ test('索引行自身仍超过高水位时才合并成概览：输入只有索�
     const journal = new Journal(directory), identity = {sessionId: 's', ownerId: 'kalon'}, seen: ModelRequest[] = [];
     // Four 200-token index entries alone must cross the high watermark. Leave room for the overview and its absolute ledger path.
     const requestBase = {system: 'Test', tools: []};
-    const options = {journal, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0, max_budget_tokens: 700, target_budget_tokens: 300}),
+    const options = {cwd: directory, journal, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0, max_budget_tokens: 700, target_budget_tokens: 300}),
       contract: () => '保留已确认风格', maxOutput: 100, model: () => ({identity: 'test', window: 4096}),
       summarizer: () => ({model: {identity: 'summary', window: 8192}, provider: {async respond(request: ModelRequest) {seen.push(request); return {message: {role: 'assistant' as const, text: '已确认简洁风格；继续核验。'}, stop: 'complete' as const};}}})};
     for (let n = 0; n < 4; n++) {
@@ -105,7 +105,7 @@ async function seed(journal: Journal, ownerId: string, closed: number, closedCha
   }
   return identity;
 }
-const gateOptions = (journal: Journal, extra: object = {}) => ({journal, maxOutput: 256, model: () => ({identity: 'test', window: 131072}),
+const gateOptions = (journal: Journal, extra: object = {}) => ({cwd: tmpdir(), journal, maxOutput: 256, model: () => ({identity: 'test', window: 131072}),
   policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0, max_budget_tokens: 4000, ...extra}),
   summarizer: () => {throw new Error('不应发起额外模型请求');}});
 const savedFolds = async (journal: Journal, identity: {sessionId: string; ownerId: string}) =>

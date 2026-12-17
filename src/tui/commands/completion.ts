@@ -29,6 +29,7 @@ export function commandSuggestions(draft: Draft, context: CommandContext): reado
   if (/[\r\n]/.test(draft.text)) return [];
   const before = graphemes(draft.text).slice(0, draft.cursor).join('');
 
+  if (before.startsWith('/rename ')) return [];
   const mentionMatch = /(?:^|\s)@([a-z0-9_-]*)$/i.exec(before);
   if (mentionMatch) {
     const atIndex = before.lastIndexOf('@');

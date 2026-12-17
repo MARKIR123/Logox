@@ -44,7 +44,7 @@ async function fixture(checker: ((input: BriefCheckInput, context: ActorContext)
     if (prompt === 'start') await run(context); else context.say('done');
   }, {concurrency: 'actor', deliveries, member: owner => catalog.find(owner), handoff: result => services.handoff(result),
     settled: (activity, status) => services.settled(activity, status)});
-  services = new ActorServices({sessionId: 's', catalog, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
+  services = new ActorServices({projectDir: directory, sessionId: 's', catalog, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
     resources: new Resources(directory, {home: directory, boundary: directory}), getSnapshot: () => store.getSnapshot(),
     getActiveTask: owner => ensemble.getActiveTask(owner), canReceiveMessage: owner => ensemble.canReceiveMessage(owner),
     requireIdle() {}, enqueue: (owner, prompt, source, origin) => ensemble.dispatch(owner, prompt, source, origin),
@@ -76,25 +76,25 @@ async function fixture(checker: ((input: BriefCheckInput, context: ActorContext)
 test('briefCheckNeeded runs only for multi-task batches with dependencies or shared paths, never for single-companion, independent parallel, or resumeTask dispatches', () => {
   const task = (prompt = 'short', extra: Record<string, unknown> = {}) => ({prompt, ...extra});
   // Single-companion dispatches never run the brief check regardless of prompt length or after.
-  assert.equal(briefCheckNeeded([task()]), false, 'one short task');
-  assert.equal(briefCheckNeeded([task('x'.repeat(3500))]), false, 'one long prompt is not checked');
-  assert.equal(briefCheckNeeded([task('short', {after: ['earlier-act'], owns: ['src/a.ts']})]), false, 'single task with after');
+  assert.equal(briefCheckNeeded([task()], tmpdir()), false, 'one short task');
+  assert.equal(briefCheckNeeded([task('x'.repeat(3500))], tmpdir()), false, 'one long prompt is not checked');
+  assert.equal(briefCheckNeeded([task('short', {after: ['earlier-act'], owns: ['src/a.ts']})], tmpdir()), false, 'single task with after');
   // Resumed tasks are excluded.
-  assert.equal(briefCheckNeeded([task('x'.repeat(5000), {resumeTask: 'a1'})]), false, 'a resumed task');
-  assert.equal(briefCheckNeeded([task('short', {resumeTask: 'a1', after: ['a0']}), task('short', {resumeTask: 'a2', owns: ['src/a.ts']})]), false, 'two resumed tasks');
-  assert.equal(briefCheckNeeded([task('short', {resumeTask: 'a1', owns: ['src/a.ts']}), task('edit src/a.ts', {owns: ['src/a.ts']})]), false, 'only one of them is new');
-  assert.equal(briefCheckNeeded([]), false);
+  assert.equal(briefCheckNeeded([task('x'.repeat(5000), {resumeTask: 'a1'})], tmpdir()), false, 'a resumed task');
+  assert.equal(briefCheckNeeded([task('short', {resumeTask: 'a1', after: ['a0']}), task('short', {resumeTask: 'a2', owns: ['src/a.ts']})], tmpdir()), false, 'two resumed tasks');
+  assert.equal(briefCheckNeeded([task('short', {resumeTask: 'a1', owns: ['src/a.ts']}), task('edit src/a.ts', {owns: ['src/a.ts']})], tmpdir()), false, 'only one of them is new');
+  assert.equal(briefCheckNeeded([], tmpdir()), false);
   // Independent parallel multi-task batches with no dependencies and disjoint paths skip the check.
-  assert.equal(briefCheckNeeded([task('Build engine.'), task('Draw art.')]), false, 'two parallel tasks with no shared paths or deps');
-  assert.equal(briefCheckNeeded([task('Edit src/engine.ts', {owns: ['src/engine.ts']}), task('Draw art/pelican.svg', {owns: ['art/pelican.svg']})]), false, 'disjoint paths');
+  assert.equal(briefCheckNeeded([task('Build engine.'), task('Draw art.')], tmpdir()), false, 'two parallel tasks with no shared paths or deps');
+  assert.equal(briefCheckNeeded([task('Edit src/engine.ts', {owns: ['src/engine.ts']}), task('Draw art/pelican.svg', {owns: ['art/pelican.svg']})], tmpdir()), false, 'disjoint paths');
   // Multi-task batches with `after` dependencies are checked.
-  assert.equal(briefCheckNeeded([task('Build engine.'), task('Assemble it.', {after: ['engine']})]), true, 'in-batch after dependency');
-  assert.equal(briefCheckNeeded([task('Part A.', {after: ['prev-1']}), task('Part B.')]), true, 'external after dependency');
+  assert.equal(briefCheckNeeded([task('Build engine.'), task('Assemble it.', {after: ['engine']})], tmpdir()), true, 'in-batch after dependency');
+  assert.equal(briefCheckNeeded([task('Part A.', {after: ['prev-1']}), task('Part B.')], tmpdir()), true, 'external after dependency');
   // Multi-task batches sharing or overlapping workspace paths are checked.
-  assert.equal(briefCheckNeeded([task('Update pelican-bike.html animation.'), task('Style pelican-bike.html layout.')]), true, 'same file named in both prompts');
-  assert.equal(briefCheckNeeded([task('Edit module', {owns: ['src/']}), task('Inspect src/app.ts')]), true, 'owned directory overlaps path referenced in another prompt');
-  assert.equal(briefCheckNeeded([task('Build', {owns: ['src/*.ts']}), task('Verify', {acceptance: ['src/index.ts compiles']})]), true, 'owned glob overlaps acceptance path');
-  assert.equal(briefCheckNeeded([task('Write docs/a.md', {acceptance: ['shared/types.ts matches']}), task('Write docs/b.md', {acceptance: ['shared/types.ts exports foo']})]), true, 'shared path in acceptance');
+  assert.equal(briefCheckNeeded([task('Update pelican-bike.html animation.'), task('Style pelican-bike.html layout.')], tmpdir()), true, 'same file named in both prompts');
+  assert.equal(briefCheckNeeded([task('Edit module', {owns: ['src/']}), task('Inspect src/app.ts')], tmpdir()), true, 'owned directory overlaps path referenced in another prompt');
+  assert.equal(briefCheckNeeded([task('Build', {owns: ['src/*.ts']}), task('Verify', {acceptance: ['src/index.ts compiles']})], tmpdir()), true, 'owned glob overlaps acceptance path');
+  assert.equal(briefCheckNeeded([task('Write docs/a.md', {acceptance: ['shared/types.ts matches']}), task('Write docs/b.md', {acceptance: ['shared/types.ts exports foo']})], tmpdir()), true, 'shared path in acceptance');
 });
 
 test('briefCheck accepts only "skip", and the parameter is described on itself, not in the main description', () => {
@@ -516,7 +516,7 @@ test('Actor card shows the live brief-check progress line while pending, hides o
       const journal = new Journal(join(directory, 'journal')), s = new RuntimeStore(), deliveries = new DeliveryQueue('s', journal);
       let services!: ActorServices;
       const ensemble = new DynamicEnsemble('s', s, journal, async () => {}, {concurrency: 'actor', deliveries, member: owner => catalog.find(owner)});
-      services = new ActorServices({sessionId: 's', catalog, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
+      services = new ActorServices({projectDir: directory, sessionId: 's', catalog, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
         resources: new Resources(directory, {home: directory, boundary: directory}), getSnapshot: () => s.getSnapshot(),
         getActiveTask: owner => ensemble.getActiveTask(owner), canReceiveMessage: owner => ensemble.canReceiveMessage(owner),
         requireIdle() {}, enqueue: (owner, prompt, source, origin) => ensemble.dispatch(owner, prompt, source, origin),

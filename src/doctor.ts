@@ -3,7 +3,7 @@ import {homedir} from 'node:os';
 import {join} from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {resolveRgPath} from './tools/GrepTool/rg-path.js';
-import {projectDataDir} from './config/project-data.js';
+import {resolveWorkspaceDataDir} from './host/workspace-registry.js';
 import type {ResultLine} from './runtime/command-surface.js';
 
 export interface DoctorCheckItem {
@@ -89,7 +89,7 @@ export function detectCredentials(cwd = process.cwd()): {
   return {envFound, dotEnvFound, authStorageFound: [...new Set(authStorageFound)]};
 }
 
-export function runDoctorChecks(cwd = process.cwd(), home = homedir()): DoctorReport {
+export async function runDoctorChecks(cwd = process.cwd(), home = homedir()): Promise<DoctorReport> {
   const checks: DoctorCheckItem[] = [];
 
   // 1. Node.js version
@@ -226,12 +226,11 @@ export function runDoctorChecks(cwd = process.cwd(), home = homedir()): DoctorRe
   }
 
   // 7. Where this project's runtime state (sessions, snapshots, project permission rules) is kept
-  const dataDir = projectDataDir(cwd, home);
+  const dataDir = await resolveWorkspaceDataDir(cwd, home, true);
   checks.push({
     name: 'Project Data Folder',
     status: 'pass',
     message: dataDir,
-    ...(existsSync(join(cwd, '.logox', 'state')) ? {detail: 'Older runtime state still sits in ' + join(cwd, '.logox') + '; it moves to the folder above the next time Logox starts here.'} : {}),
   });
 
   const allPassed = checks.every(c => c.status !== 'fail');

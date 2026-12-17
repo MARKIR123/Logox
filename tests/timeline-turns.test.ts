@@ -168,14 +168,14 @@ test('shell output shows the command, then the tail with an expander above it; e
 
 test('paths inside the workspace show relative to the cwd; paths outside stay absolute', () => {
   const inside = join(process.cwd(), 'src', 'app.ts'), outside = join(process.cwd(), '..', 'elsewhere', 'file.ts');
-  assert.equal(relativeToCwd(inside), 'src/app.ts');
-  assert.equal(relativeToCwd('src/app.ts'), 'src/app.ts');
-  assert.equal(relativeToCwd(outside), outside);
+  assert.equal(relativeToCwd(inside, process.cwd()), 'src/app.ts');
+  assert.equal(relativeToCwd('src/app.ts', process.cwd()), 'src/app.ts');
+  assert.equal(relativeToCwd(outside, process.cwd()), outside);
   assert.equal(relativeToCwd(inside, join(process.cwd(), 'src')), 'app.ts');
-  assert.equal(formatToolCardTitle({id: '1', name: 'Read', arguments: JSON.stringify({file_path: inside})}), 'Read(src/app.ts)');
-  assert.equal(formatToolCardTitle({id: '2', name: 'Write', arguments: JSON.stringify({file_path: inside, content: 'a\nb'})}), 'Write(src/app.ts) · 2 lines');
-  assert.equal(formatToolCardTitle({id: '3', name: 'Grep', arguments: JSON.stringify({pattern: 'x', path: join(process.cwd(), 'src')})}), 'Grep("x" in src)');
-  assert.ok(formatToolCardTitle({id: '4', name: 'Read', arguments: JSON.stringify({file_path: outside})}).includes('elsewhere'));
+  assert.equal(formatToolCardTitle({id: '1', name: 'Read', arguments: JSON.stringify({file_path: inside})}, undefined, undefined, undefined, process.cwd()), 'Read(src/app.ts)');
+  assert.equal(formatToolCardTitle({id: '2', name: 'Write', arguments: JSON.stringify({file_path: inside, content: 'a\nb'})}, undefined, undefined, undefined, process.cwd()), 'Write(src/app.ts) · 2 lines');
+  assert.equal(formatToolCardTitle({id: '3', name: 'Grep', arguments: JSON.stringify({pattern: 'x', path: join(process.cwd(), 'src')})}, undefined, undefined, undefined, process.cwd()), 'Grep("x" in src)');
+  assert.ok(formatToolCardTitle({id: '4', name: 'Read', arguments: JSON.stringify({file_path: outside})}, undefined, undefined, undefined, process.cwd()).includes('elsewhere'));
 });
 
 test('the live Director header is the name alone: neither the stage nor the running tool follows it', () => {

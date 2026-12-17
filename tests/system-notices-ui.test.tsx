@@ -24,7 +24,7 @@ function emit(store: RuntimeStore, text: string, presentation: SystemPresentatio
 async function mount(store: RuntimeStore, stage = true) {
   const input = new Input(), output = new TerminalScreen(), surfaces = new CommandSurfaces(() => {});
   const actors = ['logox', 'alpha', 'beta'].map(id => ({id, symbol: '◇', name: id, title: id, color: palette.accent}));
-  const node = (sessionId = 's', key = 'mount') => <App key={key} stage={stage} store={store} surfaces={surfaces} sessionId={sessionId}
+  const node = (sessionId = 's', key = 'mount') => <App projectRoot={process.cwd()} key={key} stage={stage} store={store} surfaces={surfaces} sessionId={sessionId}
     getActors={() => actors} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>;
   let instance!: ReturnType<typeof render>;
   await act(async () => {instance = render(node(), {stdin: input, stdout: output, stderr: output, interactive: true,

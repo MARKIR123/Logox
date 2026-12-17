@@ -122,7 +122,7 @@ export function formatMinutes(ms: number): string {
 }
 
 export interface ProsocheDeps {
-  readonly store: {getSnapshot(): RuntimeSnapshot; subscribe(listener: () => void): () => void};
+  readonly store: Pick<import('../runtime/store.js').RuntimeStore, 'getSnapshot' | 'subscribeTo'>;
   readonly sessionId: string;
   /** `[kernel] check_after_minutes`, read on every evaluation (0 never). */
   minutes(): number;
@@ -145,7 +145,7 @@ export interface ProsocheDeps {
 }
 interface Watched {clock: WorkClock; threshold: number; seen: number; shell: Set<string>}
 
-/** One service per session: samples every companion activity on store changes and on a coarse tick, and looks at one when its work time reaches its next check. */
+/** One service per session: samples every companion activity on activity changes and on a coarse tick, and looks at one when its work time reaches its next check. */
 export class Prosoche {
   private readonly watched = new Map<string, Watched>();
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -154,7 +154,7 @@ export class Prosoche {
   constructor(private readonly deps: ProsocheDeps) {this.now = deps.now ?? Date.now;}
   start(): void {
     if (this.timer) return;
-    this.unsubscribe = this.deps.store.subscribe(() => this.evaluate());
+    this.unsubscribe = this.deps.store.subscribeTo(['activities'], () => this.evaluate());
     this.timer = setInterval(() => this.evaluate(), this.deps.tickMs ?? TICK_MS);
     this.timer.unref?.();
   }

@@ -41,7 +41,7 @@ test('typing keeps the direct streaming frame until a layout change needs a fres
   let instance: ReturnType<typeof render> | undefined;
   const flush = () => act(async () => {await instance!.waitUntilRenderFlush();});
   try {
-    await act(async () => {instance = render(<TerminalPlaneContext.Provider value={plane}><App {...props}/></TerminalPlaneContext.Provider>,
+    await act(async () => {instance = render(<TerminalPlaneContext.Provider value={plane}><App projectRoot={process.cwd()} {...props}/></TerminalPlaneContext.Provider>,
       {stdin: input, stdout: output, stderr: output, interactive: true, patchConsole: false, exitOnCtrlC: false});});
     await flush();
     await act(async () => {input.write('a');});
@@ -73,7 +73,7 @@ test('a live theme change updates the Logox title, composer and footer with stab
   const status = {ownerId: director.id, name: director.name, color: director.color, state: 'Ready', context: {tokens: 20, window: 100}};
   const props = {store, sessionId: 's', stage: true, getActors: () => builtinActors,
     getStatus: () => status, onSubmit: async () => {}, onCancel: () => {}, onClose: async () => {}};
-  const view = () => <TerminalPlaneContext.Provider value={plane}><App {...props}/></TerminalPlaneContext.Provider>;
+  const view = () => <TerminalPlaneContext.Provider value={plane}><App projectRoot={process.cwd()} {...props}/></TerminalPlaneContext.Provider>;
   const color = () => {
     const row = plane.rows.find(row => row.text.includes('Theme switch probe')) as SceneRow | undefined;
     assert.ok(row, 'History frame contains the assistant body');

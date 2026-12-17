@@ -184,6 +184,30 @@ test('Nested edits retain the actor read guard, void result and activity undo sn
   assert.equal(await readFile(file, 'utf8'), 'peer');
 });
 
+test('Script bounds every child receipt but QuickJS can still process the full output', async t => {
+  const cwd = await workspace(t);
+  for (const [name, text] of [['Shell', 'head\n' + 'x'.repeat(69_000) + '\ntail'], ['WebFetch', '界'.repeat(3000) + '\ntail']] as const) {
+    let children: readonly ScriptCall[] = [];
+    const result = await executeScript(script(`
+      const output = await tools.${name}(${name === 'Shell' ? '{command:"echo hi"}' : '{url:"https://example.test"}'});
+      return [output.text.length, output.text.endsWith("tail"), output.file, JSON.stringify(output).length];
+    `), cwd, {...actor(), reportScript: rows => {children = rows;}}, async () => ({
+      text, isError: false, ...(name === 'Shell' ? {facts: {command: {state: 'exited', exitCode: 0, outputStart: 42}}} : {}),
+    }));
+    assert.equal(result.isError, false, result.text);
+    const [length, tail, file, serialized] = JSON.parse(result.text.slice('returned · '.length));
+    assert.equal(length, text.length);
+    assert.equal(tail, true);
+    assert.equal(await readFile(file, 'utf8'), text);
+    assert.ok(serialized < text.length);
+    const child = children[0]!;
+    assert.ok(Buffer.byteLength(child.text) <= 8192);
+    assert.ok(child.text.includes('Full output: ' + file));
+    assert.match(child.text, name === 'Shell' ? /3 lines/ : /2 lines/);
+    if (name === 'Shell') assert.deepEqual(child.facts?.command, {state: 'exited', exitCode: 0, outputStart: 42, indexed: true});
+  }
+});
+
 test('Script composes Glob, Grep and whole-line Read pages without parsing display text or re-reading indexes', async t => {
   const cwd = await workspace(t);
   const tools = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home: cwd});
@@ -491,7 +515,7 @@ log("measured"); return 42;`;
     const codeId = scriptCodeId(id), first = scriptChildId(id, 0), outputId = scriptOutputId(id);
     const render = (folds: Record<string, boolean>, hover: string | null = null) => buildStageRows(snapshot, sessionId, 'logox', 150, folds, hover);
     const folded = render({});
-    assert.ok(folded.some(row => row.text.startsWith('▮ Measure files') && row.action?.foldId === id));
+    assert.ok(folded.some(row => row.text.startsWith('▮ Script · Measure files') && row.action?.foldId === id));
     assert.ok(!folded.some(row => row.text.includes('input.txt')));
     const expanded = render({[id]: true}, first);
     assert.ok(expanded.some(row => row.text.includes('Code') && row.text.includes('Output')));

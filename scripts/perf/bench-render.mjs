@@ -115,7 +115,7 @@ export async function runRenderBench({quick = false} = {}) {
   const instance = renderTerminal(
     createElement(Profiler, {id: 'render-bench', onRender: (_id, _phase, ms) => { if (collecting) commits.push(ms); }},
       createElement(App, {
-        stage: true, sessionId, store, getStatus: mockStatus(sessionId),
+        projectRoot: process.cwd(), stage: true, sessionId, store, getStatus: mockStatus(sessionId),
         onCancel() {}, async onClose() {}, async onSubmit() {},
       })),
     {
@@ -361,7 +361,7 @@ async function measureDenseScrollerScrub(quick) {
   const output = new MockOutput(COLS, ROWS);
   const instance = renderTerminal(
     createElement(App, {
-      stage: true,
+      projectRoot: process.cwd(), stage: true,
       sessionId,
       store,
       getStatus: mockStatus(sessionId),

@@ -6,6 +6,8 @@
 - **Design rationale**: [docs/USAGE.md](../../docs/USAGE.md) (Anamnesis section), [docs/modules/README.md](../../docs/modules/README.md).
 
 ## 2. Start Here
+Title length guidance lives in the shared line in `prompts.ts`. Keep the harvest request prefix unchanged.
+
 | If you need to... | Start at | Then check |
 |---|---|---|
 | Exclude growth exams from both manual and automatic work | `service.ts:Anamnesis` | The exam process flag and persistent session ID prefix independently block harvest, recap and dream. See `tests/eval-growth-runner.test.ts`. |
@@ -18,6 +20,7 @@
 | Change what a harvest sends or reads (fork request, instruction, answer format, memory changes) | `harvest.ts:harvestRequest()` | `harvest.ts:parseHarvestAnswer()`, `prompts.ts:HARVEST_INSTRUCTION_BOTH`, `runner.ts:AnamnesisRunner.harvestParts()` |
 | Change the harvest notice (`Harvested 23:39 · recap · 2 memories`) | `../app/anamnesis.ts:createAnamnesis()` (`follow`) | `../runtime/notices.ts:NoticeBoard.postNotice`, `../commands/anamnesis-page.ts:createAnamnesisCommand()` |
 | Change the cliff compaction part of a harvest (when it is asked, the instruction block, staging) | `harvest.ts:parseHarvestAnswer()` | `prompts.ts:HARVEST_INSTRUCTIONS` (`compaction` variants), `runner.ts:AnamnesisRunner.harvest()` (`stageFold`), `../context/AGENTS.md`, `../app/anamnesis.ts:createAnamnesis()` (`startHarvest`, notice parts) |
+| Suggest a session title | `harvest.ts:recapTitle()`, `runner.ts:splitRecap()` | Only a Director recap requests a title. `service.ts:Anamnesis.applyTitle()` accepts a pending suggestion explicitly. See `tests/anamnesis-harvest.test.ts` and `tests/anamnesis-runner.test.ts`. |
 | Change the card text | `service.ts:RUNNING_STAGE` | `operations.ts:dreamStage()`, `runner.ts:splitRecap()` |
 | Change the model rule | `model.ts:resolveModel()` | `../actors/actor-models-storage.ts` |
 | Call it from a command page | `../app/anamnesis.ts:createAnamnesis()` (`api`) | `../application.ts` (`anamnesis`) |

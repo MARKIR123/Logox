@@ -1,3 +1,4 @@
+import {ChildBudget} from '../host/child-budget.js';
 import {spawn, type ChildProcessWithoutNullStreams} from 'node:child_process';
 import {projectEnv} from '../project-env.js';
 import {z} from 'zod';
@@ -17,7 +18,8 @@ export class McpClient {
   private closed = false;
   private ready = false;
   private failure: Error | undefined;
-  constructor(readonly config: McpServerConfig, readonly cwd: string) {}
+  constructor(readonly config: McpServerConfig, readonly cwd: string,
+    private readonly budget = new ChildBudget(), private readonly browser = false) {}
   status(): 'closed' | 'connected' | 'connecting' | 'stopped' | 'failed' {
     return this.closed ? 'closed' : this.failure ? 'failed' : this.ready ? 'connected' : this.connecting ? 'connecting' : 'stopped';
   }
@@ -79,8 +81,14 @@ export class McpClient {
     signal.throwIfAborted();
     if (this.closed) throw new Error('MCP closed');
     this.shuttingDown = undefined; this.failure = undefined;
-    const child = spawn(this.config.command, this.config.args, {cwd: this.cwd, env: projectEnv(this.config.env),
-      windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe']});
+    const release = this.budget.acquire(this.browser);
+    let child: ChildProcessWithoutNullStreams;
+    try {
+      child = spawn(this.config.command, this.config.args, {cwd: this.cwd, env: projectEnv(this.config.env),
+        windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe']});
+    } catch (error) {release(); throw error;}
+    child.once('close', release);
+    child.once('exit', release);
     this.child = child;
     let buffer = '';
     child.stdout.setEncoding('utf8');
@@ -109,8 +117,8 @@ export class McpClient {
     });
     child.stderr.resume(); // Drain without echoing, so service logs cannot leak credentials.
     child.stdin.on('error', () => {void this.fail(new Error('MCP stdin closed'));});
-    child.once('error', () => {void this.fail(new Error('MCP server failed to start'));});
-    child.once('close', () => {void this.fail(new Error('MCP server exited'));});
+    child.once('error', () => {if (!child.pid) release(); void this.fail(new Error('MCP server failed to start'));});
+    child.once('close', () => {if (this.child === child) void this.fail(new Error('MCP server exited'));});
     try {
       const result = await this.rpc('initialize', {protocolVersion: '2025-06-18', capabilities: {},
         clientInfo: {name: 'logox', version: '0.0.0'}}, signal, this.config.startup_timeout_s * 1000);

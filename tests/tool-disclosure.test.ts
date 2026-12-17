@@ -44,7 +44,7 @@ async function discovery() {
   return module;
 }
 test('exact batch loading canonicalizes aliases, deduplicates and never grants denied or hidden names', async () => {
-  const module = await discovery(), registry = new ToolRegistry();
+  const module = await discovery(), registry = new ToolRegistry(process.cwd());
   const pool = registry.resolveForActor('new-scout');
   const first = module.resolveToolLoad({names: ['git_status', '_GitStatus', 'Actor', 'Missing']}, pool, new Set());
   assert.deepEqual(first.loaded, ['_GitStatus']);
@@ -55,7 +55,7 @@ test('exact batch loading canonicalizes aliases, deduplicates and never grants d
   assert.equal(module.extractDiscoveredToolNames([{role: 'user', text: JSON.stringify(history[0])}]).size, 0);
 });
 test('native exposure adds only discovered deferred definitions and falls back consistently without its loader', async () => {
-  const module = await discovery(), registry = new ToolRegistry(), pool = registry.resolveForActor('logox');
+  const module = await discovery(), registry = new ToolRegistry(process.cwd()), pool = registry.resolveForActor('logox');
   assert.equal(module.resolveExposureProtocol(pool, 'anthropic'), 'anthropic');
   const initial = module.buildToolExposure(pool, new Set(), 'anthropic');
   assert.ok(initial.some((tool: {name: string}) => tool.name === 'LoadTools'));

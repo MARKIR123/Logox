@@ -58,13 +58,16 @@ export async function attachPlaywrightImages(result: ToolResult, before: Snapsho
   }
   const images: ImageBlock[] = [], notes: string[] = [];
   const inline = [...result.images ?? []];
+  let facts = result.facts;
   for (const path of paths) {
     if (images.length >= ROUTINE_IMAGE_LIMIT) {notes.push(imageReference({path})); continue;}
     try {
       const info = await lstat(path);
       if (!info.isFile() || info.nlink !== 1) continue;
-      const image = (await executeRead({file_path: path}, path)).images?.[0];
+      const read = await executeRead({file_path: path}, path);
+      const image = read.images?.[0];
       if (!image) continue;
+      if (tool === SCREENSHOT && read.facts?.read && !images.length) facts = {...facts, read: read.facts.read};
       const match = inline.findIndex(item => item.data === image.data);
       if (match >= 0) inline.splice(match, 1);
       images.push(image);
@@ -74,5 +77,5 @@ export async function attachPlaywrightImages(result: ToolResult, before: Snapsho
   if (tool === SCREENSHOT && !images.length && !result.isError) {
     return {...result, isError: true, text: 'Screenshot image missing, unreadable or too large. Try a smaller clip.\n' + result.text};
   }
-  return {...result, ...(images.length ? {images} : {}), ...(notes.length ? {text: [result.text, ...notes].join('\n')} : {})};
+  return {...result, ...(facts ? {facts} : {}), ...(images.length ? {images} : {}), ...(notes.length ? {text: [result.text, ...notes].join('\n')} : {})};
 }

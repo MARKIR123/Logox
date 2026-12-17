@@ -47,11 +47,11 @@ test('resume shares one ledger and round read per owner between replay and the f
     const id = 'shared-history';
     for (const owner of ['logox', 'techne']) await seed(f.app.journal, id, 'round-' + owner, owner, 10, owner);
     await f.app.sessions.touch(id, 'Shared');
-    const raw = t.mock.method(Journal.prototype, 'loadRaw'), rounds = t.mock.method(Journal.prototype, 'rounds');
+    const history = t.mock.method(Journal.prototype, 'loadHistory'), rounds = t.mock.method(Journal.prototype, 'rounds');
     await f.app.submit('/resume ' + id);
     assert.equal(f.app.sessionId, id);
     for (const owner of ['logox', 'techne']) {
-      assert.equal(raw.mock.calls.filter(c => c.arguments[0] === id && c.arguments[1] === owner).length, 1);
+      assert.equal(history.mock.calls.filter(c => c.arguments[0] === id && c.arguments[1] === owner).length, 1);
       assert.equal(rounds.mock.calls.filter(c => c.arguments[0] === id && c.arguments[1] === owner).length, 1);
       assert.ok(f.app.store.getSnapshot().activities.some(a => a.activityId === 'round-' + owner && a.summary));
     }

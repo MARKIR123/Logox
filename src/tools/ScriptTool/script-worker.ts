@@ -50,9 +50,10 @@ const start = vm.unwrapResult(vm.evalCode(`(function(request, finish, source, na
   }
   const invoke = async (name, args, program) => {
     if (typeof name !== 'string') throw new TypeError('Expected tool name');
-    const {id, result, disposition, revision} = parse(await request(name, stringify(args) ?? 'null', program));
+    const {id, result, preview, disposition, revision} = parse(await request(name, stringify(args) ?? 'null', program));
     // Returning/logging a whole legacy result must not echo the same content twice or undo text offload.
     if (result.data !== undefined) define(result, 'data', {enumerable: false});
+    if (preview !== undefined) define(result, 'toJSON', {value() {return {...this, text: preview};}});
     const items = (result.images || []).map((item, index) => {
       const ref = [id, index];
       refs.set(item, [ref]);

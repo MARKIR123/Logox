@@ -2,6 +2,7 @@ import {createHash, randomUUID} from 'node:crypto';
 import {cp, lstat, mkdir, readFile, readdir, realpath, rename, rm} from 'node:fs/promises';
 import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {z} from 'zod';
+import {samePath} from '../config/project-data.js';
 import {atomicWrite} from '../tools/snapshots.js';
 
 const key = (id: string) => createHash('sha256').update(id).digest('hex');
@@ -18,7 +19,7 @@ export class SessionTrash {
     try {raw = await readFile(this.marker(id), 'utf8');}
     catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error;}
     const record = deletedSchema.parse(JSON.parse(raw));
-    if (record.id !== id || record.project !== this.project || !record.archive.startsWith(key(id) + '-')) throw new Error('Deleted session identity mismatch; original record preserved');
+    if (record.id !== id || !samePath(record.project, this.project) || !record.archive.startsWith(key(id) + '-')) throw new Error('Deleted session identity mismatch; original record preserved');
     return true;
   }
   async assertAvailable(id: string): Promise<void> {if (await this.isDeleted(id)) throw new Error('This session was deleted; the recoverable copy is in ' + join(this.directory, 'trash') + ': ' + id);}

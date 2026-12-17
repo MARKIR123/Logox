@@ -52,7 +52,8 @@ test('runtime notices are one dim row each: tag labels, red failures, and none o
   const rows = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, null);
   const plan = rows.find(row => row.text.startsWith('◌ Plan · Could not write plan file'))!;
   assert.ok(plan, lines(rows).join('\n'));
-  assert.ok(plan.segments!.some(segment => segment.text.startsWith('Plan · Could not') && segment.color === palette.error), 'a failure is in the error colour');
+  assert.deepEqual(plan.segments!.filter(segment => segment.color === palette.error).map(segment => segment.text),
+    ['Plan', 'Could not write plan file x.md: denied'], 'both parts of the failure stay red around the muted separator');
   assert.ok(rows.some(row => row.text.startsWith('◌ Final summary handoff did not finish')));
   const all = lines(rows).join('\n');
   for (const gone of ['[Notice]', 'Loaded checkpoint from a previous session', 'Historical session record']) assert.ok(!all.includes(gone), gone);

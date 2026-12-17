@@ -3,7 +3,7 @@
 // Usage:
 //   npm run perf                           # run all suites
 //   npm run perf -- --quick                # fewer iterations for fast local iteration
-//   npm run perf -- --suite startup        # startup | render | interaction | restore | all
+//   npm run perf -- --suite startup        # startup | render | interaction | restore | multi-session | long-session | all
 //   npm run perf -- --json                 # emit JSON only
 //   npm run perf -- --check                # fail with exit code 1 if any threshold regresses
 import {existsSync} from 'node:fs';
@@ -14,6 +14,7 @@ import {runStartupBench} from './bench-startup.mjs';
 import {runRenderBench} from './bench-render.mjs';
 import {runInteractionBench} from './bench-interaction.mjs';
 import {runRestoreMemoryBench} from './bench-restore-memory.mjs';
+import {runLongSessionBench, longSessionFailures} from './bench-long-session.mjs';
 
 const args = process.argv.slice(2);
 const quick = args.includes('--quick');
@@ -79,6 +80,15 @@ if (suite === 'all' || suite === 'restore') {
   await runSuite('restore', () => runRestoreMemoryBench({quick}));
 }
 
+if (suite === 'all' || suite === 'long-session') {
+  await runSuite('long-session', runLongSessionBench);
+}
+if (suite === 'all' || suite === 'multi-session') {
+  const {runMultiSessionBench, multiSessionDuration, s8Duration} = await import('./bench-multi-session.mjs');
+  await runSuite('multi-session', () => runMultiSessionBench({durationMs: multiSessionDuration(args), s8DurationMs: s8Duration(args),
+    progress: message => {if (!jsonOnly) process.stderr.write('[multi] ' + message + '\n');}}));
+}
+
 if (outFile) {
   await mkdir(dirname(outFile), {recursive: true});
   await writeFile(outFile, JSON.stringify(report, null, 2) + '\n', 'utf8');
@@ -93,6 +103,13 @@ if (jsonOnly) {
   console.log('|---|---:|---:|---:|---:|');
   for (const [name, m] of Object.entries(report.metrics)) {
     console.log(`| ${name} | ${m.p50} ${m.unit} | ${m.p95} ${m.unit} | ${m.max} ${m.unit} | ${m.count} |`);
+  }
+  if (report.suites['multi-session']) {
+    const {details} = report.suites['multi-session'];
+    for (const name of ['S1', 'S2']) console.log(name + ' load: ' + details.durationMs + ' ms, input frame p99=' +
+      report.metrics['multi:' + name + '-input-frame'].p99 + ' ms');
+    console.log('S5 source tokens: ' + details.switchTokens.join(' -> '));
+    console.log('S8 RSS (' + details.s8DurationMs + ' ms): ' + JSON.stringify(details.rss));
   }
   if (report.suites.startup?.importAudit) {
     const a = report.suites.startup.importAudit;
@@ -117,10 +134,16 @@ if (checkMode) {
   for (const [name, limit] of Object.entries(THRESHOLDS)) {
     const measured = report.metrics[name];
     if (!measured) continue;
-    if (measured.p50 > limit.max) {
-      failures.push(`${name}: p50=${measured.p50} ${limit.unit} > ${limit.max} ${limit.unit}`);
+    const field = limit.field ?? 'p50';
+    if (measured[field] > limit.max) {
+      failures.push(`${name}: ${field}=${measured[field]} ${limit.unit} > ${limit.max} ${limit.unit}`);
     }
   }
+  if (report.suites['multi-session']) {
+    const {multiSessionFailures} = await import('./bench-multi-session.mjs');
+    failures.push(...multiSessionFailures(report.metrics));
+  }
+  if (report.suites['long-session']) failures.push(...longSessionFailures(report.metrics));
   const audit = report.suites.startup?.importAudit;
   if (audit && audit.eagerDistSharePct > 5) {
     failures.push(`startup:eagerDistSharePct: ${audit.eagerDistSharePct}% > 5%`);

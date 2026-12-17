@@ -16,7 +16,7 @@ export const webFetchSchema = z.strictObject({
 export type WebFetchArgs = z.infer<typeof webFetchSchema>;
 
 export interface WebFetchOptions {
-  cwd?: string;
+  cwd: string;
   sessionId?: string;
   ownerId?: string;
   client?: WebFetchClient;
@@ -26,7 +26,7 @@ export interface WebFetchOptions {
 
 const defaultClient = new WebFetchClient();
 
-export async function executeWebFetch(args: WebFetchArgs, signal?: AbortSignal, options: WebFetchOptions = {}): Promise<ToolResult> {
+export async function executeWebFetch(args: WebFetchArgs, signal: AbortSignal | undefined, options: WebFetchOptions): Promise<ToolResult> {
   const page = await (options.client ?? defaultClient).fetch(args.url, signal, options.privateOrigin).catch(error => {
     signal?.throwIfAborted();
     if (error instanceof Error) {
@@ -44,7 +44,7 @@ export async function executeWebFetch(args: WebFetchArgs, signal?: AbortSignal, 
   const outlineText = outline.length ? '\n\nHeadings in saved file:\n' + outline.slice(0, 25).join('\n') +
     (outline.length > 25 ? `\n- ${outline.length - 25} more headings in the saved file` : '') : '';
   const file = await persistToolOutput(documentHeader + page.text + (outline.length ? '\n\nHeading outline:\n' + outline.join('\n') + '\n' : ''),
-    options.cwd ?? process.cwd(), options.sessionId, options.ownerId);
+    options.cwd, options.sessionId, options.ownerId);
   signal?.throwIfAborted();
 
   const long = page.text.length > WEB_FETCH_HEAD;

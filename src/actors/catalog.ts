@@ -43,13 +43,26 @@ async function readOptionalProfile(path: string, checked?: Set<string>): Promise
 
 export class ActorCatalog {
   private value: ActorSnapshot = immutable({definitions: builtinActors, issues: [], revision: 0});
+  private profiles: readonly ActorDefinition[] = builtinActors;
+  private appliedModels: ReturnType<ActorModelStorage['all']> | undefined;
   readonly modelStorage: ActorModelStorage;
-  constructor(readonly cwd: string, readonly options: ActorCatalogOptions = {}) {
+  constructor(readonly cwd: string, readonly options: ActorCatalogOptions = {}, models?: ActorModelStorage) {
     const home = options.home ?? homedir();
-    this.modelStorage = new ActorModelStorage(join(home, '.logox', 'actor-models.json'));
+    this.modelStorage = models ?? new ActorModelStorage(join(home, '.logox', 'actor-models.json'));
   }
-  snapshot(): ActorSnapshot {return this.value;}
-  list(): readonly ActorDefinition[] {return this.value.definitions;}
+  snapshot(): ActorSnapshot {
+    if (this.appliedModels && this.modelStorage.all() !== this.appliedModels) this.applyModels();
+    return this.value;
+  }
+  private applyModels() {
+    const models = this.appliedModels = this.modelStorage.all();
+    const definitions = this.profiles.map(actor => {
+      const model = models[actor.id];
+      return model ? {...actor, defaultModel: model} : actor;
+    });
+    this.value = immutable({...this.value, definitions, revision: this.value.revision + 1});
+  }
+  list(): readonly ActorDefinition[] {return this.snapshot().definitions;}
   find(id: string): ActorDefinition | undefined {return this.list().find(actor => actor.id === id);}
   projectPath(id: string): string {return join(resolve(this.cwd), '.logox', 'actors', actorIdSchema.parse(id) + '.md');}
   userPath(id: string): string {return join(resolve(this.options.home ?? homedir()), '.logox', 'actors', actorIdSchema.parse(id) + '.md');}
@@ -142,15 +155,11 @@ export class ActorCatalog {
         else if (item.actor) definitions.set(item.actor.id, definitions.has(item.actor.id) ? mergeActorPromptLayer(definitions.get(item.actor.id)!, item.actor) : item.actor);
       }
     }
-    const userModels = this.modelStorage.loadSync();
-    for (const [id, model] of Object.entries(userModels)) {
-      const def = definitions.get(id);
-      if (def) {
-        definitions.set(id, {...def, defaultModel: model});
-      }
+    this.value = immutable({...this.value, issues});
+    if (!issues.length) {
+      this.profiles = [...definitions.values()];
+      this.applyModels();
     }
-    this.value = immutable({definitions: issues.length ? this.value.definitions : [...definitions.values()], issues,
-      revision: this.value.revision + (issues.length ? 0 : 1)});
     return this.value;
   }
   /** expected is the original text seen at approval; overwriting after a concurrent edit is rejected. undefined allows creation only. */

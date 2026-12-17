@@ -6,7 +6,7 @@ import {z} from 'zod';
 import {effortInName, effortSchema, isOpenAiReasoningModel, preferenceSchema, StateFile} from './model-preferences.js';
 import {hooksSchema, mcpServerSchema} from '../extensions/config.js';
 import {defaultPalette, hexColorSchema} from './theme-palette.js';
-import {projectDataDir} from './project-data.js';
+import {resolveWorkspaceDataDir} from '../host/workspace-registry.js';
 import {MODEL_OVERRIDES_FILE, modelOverridesSchema, overrideModelParams, splitOverrideKey} from './model-overrides.js';
 import {modelLimits} from '../providers/model-limits.js';
 import {modelTable, thinkingHint} from '../providers/model-table.js';
@@ -89,6 +89,10 @@ export const DEFAULT_WEB_CONFIG = {backend: 'auto', keyless: true, exa_key_env: 
 
 const schema = z.object({
   theme: themeSchema,
+  workspace: z.strictObject({
+    maxActiveHosts: z.number().int().min(1).max(8).default(4),
+    idleEvictMs: z.number().int().min(60_000).default(600_000),
+  }).default({maxActiveHosts: 4, idleEvictMs: 600_000}),
   permissions: z.object({mode: z.enum(['default', 'auto', 'creative']).default('auto'), readonly_concurrency: z.number().int().min(1).max(8).default(4)}).default({mode: 'auto', readonly_concurrency: 4}),
   mcp: z.object({playwright: z.boolean().default(true), servers: z.record(z.string().min(1), mcpServerSchema).default({})})
     .default({playwright: true, servers: {}}),
@@ -243,7 +247,7 @@ export const kernelPreferenceSchema = z.strictObject({
 export type KernelPreference = z.infer<typeof kernelPreferenceSchema>;
 export async function loadConfig(cwd: string, overrides: Record<string, unknown> = {},
   env: NodeJS.ProcessEnv = process.env, home = homedir(), projectBoundary?: string,
-  diagnostic: (message: string) => void = message => {process.stderr.write(message + '\n');}): Promise<Config> {
+  diagnostic: (message: string) => void = message => {process.stderr.write(message + '\n');}, dataDir?: string): Promise<Config> {
   const ancestors: string[] = [];
   let directory = resolve(cwd);
   for (;;) {
@@ -272,7 +276,12 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
       content = await readFile(file, 'utf8');
     }
     catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error;}
-    try {raw = merge(raw, parse(content, {unsafeKeyBehaviour: 'throw'}));}
+    try {
+      const layer = parse(content, {unsafeKeyBehaviour: 'throw'});
+      // Display preferences and host limits belong to the user, never to a project or its ancestors.
+      if (file !== files[0]) {delete layer.theme; delete layer.workspace;}
+      raw = merge(raw, layer);
+    }
     catch {throw new Error('Invalid config: ' + file + ' (check TOML format and api_key_env)');}
   }
   // Saved provider records (`~/.logox/custom-providers.json`) must load before the saved model selection is validated;
@@ -305,7 +314,7 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
   } catch {}
   try {
     const prefPaths = [
-      join(projectDataDir(await realpath(cwd).catch(() => cwd), home), 'state', 'model-preferences.json'),
+      join(dataDir ?? await resolveWorkspaceDataDir(cwd, home, true), 'state', 'model-preferences.json'),
       join(home, '.logox', 'model-preferences.json'),
     ];
     let previous: z.infer<typeof preferenceSchema> | undefined;
@@ -345,6 +354,10 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
   for (const [key, value] of Object.entries(env)) {
     if (!key.startsWith('LOGOX__') || value === undefined) continue;
     const path = key.slice(7).toLowerCase().split('__');
+    if (path[0] === 'workspace') {
+      if (path[1] === 'maxactivehosts') path[1] = 'maxActiveHosts';
+      if (path[1] === 'idleevictms') path[1] = 'idleEvictMs';
+    }
     if (path.some(part => !part || ['__proto__', 'constructor', 'prototype', 'api_key'].includes(part))) throw new Error('Invalid environment config key');
     const update: Record<string, unknown> = {};
     let cursor = update;

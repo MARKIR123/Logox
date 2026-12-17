@@ -22,6 +22,7 @@ export const commandCatalog: readonly CommandDefinition[] = [
   {name: 'fold', usage: '/fold keep|restore [actor]', description: 'After a harvest compacted a context: keep the full one before it is applied, or restore it after', argument: 'text'},
   {name: 'compact', usage: '/compact', description: 'Compact current role context while preserving ledgers', argument: 'none'},
   {name: 'new', usage: '/new', description: 'Create and switch to a new session', argument: 'none'},
+  {name: 'rename', usage: '/rename [new title]', description: 'Rename the current session', argument: 'none'},
   {name: 'resume', usage: '/resume [session-id]', description: 'Select or resume a session from history', argument: 'none'},
   {name: 'clear', usage: '/clear', description: 'Clear conversation screen while preserving model context and files', argument: 'none'},
   {name: 'rewind', usage: '/rewind', description: 'Select turn to rewind conversation and file edits', argument: 'none'},

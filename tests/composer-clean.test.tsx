@@ -24,7 +24,7 @@ test('composer renders the actor-tinted prompt prefix without placeholder text a
   output.columns = 100; output.rows = 20;
 
   let instance!: ReturnType<typeof renderTerminal>;
-  const props: AppProps = {
+  const props: AppProps = {projectRoot: process.cwd(),
     store, sessionId: 's', stage: true,
     getStatus: () => ({ownerId: 'logox', name: 'Logox', state: 'running'}),
     onSubmit: async () => {}, onCancel() {}, onClose: async () => {},

@@ -6,9 +6,9 @@ const SCRATCHPAD_ACTOR_PATH = /(?:^|[\\/])logox-scratchpad[\\/][^\\/]+[\\/][^\\/
 const SCRATCHPAD_SESSION_PATH = /(?:^|[\\/])logox-scratchpad[\\/][^\\/]+[\\/][^\\/]+(?:[\\/](.+))?$/i;
 
 /** Shows a path relative to the workspace when it lies inside it (forward slashes), or relative to the actor's scratchpad (`scratchpad/...`); other external paths stay as given. */
-export function relativeToCwd(path: string, cwd: string = process.cwd()): string {
+export function relativeToCwd(path: string, cwd: string | undefined): string {
   if (!path || !isAbsolute(path)) return path;
-  const rel = relative(cwd, path);
+  const rel = cwd && relative(cwd, path);
   if (rel && !rel.startsWith('..') && !isAbsolute(rel)) return rel.replaceAll(String.fromCharCode(92), '/');
   const scratch = SCRATCHPAD_ACTOR_PATH.exec(path) ?? SCRATCHPAD_SESSION_PATH.exec(path);
   if (scratch) {
@@ -22,7 +22,7 @@ const ABSOLUTE_PATH = /(?<![\w.~/\\-])(?:[A-Za-z]:[\\/]|\/)[^\s"'`<>|*?]*[^\s"'`
 const SCRATCHPAD_PATH = /logox-scratchpad[\\/][^\\/]+[\\/][^\\/]+[\\/][^\\/]+(?:[\\/](.*))?$/;
 
 /** Shortens the absolute paths inside free text (an error line, a hint) as titles are shortened: inside the workspace relative, inside an actor's scratchpad `scratchpad/<file>`, others as given. */
-export function shortenPaths(text: string, cwd: string = process.cwd()): string {
+export function shortenPaths(text: string, cwd: string | undefined): string {
   return text.replace(ABSOLUTE_PATH, path => {
     const scratch = SCRATCHPAD_PATH.exec(path);
     if (scratch) return 'scratchpad' + (scratch[1] ? '/' + scratch[1].replaceAll(String.fromCharCode(92), '/') : '');
@@ -30,7 +30,7 @@ export function shortenPaths(text: string, cwd: string = process.cwd()): string 
   });
 }
 
-export function formatToolTitle(call: ToolCall, keys: readonly string[]): string {
+export function formatToolTitle(call: ToolCall, keys: readonly string[], cwd?: string): string {
   try {
     const args: unknown = JSON.parse(call.arguments);
     if (!args || typeof args !== 'object') return call.name;
@@ -39,7 +39,7 @@ export function formatToolTitle(call: ToolCall, keys: readonly string[]): string
     for (const key of keys) {
       const value: unknown = Reflect.get(args, key);
       if (typeof value !== 'string') continue;
-      const detail = (key === 'file_path' || key === 'path' ? relativeToCwd(value) : value).replace(/\s+/g, ' ').slice(0, 90);
+      const detail = (key === 'file_path' || key === 'path' ? relativeToCwd(value, cwd) : value).replace(/\s+/g, ' ').slice(0, 90);
       return intent ? `${call.name} · ${intent} (${detail})` : `${call.name} ${detail}`;
     }
     return intent ? `${call.name} · ${intent}` : call.name;
@@ -91,7 +91,7 @@ export function truncateCommand(cmd: string, maxLen = 60): string {
 }
 
 /** Formats rich coordinates and outcome in tool card title (modeled after Claude Code). */
-export function formatToolCardTitle(call: ToolCall, resultText?: string, _isCompleted?: boolean, fallbackTitle?: string): string {
+export function formatToolCardTitle(call: ToolCall, resultText?: string, _isCompleted?: boolean, fallbackTitle?: string, cwd?: string): string {
   let args: Record<string, unknown> = {};
   try {
     const parsed: unknown = JSON.parse(call.arguments);
@@ -105,7 +105,7 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, _isComp
       const match = /^Read\s+(.+)$/i.exec(fallbackTitle.trim());
       if (match) rawPath = match[1]!;
     }
-    const displayPath = truncateDisplayPath(relativeToCwd(rawPath));
+    const displayPath = truncateDisplayPath(relativeToCwd(rawPath, cwd));
     return rawPath ? `Read(${displayPath})` : call.name;
   }
 
@@ -115,7 +115,7 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, _isComp
       const match = /^Edit\s+(.+)$/i.exec(fallbackTitle.trim());
       if (match) rawPath = match[1]!;
     }
-    const displayPath = truncateDisplayPath(relativeToCwd(rawPath));
+    const displayPath = truncateDisplayPath(relativeToCwd(rawPath, cwd));
     const desc = typeof args.description === 'string' && args.description.trim() ? args.description.trim() : '';
     if (desc) {
       return `Edit · ${desc} (${displayPath})`;
@@ -129,7 +129,7 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, _isComp
       const match = /^Write\s+(.+)$/i.exec(fallbackTitle.trim());
       if (match) rawPath = match[1]!;
     }
-    const displayPath = truncateDisplayPath(relativeToCwd(rawPath));
+    const displayPath = truncateDisplayPath(relativeToCwd(rawPath, cwd));
     const desc = typeof args.description === 'string' && args.description.trim() ? args.description.trim() : '';
     const content = typeof args.content === 'string' ? args.content : '';
     const count = content ? content.split('\n').length : 0;
@@ -143,7 +143,7 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, _isComp
 
   if (name === 'grep') {
     const pattern = String(args.pattern ?? '');
-    const rawPath = args.path ? truncateDisplayPath(relativeToCwd(String(args.path))) : '';
+    const rawPath = args.path ? truncateDisplayPath(relativeToCwd(String(args.path), cwd)) : '';
     const desc = typeof args.description === 'string' && args.description.trim() ? args.description.trim() : '';
     const target = rawPath ? `"${pattern}" in ${rawPath}` : `"${pattern}"`;
     if (desc) {
@@ -154,7 +154,7 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, _isComp
 
   if (name === 'glob') {
     const pattern = String(args.pattern ?? '');
-    const rawPath = args.path ? truncateDisplayPath(relativeToCwd(String(args.path))) : '';
+    const rawPath = args.path ? truncateDisplayPath(relativeToCwd(String(args.path), cwd)) : '';
     const desc = typeof args.description === 'string' && args.description.trim() ? args.description.trim() : '';
     const target = rawPath ? `${pattern} in ${rawPath}` : pattern;
     if (desc) {
@@ -186,15 +186,15 @@ export function formatToolCardTitle(call: ToolCall, resultText?: string, _isComp
     return `SendMessage to ${targetLabel}${descStr} · ${mode}`;
   }
 
-  return fallbackTitle ?? defaultToolTitle(call);
+  return fallbackTitle ?? defaultToolTitle(call, cwd);
 }
 
 /** Fallback for callers without a tool-specific UI adapter. */
-export const defaultToolTitle = (call: ToolCall): string => formatToolTitle(call, ['file_path', 'path', 'command', 'tool', 'to', 'actor', 'ownerId', 'name', 'url']);
+export const defaultToolTitle = (call: ToolCall, cwd?: string): string => formatToolTitle(call, ['file_path', 'path', 'command', 'tool', 'to', 'actor', 'ownerId', 'name', 'url'], cwd);
 
 /** The card title without outcome parts (those belong to the summary): `Read(path)`, `Edit · intent (path)`, `Shell(command)`. */
-export function baseCardTitle(call: ToolCall, fallbackTitle?: string): string {
-  const title = formatToolCardTitle(call, undefined, false, fallbackTitle);
+export function baseCardTitle(call: ToolCall, fallbackTitle?: string, cwd?: string): string {
+  const title = formatToolCardTitle(call, undefined, false, fallbackTitle, cwd);
   const name = call.name.toLowerCase();
   if (name === 'write') return title.replace(/ · \d+ lines?$/, '');
   return title;
@@ -202,8 +202,8 @@ export function baseCardTitle(call: ToolCall, fallbackTitle?: string): string {
 
 /** Parsed JSON arguments of a call; `{}` when they are not an object. */
 /** `Reading src/a.ts`: a fallback stage label for the activity line, one clipped line, built from a call's argument (workspace-relative when it is a path). Never shown as the model's words. */
-export function stageText(verb: string, value: unknown, max = 70): string {
-  const detail = typeof value === 'string' ? relativeToCwd(value).replace(/\s+/g, ' ').trim() : '';
+export function stageText(verb: string, value: unknown, max = 70, cwd?: string): string {
+  const detail = typeof value === 'string' ? relativeToCwd(value, cwd).replace(/\s+/g, ' ').trim() : '';
   const text = detail ? `${verb} ${detail}` : verb;
   return text.length > max ? text.slice(0, max - 1) + '…' : text;
 }

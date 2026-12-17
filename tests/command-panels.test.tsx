@@ -36,7 +36,7 @@ test('实际 Ink picker：搜索、跳过禁用、翻页、取消；页签保留
   const ticket = store.interactions.open({kind: 'permission', sessionId: 's', activityId: 'a', ownerId: 'techne', title: '写入', tool: 'write', arguments: {}, reason: '确认'});
   for (let i = 0; i < 40; i++) store.message('s', 'logox', 'assistant', '历史位置 ' + i);
   let instance!: ReturnType<typeof render>;
-  await act(async () => {instance = render(<App stage sessionId="s" store={store} surfaces={surfaces}
+  await act(async () => {instance = render(<App projectRoot={process.cwd()} stage sessionId="s" store={store} surfaces={surfaces}
     onSubmit={async text => {submissions.push(text);}} onCancel={() => {}} onClose={async () => {surfaces.close(); store.interactions.close();}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
   const key = async (value: string) => press(input, instance, value);
@@ -80,7 +80,7 @@ test('实际 Ink picker：搜索、跳过禁用、翻页、取消；页签保留
 test('slash menu frame preserves mouse row selection and composer space after resize', async () => {
   const input = new TerminalInput(), output = new TerminalOutput(), store = new RuntimeStore();
   let instance!: ReturnType<typeof render>;
-  await act(async () => {instance = render(<App stage sessionId="menu-frame" store={store}
+  await act(async () => {instance = render(<App projectRoot={process.cwd()} stage sessionId="menu-frame" store={store}
     onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
   const key = async (value: string) => press(input, instance, value);
@@ -119,7 +119,7 @@ test('slash menu frame preserves mouse row selection and composer space after re
 test('production dsh menu keeps global indexes across windowing, wheel, clicks and narrow layouts', async () => {
   const input = new TerminalInput(), output = new TerminalOutput(), store = new RuntimeStore(), submitted: string[] = [];
   let instance!: ReturnType<typeof render>;
-  await act(async () => {instance = render(<App stage sessionId="dsh-window" store={store}
+  await act(async () => {instance = render(<App projectRoot={process.cwd()} stage sessionId="dsh-window" store={store}
     getCommandContext={() => ({providers: [], loginProviders: [], models: [],
       customCommands: Array.from({length: 9}, (_, index) => ({name: 'zz' + index, description: 'Custom action ' + index}))})}
     onSubmit={async text => {submitted.push(text);}} onCancel={() => {}} onClose={async () => {}}/>,
@@ -180,7 +180,7 @@ test('正式 /model 实际 Ink 查询、筛选、跨提供商切换，取消和 
   let calls = 0;
   const app = await createApplication({cwd, resourceOptions: {home: cwd, boundary: cwd}, config, env: {}, authPath: join(cwd, 'auth.json'), provider: {respond: async () => {calls++; throw new Error('不应调用模型');}}});
   let instance!: ReturnType<typeof render>;
-  await act(async () => {instance = render(<App stage sessionId={app.sessionId} store={app.store} surfaces={app.surfaces} authentication={app.authentication}
+  await act(async () => {instance = render(<App projectRoot={process.cwd()} stage sessionId={app.sessionId} store={app.store} surfaces={app.surfaces} authentication={app.authentication}
     getCommandContext={app.commandContext} onSubmit={app.submit} onCancel={app.cancel} onClose={app.close}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
   const key = async (value: string) => press(input, instance, value);

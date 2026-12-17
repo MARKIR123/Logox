@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, rm, readFile, writeFile, realpath} from 'node:fs/promises';
+import {mkdir, mkdtemp, rm, readFile, writeFile, realpath} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {execFile} from 'node:child_process';
@@ -243,5 +243,37 @@ test('索引扫描在元数据读取变慢时仍能结束，不遗漏已经流�
       finally {clearTimeout(timeout);}`;
     const {stdout} = await run(process.execPath, ['--input-type=module', '-e', script, f.cwd], {windowsHide: true, timeout: 10000});
     assert.deepEqual(JSON.parse(stdout), ['slow-stat']);
+  } finally {await f.close();}
+});
+
+test('preview bounds large ledgers while complete indexing still sees a late submission', async () => {
+  const f = await fixture();
+  try {
+    const manager = await SessionManager.open(f.cwd, {home: f.cwd});
+    const journal = new Journal(join(manager.directory, 'sessions'));
+    const base = {version: 1, sessionId: 'large', ownerId: 'logox'} as const;
+    await journal.append({...base, role: 'assistant', text: 'start'});
+    await journal.append({...base, role: 'assistant', text: 'x'.repeat(100_000)});
+    await journal.append({...base, role: 'user', text: 'After preview limit'});
+    assert.equal((await manager.browse()).sessions[0]?.title, 'Previous session');
+    assert.equal((await manager.list()).sessions[0]?.title, 'After preview limit');
+  } finally {await f.close();}
+});
+
+test('parallel catalog scans return issues in deterministic sorted order', async () => {
+  const f = await fixture();
+  try {
+    const manager = await SessionManager.open(f.cwd, {home: f.cwd});
+    await mkdir(join(manager.directory, 'catalog'), {recursive: true});
+    await mkdir(join(manager.directory, 'sessions'), {recursive: true});
+    for (const hex of ['f'.repeat(64), '0'.repeat(64), 'a'.repeat(64), '5'.repeat(64)]) {
+      await writeFile(join(manager.directory, 'catalog', hex + '.json'), '{corrupt');
+      await writeFile(join(manager.directory, 'sessions', hex + '.jsonl'), '{corrupt\n');
+    }
+    const first = (await manager.browse()).issues;
+    const second = (await manager.list()).issues;
+    assert.equal(first.length, 8);
+    assert.deepEqual(first, [...first].sort());
+    assert.deepEqual(second, first);
   } finally {await f.close();}
 });

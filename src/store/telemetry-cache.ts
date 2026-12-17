@@ -241,6 +241,7 @@ interface Snapshot {
   summary: TelemetrySummaryV1;
   refreshing?: Promise<TelemetrySummaryV1>;
 }
+const MAX_TELEMETRY_SNAPSHOTS = 64;
 const snapshots = new Map<string, Snapshot>();
 // A comparison belongs to one completed snapshot, never to a partial checkpoint.
 // Keep it out of the v1 wire format and release it with the cached summary.
@@ -252,9 +253,9 @@ function snapshot(options: TelemetryOptions) {
   let value = snapshots.get(key);
   if (!value) {
     value = {summary: aggregateTelemetry([], {...options, now: now ?? Date.now()}, [], 1)};
-    if (snapshots.size >= 32) snapshots.delete(snapshots.keys().next().value!);
-    snapshots.set(key, value);
-  }
+    if (snapshots.size >= MAX_TELEMETRY_SNAPSHOTS) snapshots.delete(snapshots.keys().next().value!);
+  } else snapshots.delete(key);
+  snapshots.set(key, value);
   return value;
 }
 

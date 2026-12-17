@@ -123,7 +123,7 @@ test('slash menu selection takes the colour of the window it is shown in when sw
   try {
     chalk.level = 3;
     applyTheme({accent: '#123abc', muted: '#889099'});
-    await act(async () => {instance = render(<App stage sessionId="system-menu" store={store} getActors={() => [
+    await act(async () => {instance = render(<App projectRoot={process.cwd()} stage sessionId="system-menu" store={store} getActors={() => [
       {id: 'logox', name: 'Logox', title: 'Director', symbol: 'L', color: '#ff00ff'},
       {id: 'techne', name: 'Techne', title: 'Builder', symbol: 'T', color: '#00ff00'},
     ]} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,

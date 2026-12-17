@@ -117,11 +117,11 @@ export function resultView(body: ToolBody, summary: string, compact: string, wid
 }
 
 export function cardTitle(context: ToolRenderContext, call: ToolCall): string {
-  return messageCardTitle(context.message, call);
+  return messageCardTitle(context.message, call, context.cwd);
 }
 /** The same title from a message alone, for surfaces that name a running call without rendering its card (the actor card subtitle). */
-export function messageCardTitle(message: Message, call: ToolCall): string {
-  return baseCardTitle(call, message.step?.title);
+export function messageCardTitle(message: Message, call: ToolCall, cwd?: string): string {
+  return baseCardTitle(call, message.step?.title, cwd);
 }
 
 /** Tools whose single call can be stopped without ending the owner's step: they run a registered child process (`src/tools/process.ts:killActiveProcess`). */
@@ -267,11 +267,11 @@ export function formatTimeoutDuration(ms: number): string {
  * `⎿` result corner under it (`pushCornerFault`): `Error` in the error colour, `Denied` in the warning colour, `Cancelled` and `Skipped` muted. `lines[0]` is the one-row reason; more
  * lines (or a reason clipped at the width) make the corner expandable.
  */
-export function failureView(text: string, stateOrCancelled: boolean | {readonly state?: Step['state'] | undefined; readonly disposition?: Step['disposition']; readonly denial?: Step['denial']} = false): ToolView {
+export function failureView(text: string, stateOrCancelled: boolean | {readonly state?: Step['state'] | undefined; readonly disposition?: Step['disposition']; readonly denial?: Step['denial']} = false, cwd?: string): ToolView {
   const cancelled = typeof stateOrCancelled === 'boolean' ? stateOrCancelled : stateOrCancelled.state === 'cancelled';
   const disposition = typeof stateOrCancelled === 'boolean' ? undefined : stateOrCancelled.disposition;
   // Markdown error envelopes (`### Error`, then `Error: reason`) never reach the screen: the reason is one clean line.
-  const lines = shortenPaths(text.replace(/\s+$/, '')).split('\n');
+  const lines = shortenPaths(text, cwd).replace(/\s+$/, '').split('\n');
   while (lines.length && (!lines[0]!.trim() || /^#{1,6}\s*Error\s*$/i.test(lines[0]!.trim()))) lines.shift();
   if (lines[0]) lines[0] = lines[0].replace(/^(?:Error:\s*)+/i, '');
   const first = (lines[0] ?? '').trim();
@@ -302,7 +302,7 @@ export function failureView(text: string, stateOrCancelled: boolean | {readonly 
     if (denial?.source === 'user') return refused([denial.note ? 'by user (' + JSON.stringify(denial.note) + ')' : 'by user']);
     if (denial) {
       const prefix = denial.source === 'rule' ? 'by permission rules · ' : '';
-      return refused([prefix + shortenPaths(denial.reason)]);
+      return refused([prefix + shortenPaths(denial.reason, cwd)]);
     }
     const reason = first.replace(/^Operation denied\.\s*|^Denied(?::|\s*·)?\s*/i, '').split('Leave this action stopped.')[0]!.trim();
     return refused([reason, ...lines.slice(1)]);
@@ -335,7 +335,7 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
   const done = state === undefined || state === 'completed';
   const result = resultText(message);
   let view: ToolView | undefined;
-  if (failed && !options.handlesFailure) view = failureView(result, step ?? false);
+  if (failed && !options.handlesFailure) view = failureView(result, step ?? false, context.cwd);
   else if (done || (failed && options.handlesFailure)) view = options.view?.(result);
   const fault = view?.fault && options.faultLabel && view.fault.label === 'Error' ? {...view.fault, label: options.faultLabel} : view?.fault;
   const expanded = context.isOpen?.(expanderId(message.id)) ?? false;

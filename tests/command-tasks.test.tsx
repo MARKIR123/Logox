@@ -108,7 +108,7 @@ test('with no plan the work of a round is one act on the stage (/team); the act 
   try {
     const app = await f.open();
     await seed(app);
-    await act(async () => {instance = render(<App stage sessionId={app.sessionId} store={app.store} plans={app.plans} surfaces={app.surfaces}
+    await act(async () => {instance = render(<App projectRoot={process.cwd()} stage sessionId={app.sessionId} store={app.store} plans={app.plans} surfaces={app.surfaces}
       onSubmit={app.submit} onCancel={() => {}} onClose={async () => {}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
     const send = async (value: string) => {await act(async () => {input.write(value); await delay(value === '\x1b' ? 40 : 10);}); await instance.waitUntilRenderFlush();};

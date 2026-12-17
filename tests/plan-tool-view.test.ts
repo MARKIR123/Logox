@@ -216,6 +216,8 @@ test('Plan card is live: it draws the plan as it stands now, companion steps and
     assert.equal(store.getSnapshot(), sameSnapshot);
     const refreshed = buildStageRows(sameSnapshot, 's', 'logox', 120, {}, null, {}, undefined, {}, delivered);
     assert.match(rowText(refreshed.find(r => r.messageId === created.id)!), /closed/);
+    assert.equal(refreshed.find(r => r.messageId === reply), delivered.find(r => r.messageId === reply),
+      'a board mutation preserves unrelated message layouts');
     assert.ok(!ids(all.map(rowText).join('\n')), 'no internal ids');
   } finally {setLivePlans(undefined); rmSync(dir, {recursive: true, force: true});}
 });

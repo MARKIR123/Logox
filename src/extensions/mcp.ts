@@ -1,3 +1,4 @@
+import {ChildBudget} from '../host/child-budget.js';
 import {DIRECTOR_ID} from '../runtime/director-id.js';
 import type {ValidateFunction} from 'ajv';
 import {z} from 'zod';
@@ -118,7 +119,7 @@ export class Mcp {
   private boundSessionId: string | undefined;
   private closed = false;
   constructor(readonly cwd: string, readonly servers: Readonly<Record<string, McpServerConfig>>,
-    private readonly approve: ExtensionApproval = askExtensionPermission) {
+    private readonly approve: ExtensionApproval = askExtensionPermission, private readonly budget = new ChildBudget()) {
     this.enabled = Object.keys(servers).filter(name => servers[name]!.enabled);
     this.definitionsForModel = this.enabled.length ? [{name: 'mcp', description: 'Discover enabled MCP servers locally. List one server with query to find tools, then list with tool for its schema. Bare list refreshes the index. Calls require permission. ' +
       (this.enabled.includes('playwright') ? CLIP_HINT + ' ' + BATCH_HINT + ' ' : '') + 'Servers: ' +
@@ -136,7 +137,8 @@ export class Mcp {
     if (!entry) {
       const config = this.servers[server]!;
       const client = new McpClient(server === 'playwright'
-        ? {...config, args: withOutputDir(config.args, getActorScratchpadDir(this.cwd, scope.sessionId, scope.ownerId ?? DIRECTOR_ID))} : config, this.cwd);
+        ? {...config, args: withOutputDir(config.args, getActorScratchpadDir(this.cwd, scope.sessionId, scope.ownerId ?? DIRECTOR_ID))} : config,
+        this.cwd, this.budget, server === 'playwright');
       entry = {server, session: scope.sessionId, client, loading: new Semaphore(() => 1)};
       this.connections.set(key, entry);
     }

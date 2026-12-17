@@ -46,7 +46,7 @@ async function mount(app: Application, columns: number, rows: number): Promise<R
   output.columns = columns; output.rows = rows;
   app.store.message(app.sessionId, 'logox', 'assistant', 'Ready when you are.');
   let instance!: ReturnType<typeof render>;
-  await act(async () => {instance = render(<App stage sessionId={app.sessionId} store={app.store} plans={app.plans} surfaces={app.surfaces} onSubmit={app.submit}
+  await act(async () => {instance = render(<App projectRoot={process.cwd()} stage sessionId={app.sessionId} store={app.store} plans={app.plans} surfaces={app.surfaces} onSubmit={app.submit}
     onCancel={() => {}} onClose={async () => {}}/>,
   {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
   const send = async (value: string) => {await act(async () => {input.write(value); await delay(value === '\x1b' ? 40 : 10);}); await instance.waitUntilRenderFlush(); await delay(25);};

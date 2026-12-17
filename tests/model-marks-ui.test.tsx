@@ -36,7 +36,7 @@ async function fixture() {
   const input = new TerminalInput(), output = new TerminalScreen();
   output.columns = 100; output.rows = 30;
   let instance!: ReturnType<typeof render>;
-  await act(async () => {instance = render(<App stage sessionId={app.sessionId} store={app.store} surfaces={app.surfaces}
+  await act(async () => {instance = render(<App projectRoot={process.cwd()} stage sessionId={app.sessionId} store={app.store} surfaces={app.surfaces}
     onSubmit={app.submit} onCancel={() => {}} onClose={async () => {}}/>,
   {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
   const send = async (value: string) => {await act(async () => {input.write(value); await delay(value === '\x1b' ? 40 : 10);}); await instance.waitUntilRenderFlush();};

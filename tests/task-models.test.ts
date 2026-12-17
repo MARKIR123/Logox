@@ -43,7 +43,7 @@ async function fixture(handle: (body: Record<string, unknown>, response: ServerR
   const ledger = new TaskModelLedger(join(directory, 'models'));
   const models = new TaskModels({registry, defaultModel: () => configured ? {provider: 'actor', model: 'same'} : undefined, ledger});
   const journal = new Journal(join(directory, 'journal')), store = new RuntimeStore();
-  const contexts = new ContextManager({journal, policy: config.context, maxOutput: 3000, model: id => models.model(id), summarizer: id => models.summarizer(id)});
+  const contexts = new ContextManager({cwd: directory, journal, policy: config.context, maxOutput: 3000, model: id => models.model(id), summarizer: id => models.summarizer(id)});
   contexts.meter({sessionId: 's', ownerId: 'techne'}).configureUsage(() => models.summarizer({sessionId: 's', ownerId: 'techne'}).model.identity, () => {});
   let writes = 0;
   const extraTools = [{name: 'mcp', description: '测试文件操作', parameters: {type: 'object', properties: {}, additionalProperties: false}}];

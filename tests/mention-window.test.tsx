@@ -39,7 +39,7 @@ async function createRig(respond: (request: ModelRequest) => Promise<ModelTurn> 
   let instance!: ReturnType<typeof renderTerminal>;
   await act(async () => {
     instance = renderTerminal(
-      <App stage store={app.store} plans={app.plans} sessionId={app.sessionId} surfaces={app.surfaces}
+      <App projectRoot={process.cwd()} stage store={app.store} plans={app.plans} sessionId={app.sessionId} surfaces={app.surfaces}
         getCommandContext={app.commandContext} getActors={() => app.actors.list()} getStatus={app.status}
         statusbar={app.statusbar} onSubmit={onSubmit} onSendPending={app.sendPendingNow}
         onDiscardPending={app.discardPending} onCancel={app.cancel} onClose={app.close}/>,

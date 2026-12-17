@@ -278,6 +278,8 @@ test('the fork is the last request untouched plus the reply and one instruction 
 });
 
 test('the variants of the instruction follow the parts, and the memory rules pin feedback scope, project-first placement and not-memory clauses once', () => {
+  assert.ok(HARVEST_INSTRUCTION_BOTH.includes('<title>') && HARVEST_INSTRUCTION_RECAP.includes('<title>'));
+  assert.ok(!HARVEST_INSTRUCTION_MEMORY.includes('<title>'));
   assert.ok(HARVEST_INSTRUCTION_BOTH.includes('<recap>') && HARVEST_INSTRUCTION_BOTH.includes('<memory>'));
   assert.ok(HARVEST_INSTRUCTION_RECAP.includes('<recap>') && !HARVEST_INSTRUCTION_RECAP.includes('<memory>') && !HARVEST_INSTRUCTION_RECAP.includes('Memory rules'));
   assert.ok(HARVEST_INSTRUCTION_MEMORY.includes('<memory>') && !HARVEST_INSTRUCTION_MEMORY.includes('<recap>') && !HARVEST_INSTRUCTION_MEMORY.includes('Recap rules'));
@@ -308,6 +310,8 @@ test('the variants of the instruction follow the parts, and the memory rules pin
 
 test('the answer: both blocks, a fenced array, the dream object form, a missing block, and nothing readable', () => {
   const both = {recap: true, memory: true};
+  assert.equal(parseHarvestAnswer(ANSWER + '\n<title>  上传重试  </title>', both)?.title, '上传重试');
+  assert.equal(parseHarvestAnswer(ANSWER + '\n<title>Ignored</title>', {recap: false, memory: true})?.title, undefined);
   assert.deepEqual(parseHarvestAnswer(ANSWER, both), {recap: 'Uploader retries done\n\nDone: retries\nOpen: nothing\nNext: ship', memory: [SAVE]});
   assert.deepEqual(parseHarvestAnswer('<memory>\n```json\n[]\n```\n</memory>', both), {memory: []});
   assert.deepEqual(parseHarvestAnswer('<memory>{"operations": [{"op": "delete", "name": "x"}]}</memory>', both), {memory: [{op: 'delete', name: 'x'}]});
@@ -515,6 +519,36 @@ async function speak(app: App, text: string) {
 const harvests = (seen: readonly ModelRequest[]) => seen.filter(req => req.purpose === 'harvest');
 const real = (seen: readonly ModelRequest[]) => seen.filter(req => req.purpose !== 'harvest' && !isTranscriptRun(req));
 const notices = (app: App) => app.notices.getSnapshot().filter(notice => notice.id.startsWith('harvest:'));
+
+test('only the first recap settles a title, and applying a later suggestion protects the user choice', async () => {
+  const f = await appFixture({ttl: 300});
+  try {
+    const app = await f.open();
+    await speak(app, 'Please add retries.');
+    const recap = async (title: string) => {
+      f.control.answer = '<recap>Retries work\n<title>' + title + '</title>\n</recap>';
+      const {runId, done} = app.anamnesis.runNow('recap');
+      assert.equal((await done).status, 'completed');
+      return app.store.activities.get(app.sessionId, runId)!;
+    };
+    const saved = async () => {
+      const info = await app.sessions.info(app.sessionId);
+      return [info?.title, info?.titleSource];
+    };
+    assert.deepEqual((await recap('Retries')).suggestedTitle, {text: 'Retries', applied: true});
+    await app.sessions.touch(app.sessionId, 'Another task');
+    const next = await recap('Upload retries');
+    assert.deepEqual(next.suggestedTitle, {text: 'Upload retries', applied: false});
+    assert.deepEqual(await saved(), ['Retries', 'auto']);
+    await app.surfaces.applyTitle!(next.activityId);
+    assert.equal(app.store.activities.get(app.sessionId, next.activityId)?.suggestedTitle?.applied, true);
+    assert.equal((await recap('Upload retries')).suggestedTitle, undefined);
+    assert.equal((await recap('Different')).suggestedTitle?.applied, false);
+    assert.deepEqual(await saved(), ['Upload retries', 'user']);
+    assert.equal(harvests(f.seen).length, 4);
+    assert.equal(f.seen.filter(isTranscriptRun).length, 0);
+  } finally {await f.close();}
+});
 
 test('a manual recap while the Director\'s cache is warm forks its request; the recap, the card, the notice, the widget and the usage follow', async () => {
   const f = await appFixture({ttl: 300});

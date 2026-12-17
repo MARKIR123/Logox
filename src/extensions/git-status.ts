@@ -45,10 +45,21 @@ export class GitStatusSource {
   private closed = false;
   private current: Promise<void> | undefined;
   private readonly controller = new AbortController();
-  constructor(private readonly cwd: string, private readonly changed: () => void,
-    private readonly read: (cwd: string, signal: AbortSignal) => Promise<string | undefined> = run) {}
+  private readonly listeners = new Set<() => void>();
+  constructor(private readonly cwd: string, changed?: () => void,
+    private readonly read: (cwd: string, signal: AbortSignal) => Promise<string | undefined> = run) {if (changed) this.listeners.add(changed);}
+  subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => {this.listeners.delete(listener);};
+  }
   get(): GitStatus | undefined {return this.value;}
-  start(intervalMs = 30_000): void {
+  setPolling(enabled: boolean, intervalMs = 30_000): void {
+    if (this.closed || !!this.interval === enabled) return;
+    if (!enabled) {
+      clearInterval(this.interval);
+      this.interval = undefined;
+      return;
+    }
     void this.refresh();
     this.interval = setInterval(() => void this.refresh(), intervalMs);
     this.interval.unref();
@@ -66,7 +77,7 @@ export class GitStatusSource {
       try {
         const output = await this.read(this.cwd, this.controller.signal);
         const next = output === undefined ? undefined : parseGitStatus(output);
-        if (!this.closed && JSON.stringify(next) !== JSON.stringify(this.value)) {this.value = next; this.changed();}
+        if (!this.closed && JSON.stringify(next) !== JSON.stringify(this.value)) {this.value = next; for (const listener of this.listeners) listener();}
       } finally {
         this.running = false;
         if (this.again && !this.closed) {this.again = false; void this.refresh();}
@@ -78,6 +89,7 @@ export class GitStatusSource {
   /** Stops timers and any running git process, and resolves once that process has exited. */
   async close(): Promise<void> {
     this.closed = true;
+    this.listeners.clear();
     clearInterval(this.interval); clearTimeout(this.timer);
     this.controller.abort();
     await this.current?.catch(() => {});

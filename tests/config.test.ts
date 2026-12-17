@@ -26,14 +26,15 @@ test('配置按用户、祖先项目、当前项目、环境和命令覆盖，�
   const home = join(root, 'home'), project = join(root, 'project'), child = join(project, 'child');
   try {
     for (const directory of [home, project, child]) await mkdir(join(directory, '.logox'), {recursive: true});
-    await writeFile(join(home, '.logox', 'config.toml'), '[provider]\nname="custom"\nmodel="home"\n[providers.custom]\nbase_url="http://127.0.0.1:9999/v1"\napi_key_env="TEST_KEY"\n');
-    await writeFile(join(project, '.logox', 'config.toml'), '[provider]\nmodel="project"\n[kernel]\nmax_iterations=8\n');
-    await writeFile(join(child, '.logox', 'config.toml'), '[provider]\nmodel="child"\n');
+    await writeFile(join(home, '.logox', 'config.toml'), '[provider]\nname="custom"\nmodel="home"\n[providers.custom]\nbase_url="http://127.0.0.1:9999/v1"\napi_key_env="TEST_KEY"\n[workspace]\nmaxActiveHosts=3\nidleEvictMs=80000\n');
+    await writeFile(join(project, '.logox', 'config.toml'), '[provider]\nmodel="project"\n[kernel]\nmax_iterations=8\n[workspace]\nmaxActiveHosts=7\n');
+    await writeFile(join(child, '.logox', 'config.toml'), '[provider]\nmodel="child"\n[workspace]\nidleEvictMs=90000\n');
     const config = await loadConfig(child, {permissions: {mode: 'default'}, provider: {model: 'cli'}}, {LOGOX__PROVIDER__MODEL: 'env', TEST_KEY: 'private'}, home, root);
     assert.equal(config.provider.model, 'cli');
     assert.equal(config.provider.name, 'custom');
     assert.equal(config.providers.custom?.api_key_env, 'TEST_KEY');
     assert.equal(config.kernel.max_iterations, 8);
+    assert.deepEqual(config.workspace, {maxActiveHosts: 3, idleEvictMs: 80000});
     assert.equal(modelSettings(config, {TEST_KEY: 'private'}).key, 'private');
     assert.ok(!JSON.stringify(config).includes('private'));
     const numeric = await loadConfig(child, {}, {LOGOX__PROVIDER__MODEL: '123'}, home, root);

@@ -25,7 +25,7 @@ const base: ModelRequest = {system: 'Stable rules and original environment.', to
 async function fixture(high = 8000) {
   const directory = await mkdtemp(join(tmpdir(), 'logox-disclosure-context-'));
   const journal = new Journal(directory);
-  const options = {journal, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0, max_budget_tokens: high, target_budget_tokens: 1000}),
+  const options = {cwd: directory, journal, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0, max_budget_tokens: high, target_budget_tokens: 1000}),
     model: () => ({identity: 'fixture', window: 131072}), maxOutput: 1024,
     summarizer: () => ({model: {identity: 'summary', window: 131072}, provider: {respond: async () => ({message: {role: 'assistant' as const, text: 'Historical results retained; no new authorization.'}, stop: 'complete' as const})}})};
   return {directory, journal, options, contexts: new ContextManager(options),

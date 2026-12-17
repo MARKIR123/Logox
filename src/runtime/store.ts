@@ -6,6 +6,7 @@ import type {SystemEvent} from './system-events.js';
 
 /** Coalescing window (ms) for streaming `appendMessage` chunks (~20 Hz). */
 export const STREAM_COALESCE_MS = 50;
+export const BACKGROUND_STREAM_MS = 250;
 type Collection = 'messages' | 'activities' | 'interactions' | 'pending';
 
 // Only consecutive, append-only publications have a shortcut. Keep both arrays weak:
@@ -27,6 +28,7 @@ export class RuntimeStore {
   private pending: readonly PendingInput[] = Object.freeze([]);
   private snapshot: RuntimeSnapshot = immutable({revision: 0, pending: this.pending, activities: [], interactions: [], messages: []});
   private publishTimer: ReturnType<typeof setTimeout> | undefined;
+  private streamCadence = STREAM_COALESCE_MS;
   private _structureRevision = 0;
   private batchDepth = 0;
   private readonly changed = new Set<Collection>();
@@ -136,16 +138,28 @@ export class RuntimeStore {
     }
     this.publish('messages');
   }
+  /** Only display deltas wait. Structural updates (including completion) still flush immediately. */
+  setStreamCadence(ms: number): void {
+    if (!Number.isFinite(ms) || ms <= 0) throw new RangeError('Invalid stream cadence');
+    if (ms === this.streamCadence) return;
+    const faster = ms < this.streamCadence;
+    this.streamCadence = ms;
+    if (this.publishTimer) {
+      if (faster) this.flush();
+      else {clearTimeout(this.publishTimer); this.scheduleStream();}
+    }
+  }
+  private scheduleStream() {
+    this.publishTimer = setTimeout(() => this.flush(), this.streamCadence);
+    this.publishTimer.unref?.();
+  }
   appendMessage(id: string, text: string): void {
     const index = this.messageIndex.get(id);
     if (index === undefined || !this.messages[index]) throw new Error('Message not found: ' + id);
     if (!text) return;
     const existing = this.pendingAppends.get(id);
     this.pendingAppends.set(id, existing !== undefined ? existing + text : text);
-    if (!this.publishTimer) {
-      this.publishTimer = setTimeout(() => this.flush(), STREAM_COALESCE_MS);
-      this.publishTimer.unref?.();
-    }
+    if (!this.publishTimer) this.scheduleStream();
   }
   /** For step writers only. Within a batch the last published snapshot may be behind. */
   currentStep(id: string): Step | undefined {

@@ -127,5 +127,14 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
     for (const row of suffix) rows.push(row);
   }
 
-  return {begin, incoming, deliver, speak, place, finish};
+  // Save the deferred header position, not the header itself. New thinking and
+  // live status still belong at the beginning of the resumed round.
+  function checkpoint() {
+    return {speaker, opening: opening && {...opening}};
+  }
+  function resume(saved: ReturnType<typeof checkpoint>) {
+    speaker = saved.speaker;
+    opening = saved.opening && {...saved.opening};
+  }
+  return {begin, incoming, deliver, speak, place, finish, checkpoint, resume};
 }

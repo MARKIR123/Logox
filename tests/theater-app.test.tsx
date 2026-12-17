@@ -191,7 +191,7 @@ test('the live Sixel perch uses measured cells for both drawing and the hover ta
     return screen();
   };
   try {
-    await act(async () => {app = renderTerminal(<App stage store={store} sessionId={sessionId}
+    await act(async () => {app = renderTerminal(<App projectRoot={process.cwd()} stage store={store} sessionId={sessionId}
       getStatus={ownerId => ({ownerId, name: ownerId, state: 'idle'})}
       onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
@@ -259,7 +259,7 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
   const click = (x: number, y: number) => send(clickCodes(x, y));
   const doubleClick = (x: number, y: number) => send(clickCodes(x, y).repeat(2));
   try {
-    await act(async () => {app = renderTerminal(<App stage store={store} sessionId={sessionId}
+    await act(async () => {app = renderTerminal(<App projectRoot={process.cwd()} stage store={store} sessionId={sessionId}
       getStatus={ownerId => ({ownerId, name: ownerId, state: 'idle'})}
       onSubmit={async text => {submitted.push(text);}} onCancel={id => cancelled.push(id)} onClose={async () => {}}/>,
       {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
@@ -371,7 +371,7 @@ test('the perch stays on the hairline over a docked command menu and leaves it i
     await app!.waitUntilRenderFlush();
   };
   try {
-    await act(async () => {app = renderTerminal(<App stage store={store} sessionId={sessionId}
+    await act(async () => {app = renderTerminal(<App projectRoot={process.cwd()} stage store={store} sessionId={sessionId}
       getStatus={ownerId => ({ownerId, name: ownerId, state: 'idle'})}
       onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
       {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});

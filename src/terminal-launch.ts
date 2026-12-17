@@ -2,7 +2,7 @@ import {fork} from 'node:child_process';
 import {once} from 'node:events';
 import {readFileSync} from 'node:fs';
 
-export interface ResumeTarget {sessionId: string; extensions?: Record<string, unknown>}
+export interface ResumeTarget {projectRoot?: string; sessionId: string; extensions?: Record<string, unknown>}
 const reloadExit = 75;
 
 export function readBuild() {

@@ -1,6 +1,6 @@
 /**
  * Footer status and usage metering of one session. Owns the status revision (`bumpStatus` and everything that changes the
- * footer without touching the store or the statusbar preferences), the lazily started git source, the set of
+ * footer without touching the store or the statusbar preferences), the subscription to project git status, the set of
  * subscription-billed providers, and the once-per-owner restore of persisted usage into each context meter. The application
  * container and the pages read the status through the functions returned here and never keep their own copy.
  */
@@ -14,12 +14,13 @@ import type {StatusbarPreferences} from '../config/statusbar-preferences.js';
 import type {ContextManager, RestoredHistory} from '../context/manager.js';
 import {turnUsageOf} from '../context/cost.js';
 import type {UsageLedger} from '../context/usage.js';
-import {GitStatusSource} from '../extensions/git-status.js';
+import type {GitStatusSource} from '../extensions/git-status.js';
 import type {PermissionEngine} from '../permissions/engine.js';
 import type {ProviderRegistry} from '../providers/registry.js';
 import type {RuntimeStore} from '../runtime/store.js';
 
 export interface SessionStatusDeps {
+  gitStatus: GitStatusSource;
   session: string; cwd: string; stateDir: string; config: Config;
   store: RuntimeStore; actors: ActorCatalog; registry: ProviderRegistry; taskModels: TaskModels; contexts: ContextManager;
   permissions: PermissionEngine; statusbar: StatusbarPreferences; usage: UsageLedger;
@@ -31,13 +32,8 @@ export function createSessionStatus(deps: SessionStatusDeps) {
   let statusTick = 0;
   const statusListeners = new Set<() => void>();
   const bumpStatus = () => {statusTick++; for (const listener of [...statusListeners]) listener();};
-  const gitStatus = new GitStatusSource(cwd, bumpStatus);
-  // The git module is off by default: only spawn git once the user enables it.
-  const gitEnabled = () => statusbar.getSnapshot().modules.some(module => module.id === 'git' && module.enabled);
-  let gitStarted = false;
-  const startGit = () => {if (!gitStarted && gitEnabled()) {gitStarted = true; gitStatus.start();}};
-  startGit();
-  const stopGitWatch = statusbar.subscribe(startGit);
+  const {gitStatus} = deps;
+  const stopGitWatch = gitStatus.subscribe(bumpStatus);
   const subscriptionProviders = new Set<string>();
   let subscriptionsDone: Promise<void> = Promise.resolve();
   const refreshSubscriptions = () => {subscriptionsDone = (async () => {
@@ -93,14 +89,13 @@ export function createSessionStatus(deps: SessionStatusDeps) {
       const stopStore = store.subscribe(() => {
         if (store.structureRevision === seenStructure) return;
         seenStructure = store.structureRevision;
-        if (gitStarted) gitStatus.touch();
+        if (statusbar.getSnapshot().modules.some(m => m.id === 'git' && m.enabled)) gitStatus.touch();
         listener();
       }), stopPreferences = statusbar.subscribe(listener);
       statusListeners.add(listener);
       return () => {stopStore(); stopPreferences(); statusListeners.delete(listener);};
     },
-    /** Stops watching git and closes the source. */
-    async closeGit() {stopGitWatch(); await gitStatus.close();},
+    stopGitWatch,
   };
 }
 export type SessionStatus = ReturnType<typeof createSessionStatus>;

@@ -330,6 +330,11 @@ function fenceClose(input: readonly TableInputLine[], index: number, marker: str
 /** A terminal view of common Markdown, with display cells mapped back to the untouched source. `copy` adds the `Copy` button to the top rule of code, tables, math and mermaid blocks. */
 export function layoutMarkdown(source: string, width: number, copy = false): readonly MarkdownLine[] {
   width = Math.max(1, width);
+  // Short prose needs no block parser or streaming prefix lookup on a cold history mount.
+  // Keep the normal wrapper for wide characters, selection offsets and line breaks.
+  if (source.length <= width && /^[\p{L}\p{N}][\p{L}\p{N} ,!?，。！？]*$/u.test(source)) {
+    return wrapPieces(source, [{text: source, start: 0, end: source.length}], width, 0, source.length);
+  }
   const cached = findMarkdownPrefix(source, width, copy);
   if (cached && cached.source === source) return cached.rows;
 

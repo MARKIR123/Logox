@@ -101,7 +101,7 @@ async function servicesFixture() {
   const catalog = new ActorCatalog(directory, {home: directory}); await catalog.load();
   const queued: {owner: string; prompt: string; source: string; origin: TaskOrigin}[] = [];
   const registry = new ProviderRegistry(config, {});
-  const services = new ActorServices({sessionId: 's', catalog, config, registry, journal: new Journal(join(directory, 'journal')),
+  const services = new ActorServices({projectDir: directory, sessionId: 's', catalog, config, registry, journal: new Journal(join(directory, 'journal')),
     resources: new Resources(directory, {home: directory, boundary: directory}), requireIdle() {},
     enqueue(owner, prompt, source, origin = {}) {
       queued.push({owner, prompt, source, origin});

@@ -1,7 +1,7 @@
 import {isPrintableAscii, wrapSegments} from './segments.js';
 import {cardRowId, copyTargetId, isFaultFold} from './fold-id.js';
 import {isDirector} from '../../runtime/director-id.js';
-import type {Step} from '../../runtime/contracts.js';
+import type {Activity, Step} from '../../runtime/contracts.js';
 import {stepElapsed} from '../../runtime/steps.js';
 import wrapAnsi from 'wrap-ansi';
 import {expandedTint, faintColor, quietRail, windowAccent} from '../appearance/colors.js';
@@ -10,7 +10,7 @@ import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
 import {STOP_LABEL, STOPPING_LABEL, stopControl, type StopState} from './stop-control.js';
 import {hoverStyle} from '../appearance/hover.js';
 import {palette} from '../appearance/theme.js';
-import {clipLine, displayWidth as stringWidth, patchRow, safeText, segmenter} from '../terminal/text.js';
+import {clipLine, displayWidth as stringWidth, patchRow, safeText, segmenter, wrapCells} from '../terminal/text.js';
 export {patchRow};
 import {userLabel} from '../../config/user-profile.js';
 import {ownerColor, ownerHeader, ownerStyle, type ActorStyle, type ActorStyles} from '../appearance/actor-style.js';
@@ -59,6 +59,7 @@ export interface SceneAction {
     | 'cycle_approval'
     | 'stop_actor'
     | 'open_image'
+    | 'apply_title'
     | 'open_plan_task'
     | 'open_command'
     | 'notice_action'
@@ -1122,10 +1123,29 @@ export function harvestLines(detail: string, width: number, tone = palette.muted
 }
 
 /** Standalone harvests and actor corners use the same item links. */
-export function appendAnamnesisCard(builder: RowBuilder, opts: {id: string; title: string; status: string; bodyLines: readonly string[]; open: boolean; railColor?: string; toneColor?: string}) {
+export function appendAnamnesisCard(builder: RowBuilder, opts: {id: string; title: string; status: string; bodyLines: readonly string[]; open: boolean; railColor?: string; toneColor?: string; suggestedTitle?: Activity['suggestedTitle']}) {
   appendActorCard(builder, {id: opts.id, owner: 'anamnesis', task: opts.title, status: opts.status, open: opts.open, foldOnly: true,
     renderBody(tree) {
       const lines = harvestLines(opts.bodyLines.join('\n'), tree.innerWidth, opts.toneColor ?? palette.fg);
       lines.forEach((line, index) => pushToolLine(builder, opts.id + (line.links?.length ? '-link-' : '-body-') + index, builder.surfaceColor, tree, line));
+      const suggestion = opts.suggestedTitle;
+      if (!suggestion) return;
+      const label = suggestion.applied ? '✓ Applied' : '[Apply]';
+      const title = wrapCells('Suggested title: ' + suggestion.text, tree.innerWidth, {trim: true});
+      if (stringWidth(title.at(-1)! + ' ' + label) > tree.innerWidth) title.push('');
+      const last = title.pop()!, prefix = last ? last + ' ' : '';
+      title.forEach((text, i) => pushToolLine(builder, opts.id + '-title-' + i, builder.surfaceColor, tree, {segments: [{text}]}));
+      const id = opts.id + '-apply-title';
+      const action: SceneAction = {kind: 'apply_title', foldId: id, value: opts.id};
+      const start = stringWidth(prefix);
+      pushToolLine(builder, id, builder.surfaceColor, tree, {
+        segments: [{text: prefix}, {text: label, color: suggestion.applied ? palette.success : palette.link, underline: !suggestion.applied}],
+        ...(!suggestion.applied ? {links: [{start, end: start + stringWidth(label), action}]} : {}),
+      });
+      if (!suggestion.applied) {
+        // Ctrl+N / Ctrl+O use the row action. Mouse hits stay confined to the button.
+        const row = builder.rows.length - 1;
+        builder.rows[row] = patchRow(builder.rows[row]!, {action});
+      }
     }});
 }

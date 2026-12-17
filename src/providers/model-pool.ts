@@ -1,4 +1,4 @@
-import {mkdir, readFile, rename, rm, writeFile} from 'node:fs/promises';
+import {mkdir, rename, rm, writeFile} from 'node:fs/promises';
 import {readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {dirname, join} from 'node:path';
@@ -27,13 +27,22 @@ const cacheSchema = z.object({
 });
 
 export class ModelPool {
-  private models: DiscoveredModel[] = [];
+  private readonly store: {models: DiscoveredModel[]; saving?: Promise<void>};
+  private get models() {return this.store.models;}
+  private set models(value: DiscoveredModel[]) {this.store.models = value;}
 
   constructor(
     private readonly registry?: ProviderRegistry,
     readonly cachePath = join(homedir(), '.logox', 'models-store.json'),
+    shared?: ModelPool,
   ) {
-    this.loadCacheSync();
+    this.store = shared?.store ?? {models: []};
+    if (!shared) this.loadCacheSync();
+  }
+
+  /** Only provider visibility, capacity and network operations depend on the project. */
+  forRegistry(registry: ProviderRegistry) {
+    return new ModelPool(registry, this.cachePath, this);
   }
 
   /** The tier and vision marks beside this pool's store (`model-tiers.json`); one instance per directory. */
@@ -67,11 +76,11 @@ export class ModelPool {
   }
 
   snapshot(): readonly DiscoveredModel[] {
-    if (!this.models.length) this.loadCacheSync();
     return this.visible();
   }
 
   loadCacheSync(): DiscoveredModel[] {
+    if (this.store.saving) return this.models;
     try {
       const content = readFileSync(this.cachePath, 'utf8');
       const parsed = cacheSchema.parse(JSON.parse(content.replace(/^﻿/, '')));
@@ -87,6 +96,13 @@ export class ModelPool {
   }
 
   async saveCache(): Promise<void> {
+    const write = (this.store.saving ?? Promise.resolve()).catch(() => {}).then(() => this.writeCache());
+    this.store.saving = write;
+    try {await write;}
+    finally {if (this.store.saving === write) delete this.store.saving;}
+  }
+
+  private async writeCache(): Promise<void> {
     await mkdir(dirname(this.cachePath), {recursive: true, mode: 0o700});
     const temporary = this.cachePath + '.' + randomUUID() + '.tmp';
     const payload = cacheSchema.parse({
@@ -103,9 +119,6 @@ export class ModelPool {
   }
 
   async list(signal?: AbortSignal): Promise<DiscoveredModel[]> {
-    if (!this.models.length) {
-      await this.loadCache();
-    }
     if (!this.visible().length && this.registry) {
       return await this.refresh(signal);
     }
@@ -120,7 +133,7 @@ export class ModelPool {
     return {};
   }
 
-  /** Syncs one provider's models; runs after the registry loaded its store, so it also drops cached entries of providers that are no longer listed. */
+  /** Syncs one provider's models, replacing only that provider's entries so other projects' cached providers remain intact. */
   async syncProvider(name: string, signal?: AbortSignal): Promise<DiscoveredModel[]> {
     if (!this.registry) return this.models;
     const timeoutSignal = AbortSignal.any([
@@ -129,11 +142,11 @@ export class ModelPool {
     ]);
     try {
       const result = await this.registry.modelsFor(name, timeoutSignal);
-      this.models = this.visible().filter(m => m.provider !== name);
+      const next: DiscoveredModel[] = [];
       for (const modelId of result) {
         const {window, maxOutput} = this.modelCapacity(name, modelId);
         const levels = detectEffortLevels(modelId, name);
-        this.models.push({
+        next.push({
           provider: name,
           id: modelId,
           ...(window ? {window} : {}),
@@ -143,6 +156,7 @@ export class ModelPool {
           lastSeen: Date.now(),
         });
       }
+      this.models = [...this.models.filter(m => m.provider !== name), ...next];
       await this.saveCache().catch(() => {});
     } catch {}
     return this.visible();
@@ -189,7 +203,8 @@ export class ModelPool {
     }));
 
     if (discovered.length) {
-      this.models = discovered;
+      const refreshed = new Set(names);
+      this.models = [...this.models.filter(m => !refreshed.has(m.provider)), ...discovered];
       await this.saveCache().catch(() => {});
     }
     return this.visible();

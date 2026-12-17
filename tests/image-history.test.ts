@@ -31,13 +31,24 @@ async function fixture(shots: number) {
   for (let index = 1; index <= shots; index++) {await put('open', call(index)); await put('open', shot(index));}
   const manager = (maxImages?: number) => {
     const model = {identity: 'fixture', window: 1_000_000, ...(maxImages ? {maxImages} : {})};
-    return new ContextManager({journal, maxOutput: 512, model: () => model, summarizer: () => ({model, provider}),
+    return new ContextManager({cwd: root, journal, maxOutput: 512, model: () => model, summarizer: () => ({model, provider}),
       policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 2})});
   };
   return {root, journal, put, manager, identity: {sessionId: 's', ownerId: 'techne', activityId: 'open'}, base: {system: 'rules', tools: []}, signal: new AbortController().signal};
 }
 const inline = (messages: readonly ModelMessage[]) => messages.reduce((sum, message) => sum + (message.role === 'tool' ? message.images?.length ?? 0 : 0), 0);
 const toolTexts = (messages: readonly ModelMessage[]) => messages.flatMap(message => message.role === 'tool' ? [message.text] : []);
+
+test('screenshot dimensions come from the validated workspace-relative result', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-screenshot-'));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  await writeFile(join(cwd, 'shot.png'), pngjs.PNG.sync.write(new pngjs.PNG({width: 7, height: 3, fill: true})));
+  const shot = await attachPlaywrightImages({text: '### Result\n- [Screenshot](shot.png)', isError: false},
+    undefined, cwd, cwd, 'browser_take_screenshot', undefined);
+  const fact = shot.facts?.read;
+  assert.ok(fact?.kind === 'image');
+  assert.deepEqual([fact.width, fact.height], [7, 3]);
+});
 
 test('Responses sends the actual tool images under their own call ids, in order, without inventing user messages', async t => {
   const dir = await mkdtemp(join(tmpdir(), 'logox-image-wire-'));

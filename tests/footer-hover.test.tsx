@@ -24,7 +24,7 @@ async function mount(extra: Partial<AppProps> = {}, rows = 24, columns = 100, st
   output.columns = columns; output.rows = rows;
   let instance!: ReturnType<typeof renderTerminal>;
   await act(async () => {
-    instance = renderTerminal(<App store={store} sessionId="s" stage getStatus={status} onSubmit={async text => {submitted.push(text);}}
+    instance = renderTerminal(<App projectRoot={process.cwd()} store={store} sessionId="s" stage getStatus={status} onSubmit={async text => {submitted.push(text);}}
       onCancel={() => {}} onClose={async () => {}} {...extra}/>, {stdin: input, stdout: output, stderr: output, interactive: true,
       alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});
   });

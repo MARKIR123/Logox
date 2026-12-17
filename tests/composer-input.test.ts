@@ -104,7 +104,7 @@ test('human input carries the images it references, Actor data never does', asyn
 
 test('a typed tag with a real file is plain text; only the inserted occurrence is linked and sent', async t => {
   const sessionId = 'pasted-' + process.pid + '-' + Date.now();
-  const dir = pastedImageDir(process.cwd(), sessionId);
+  const projectRoot = tmpdir(), dir = pastedImageDir(projectRoot, sessionId);
   await mkdir(dir, {recursive: true});
   t.after(() => rm(join(dir, '..'), {recursive: true, force: true}));
   const file = join(dir, 'image-2.png');
@@ -121,9 +121,10 @@ test('a typed tag with a real file is plain text; only the inserted occurrence i
   assert.equal(imageLinkAt(input, 0, 18), 2);
   const store = new RuntimeStore();
   store.message(sessionId, 'logox', 'user', text, {inputKind: 'human', source: 'direct', attachments});
-  const rows = buildStageRows(store.getSnapshot(), sessionId, 'logox', 100, {}, null);
+  const rows = buildStageRows(store.getSnapshot(), sessionId, 'logox', 100, {}, null, {}, undefined, {projectRoot});
   const actions = rows.flatMap(row => row.hits ?? []).filter(hit => hit.action.kind === 'open_image');
   assert.equal(actions.length, 1);
+  assert.equal(actions[0]!.action.imageNumber, 2);
   assert.equal(rows.map(row => row.text).join('\n').split('[Image #2]').length, 3);
   assert.doesNotMatch(rows.map(row => row.text).join('\n'), /Click to enlarge/);
 });

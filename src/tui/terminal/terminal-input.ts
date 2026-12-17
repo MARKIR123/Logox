@@ -10,17 +10,35 @@ import {WIN32_INPUT_MODE_OFF, WIN32_INPUT_MODE_ON, Win32InputTranslator, win32In
 
 const reporting = '\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h' + FOCUS_REPORTING_ON;
 
-/** A Windows child may have restored cooked input behind libuv's back. Run outside Ink's readable callback. */
-export function reassertInput(stdin: Pick<NodeJS.ReadStream, 'isTTY' | 'setRawMode'> = process.stdin,
-  write = (text: string): void => {process.stdout.write(text);}, platform: string = process.platform,
-  records = win32InputModeWanted(platform)): NodeJS.Immediate | undefined {
+type TerminalInput = Pick<NodeJS.ReadStream, 'isTTY' | 'setRawMode' | 'resume' | 'read' | 'destroyed' | 'readableLength' | 'emit'>;
+const pendingRestores = new WeakMap<TerminalInput, () => void>();
+
+/** Batch child exits into one restore outside Ink's readable callback. A continuous
+ * stream of exits must not postpone recovery indefinitely. */
+export function reassertInput(stdin: TerminalInput, writeRaw: (text: string) => void, platform: string = process.platform,
+  records = win32InputModeWanted(platform)): (() => void) | undefined {
   if (platform !== 'win32' || !stdin.isTTY) return;
-  return setImmediate(() => {
+  const pending = pendingRestores.get(stdin);
+  if (pending) return pending;
+  const timer = setTimeout(() => {
+    pendingRestores.delete(stdin);
+    if (stdin.destroyed) return;
     // libuv skips the mode change if its cached raw flag still matches.
     stdin.setRawMode(false);
     stdin.setRawMode(true);
-    write(reporting + (records ? WIN32_INPUT_MODE_ON : ''));
-  });
+    writeRaw(reporting + (records ? WIN32_INPUT_MODE_ON : ''));
+    stdin.resume();
+    // Restart the underlying read without consuming a key intended for Ink.
+    stdin.read(0);
+    if (stdin.readableLength) stdin.emit('readable');
+  }, 16);
+  const cancel = () => {
+    if (pendingRestores.get(stdin) !== cancel) return;
+    clearTimeout(timer);
+    pendingRestores.delete(stdin);
+  };
+  pendingRestores.set(stdin, cancel);
+  return cancel;
 }
 
 export interface TerminalPointerCapture {

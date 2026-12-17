@@ -11,13 +11,13 @@ import type {ActorServices} from '../actors/services.js';
 import {createCommandTabsFor, type ApplicationCommandContext, type QueryPage} from '../application-commands.js';
 import type {SessionState} from '../app/state.js';
 import type {SessionStatus} from '../app/status.js';
+import {activeTheme, applyTheme, palette, setActiveTheme} from '../config/theme-palette.js';
 import {kernelPreferenceSchema, themeSchema, type Config} from '../config/config.js';
 import {effortSchema, StateFile} from '../config/model-preferences.js';
 import {settingDefinition, settingDefinitions, settingOptions, settingsPages, saveSettings, type SettingsEnv} from '../config/settings-definitions.js';
 import type {StatusbarPreferences} from '../config/statusbar-preferences.js';
 import {applyThemePreset, applyCursorStyle, DEFAULT_THEME, loadThemePresets, resolveTheme, themeListing, type CursorStyleName} from '../config/theme-presets.js';
 import {applyUiSettings, UiPreferences} from '../config/ui-settings.js';
-import {saveUserName, setUserLabel} from '../config/user-profile.js';
 import {mcpRegistrations, type ProjectExtensions} from '../extensions/runtime.js';
 import type {PermissionEngine} from '../permissions/engine.js';
 import {permissionDecisionSchema, permissionModeSchema, permissionScopeSchema} from '../permissions/engine.js';
@@ -39,10 +39,10 @@ import {tabContent} from './tab-rows.js';
 import type {CommandSurfaces, PageActions, ThemeActions} from './surfaces.js';
 
 /**
- * Loads the theme presets and the saved UI preferences (theme, cursor style) in the background and returns the preferences.
+ * Loads the theme presets and the saved UI preferences (theme, cursor style) once before the first host starts.
  * A `[theme]` table that differs from stock wins over the default theme file; an untouched table lets the shipped default take over.
  */
-export function loadUiPreferences(homeDir: string, config: Config | undefined, interactive = true): UiPreferences {
+export async function loadUiPreferences(homeDir: string, config: Config | undefined, interactive = true): Promise<UiPreferences> {
   // Themes are data: shipped JSON plus any `~/.logox/themes/*.json` overlay.
   loadThemePresets(homeDir);
   const ui = new UiPreferences(homeDir);
@@ -50,13 +50,17 @@ export function loadUiPreferences(homeDir: string, config: Config | undefined, i
   const themeCustomizedInToml = config?.theme
     ? config.theme.user !== stockTheme.user || config.theme.accent !== stockTheme.accent
     : false;
-  void ui.load().then(saved => {
-    if (ui.saved) {
-      // Older preferences stored display names; resolve to the file ID.
-      applyThemePreset(resolveTheme(saved.theme)?.name ?? DEFAULT_THEME);
-      if (interactive && process.stdout.isTTY) applyCursorStyle(saved.cursor as CursorStyleName, process.stdout);
-    } else if (!themeCustomizedInToml) applyThemePreset(DEFAULT_THEME);
-  }).catch(() => {});
+  const saved = await ui.load().catch(() => undefined);
+  if (saved && ui.saved) {
+    const name = resolveTheme(saved.theme)?.name ?? DEFAULT_THEME;
+    if (name !== activeTheme()) applyThemePreset(name);
+    if (interactive && process.stdout.isTTY) applyCursorStyle(saved.cursor as CursorStyleName, process.stdout);
+  } else if (themeCustomizedInToml && config) {
+    if (activeTheme() || palette.user !== config.theme.user || palette.accent !== config.theme.accent) {
+      setActiveTheme(undefined);
+      applyTheme(config.theme);
+    }
+  } else if (!activeTheme()) applyThemePreset(DEFAULT_THEME);
   return ui;
 }
 
@@ -70,13 +74,11 @@ export interface PagesDeps {
   status: Pick<SessionStatus, 'status' | 'actorUsage'>;
   /** The data record the tabbed pages render from. */
   buildContext(): ApplicationCommandContext;
-  /** Resolves once the preferred name has loaded. */
-  profileReady: Promise<void>;
 }
 
 export function createPages(deps: PagesDeps) {
   const {session, cwd, homeDir, config, state, store, surfaces, statusbar, permissions, ui, actors, actorServices, toolRegistry, extensions,
-    registry, modelPool, modelSelection, providersPage, status, buildContext, profileReady} = deps;
+    registry, modelPool, modelSelection, providersPage, status, buildContext} = deps;
   const resources = extensions.resources;
   const pageIsOpen = () => {const open = surfaces.getSnapshot(); return open?.kind === 'page' || open?.kind === 'settings' && open.sub !== undefined;};
   const refreshCurrentPage = (workbench?: QueryPage) => {
@@ -124,10 +126,8 @@ export function createPages(deps: PagesDeps) {
     applyCursor: name => applyCursorStyle(name as CursorStyleName, process.stdout),
     userName: () => state.userName,
     saveUserName: async name => {
-      await profileReady;
-      try {state.userName = await saveUserName(homeDir, name);}
+      try {await ui.saveName(name);}
       catch {throw new Error('Could not save the preferred name; it is unchanged.');}
-      setUserLabel(state.userName);
       return state.userName;
     },
     thinking: () => registry.thinking(),

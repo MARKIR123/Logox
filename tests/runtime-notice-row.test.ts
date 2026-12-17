@@ -65,8 +65,15 @@ test('a late receipt hangs under the right Shell, folds independently, and keeps
   store.message(sid, 'logox', 'user', 'Next round', {activityId: 'later', inputKind: 'human'});
   const draw = (folds = {}, hover: string | null = null) => buildStageRows(store.getSnapshot(), sid, 'logox', 96, folds, hover);
   draw();
-  const query = store.message(sid, 'logox', 'assistant', 'ShellJob\nstill working', {activityId: 'later', kind: 'tool', step: {title: 'ShellJob', state: 'completed', elapsedMs: 0,
-    call: {id: 'query', name: 'ShellJob', arguments: '{"id":"job-3"}'}, facts: {launchId, command: {jobId, state: 'running'}}}});
+  const call = {id: 'query', name: 'ShellJob', arguments: '{"id":"job-3"}'};
+  const query = store.message(sid, 'logox', 'assistant', 'ShellJob', {activityId: 'later', kind: 'tool',
+    step: {title: 'ShellJob', state: 'running', elapsedMs: 0, call}});
+  const running = draw();
+  assert.ok(running.findIndex(row => row.messageId === query) > running.findIndex(row => row.messageId === next));
+  store.updateMessage(query, {text: 'ShellJob\nstill working', step: {title: 'ShellJob', state: 'completed', elapsedMs: 0,
+    call, facts: {launchId, command: {jobId, state: 'running'}}}});
+  const complete = draw();
+  assert.equal(complete.findIndex(row => row.messageId === query), complete.findIndex(row => row.messageId === launch) + 1);
   draw();
   const text = jobEndedNotice({id: jobId, starter: 'Logox', command: 'npm run build', tail: '**literal**', exitCode: 2, runMs: 6300, logPath: undefined, audience: 'owner'});
   const add = (sourceId: string) => store.message(sid, 'logox', 'user', text, {activityId: 'later', inputKind: 'collaboration', source: 'runtime',

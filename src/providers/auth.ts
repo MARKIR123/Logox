@@ -36,6 +36,22 @@ type Credentials = z.infer<typeof schema>;
 /** User credentials are stored separately, belonging to neither project config nor session ledgers. */
 export class AuthStorage {
   constructor(readonly path = join(homedir(), '.logox', 'auth.json')) {}
+  private readonly refreshes = new Map<string, Promise<OAuthToken>>();
+  /** Include the read and the durable rotation in the flight. A delayed caller may have seen the old token. */
+  refreshOAuth(provider: string, refresh: (current: OAuthToken) => Promise<OAuthToken>): Promise<OAuthToken> {
+    const pending = this.refreshes.get(provider);
+    if (pending) return pending;
+    const task = this.credential(provider).then(async current => {
+      if (current?.type !== 'oauth') throw new Error('OAuth credential no longer available');
+      const expires = current.expires_at ?? current.expires ?? 0;
+      if (!expires || Date.now() < expires - 180_000) return current;
+      const next = await refresh(current);
+      await this.saveOAuth(provider, next, new AbortController().signal);
+      return next;
+    }).finally(() => {this.refreshes.delete(provider);});
+    this.refreshes.set(provider, task);
+    return task;
+  }
   private async read(): Promise<Credentials> {
     const merged: Credentials = {};
     try {

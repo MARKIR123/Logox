@@ -170,7 +170,7 @@ card_open: "#2E3850"
 ## 兼容与开发约束
 
 - 主题键共 55 个。旧的 `dreamCollapsed`、`dreamExpanded`、`dreamText`、`dreamMuted`（主题文件）和 `dream_collapsed`、`dream_expanded`（TOML `[theme]`）已退役：旧主题文件和旧配置里仍可带着它们，加载时被接受并忽略，不报错也不会被写回。
-- TOML `[theme]` 的四色兼容入口保留，默认值取自同一份基准数据；它不是覆盖当前已选预设的通用叠加层。
+- 只有用户配置 `~/.logox/config.toml` 的 `[theme]` 生效，项目及其父目录的主题设置会被忽略。已保存的主题预设优先。
 - 主题解析集中在 `src/config/theme-palette.ts`，TUI 通过 `src/tui/appearance/theme.ts` 读取同一调色板；角色身份与卡片底色读取位于 `src/tui/appearance/actor-style.ts`。完整系统字段以 `themeColorKeys` 为准。
 - 新增颜色先添加语义字段和基准 JSON，再由界面读取；业务 TS/TSX 不直接写十六进制、固定 RGB、命名颜色或固定彩色 SGR。
 - `tests/color-literals.test.ts` 扫描源码中的常见字面颜色；它是有词法覆盖边界的防回归检查，不是完整 CSS 分析器。`tests/theme-colors.test.ts` 验证引用、覆盖、独立角色和缓存刷新，真实终端观感仍需人工确认。

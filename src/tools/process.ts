@@ -1,6 +1,6 @@
 import {spawn, type ChildProcess, type SpawnOptions} from 'node:child_process';
 import {projectEnv} from '../project-env.js';
-import {appendFileSync, closeSync, mkdirSync, openSync, readSync, fstatSync, writeFileSync} from 'node:fs';
+import {appendFile, mkdir, open, readFile, writeFile} from 'node:fs/promises';
 import {dirname} from 'node:path';
 import {chunkDecoder} from './stream-decoding.js';
 import {FileProcessOutput} from './process-output.js';
@@ -319,8 +319,11 @@ export interface BackgroundJob {
   readonly child: ChildProcess;
   /** The wake watch the starting call declared (`Shell` `wake`); undefined for a job without one. */
   watch: WakeWatch | undefined;
+  forgetTimer?: NodeJS.Timeout;
   release?(): void;
   refreshOutput?(): void;
+  readLog?(): Promise<string | undefined>;
+  flushLog?(): Promise<void>;
 }
 
 /** What a job tells the runtime: it ended, or it looks stuck at an interactive prompt. */
@@ -338,17 +341,33 @@ const BACKGROUND_SETTLE_MS = 1_000;
 export const LOG_MAX_BYTES = 8 * 1024 * 1024;
 export const LOG_KEEP_BYTES = 5 * 1024 * 1024;
 /** Timings the runtime uses; tests shorten them. `forgetMs` is how long a finished job stays listed and readable. */
-export const backgroundTuning = {stallMs: 45_000, stallCheckMs: 5_000, forgetMs: 10 * 60_000};
+export const backgroundTuning = {stallMs: 45_000, stallCheckMs: 5_000, forgetMs: 10 * 60_000, closeDrainMs: 10_000};
 const backgroundJobs = new Map<string, BackgroundJob>();
 const listeners = new Map<string, Set<BackgroundJobListener>>();
 const wakeListeners = new Map<string, Set<BackgroundJobWakeListener>>();
 const waiters = new Map<BackgroundJob, Set<(kind: BackgroundJobEvent['kind']) => void>>();
-const changeListeners = new Set<() => void>();
+const sessionChanges = new Map<string, Set<() => void>>();
+const anyChanges = new Set<() => void>();
 let backgroundCounter = 0;
 
-function changed(): void {for (const listener of [...changeListeners]) try {listener();} catch {}}
-/** Called whenever a job starts, ends or is forgotten (the footer pill and the jobs page refresh). */
-export function onBackgroundJobsChanged(listener: () => void): () => void {changeListeners.add(listener); return () => {changeListeners.delete(listener);};}
+function changed(sessionId: string | undefined): void {
+  const local = sessionId === undefined ? undefined : sessionChanges.get(sessionId);
+  for (const listener of [...local ?? [], ...anyChanges]) try {listener();} catch {}
+}
+/** Footer and jobs page updates only for the owning session. */
+export function onBackgroundJobsChanged(sessionId: string, listener: () => void): () => void {
+  const listeners = sessionChanges.get(sessionId) ?? new Set<() => void>();
+  sessionChanges.set(sessionId, listeners);
+  listeners.add(listener);
+  return () => {
+    if (listeners.delete(listener) && !listeners.size) sessionChanges.delete(sessionId);
+  };
+}
+/** Process-wide lifecycle tracking for workspace eviction. */
+export function onAnyBackgroundJobsChanged(listener: () => void): () => void {
+  anyChanges.add(listener);
+  return () => {anyChanges.delete(listener);};
+}
 /** The runtime's receiver for a session's job events; none registered means no delivery (the session is closing or headless). */
 export function onBackgroundJobEvent(sessionId: string | undefined, listener: BackgroundJobListener): () => void {
   const key = sessionId ?? '';
@@ -428,35 +447,80 @@ export function looksInteractive(output: string): boolean {
     || /^(?:do you|would you|are you sure|shall i|should i|can i|may i|will you)\b.*\?\s*$/i.test(last);
 }
 
-function appendLog(log: {logPath: string | undefined; logBytes: number}, data: string): void {
-  if (!log.logPath) return;
-  try {
-    appendFileSync(log.logPath, data);
-    log.logBytes += Buffer.byteLength(data);
-    if (log.logBytes > LOG_MAX_BYTES) {
-      // Keep the most recent output: rewrite the file with its last LOG_KEEP_BYTES behind a marker line.
-      const fd = openSync(log.logPath, 'r');
-      let kept: Buffer;
+/** One ordered queue per job. A read never sees the gap between truncating and rewriting. */
+class JobLog {
+  private queue: Promise<void>;
+  private chunks: string[] = [];
+  private pending = 0;
+  private bytes = 0;
+  private timer: NodeJS.Timeout | undefined;
+  private failed = false;
+  constructor(private readonly path: string, private readonly child: ChildProcess) {
+    this.queue = mkdir(dirname(path), {recursive: true}).then(() => writeFile(path, '')).catch(() => {this.failed = true;});
+  }
+
+  append(data: string) {
+    if (this.failed || !data) return;
+    this.chunks.push(data);
+    this.pending += Buffer.byteLength(data);
+    if (this.pending >= 256 * 1024) {
+      // Backpressure noisy pipe writers while the disk drains this batch.
+      this.child.stdout?.pause();
+      this.child.stderr?.pause();
+      void this.flush().then(() => {this.child.stdout?.resume(); this.child.stderr?.resume();});
+    } else this.timer ??= setTimeout(() => void this.flush(), 100);
+  }
+
+  flush() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+    if (!this.pending) return this.queue;
+    const chunks = this.chunks, size = this.pending;
+    this.chunks = [];
+    this.pending = 0;
+    this.queue = this.queue.then(async () => {
+      if (this.failed) return;
+      await appendFile(this.path, chunks.join(''));
+      this.bytes += size;
+      if (this.bytes <= LOG_MAX_BYTES) return;
+      const marker = Buffer.from('[earlier output dropped to keep this log bounded]\n');
+      const kept = Buffer.allocUnsafe(marker.length + LOG_KEEP_BYTES);
+      marker.copy(kept);
+      const file = await open(this.path, 'r');
+      let offset = 0;
       try {
-        const size = fstatSync(fd).size, length = Math.min(size, LOG_KEEP_BYTES);
-        kept = Buffer.alloc(length); readSync(fd, kept, 0, length, size - length);
-      } finally {closeSync(fd);}
-      writeFileSync(log.logPath, Buffer.concat([Buffer.from('[earlier output dropped to keep this log bounded]\n'), kept]));
-      log.logBytes = kept.length;
-    }
-  } catch {}
+        while (offset < LOG_KEEP_BYTES) {
+          const {bytesRead} = await file.read(kept, marker.length + offset, LOG_KEEP_BYTES - offset, this.bytes - LOG_KEEP_BYTES + offset);
+          if (!bytesRead) break;
+          offset += bytesRead;
+        }
+      } finally {await file.close();}
+      this.bytes = marker.length + offset;
+      await writeFile(this.path, kept.subarray(0, this.bytes));
+    }).catch(() => {this.failed = true;}); // A lost scratchpad must not interrupt a running command.
+    return this.queue;
+  }
+
+  read() {
+    const result = this.flush().then(() => this.failed ? undefined : readFile(this.path, 'utf8'));
+    this.queue = result.then(() => {}, () => {});
+    return result;
+  }
 }
 
 /** Registers a running child as a background job: output collection, the log file, exit and stall detection. */
 function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobMetadata | undefined, initial: string, autoBackgrounded: boolean, files?: FileProcessOutput): BackgroundJob {
   const logPath = metadata?.logFile;
-  if (logPath) try {mkdirSync(dirname(logPath), {recursive: true}); writeFileSync(logPath, '');} catch {}
   const now = Date.now();
   const job: BackgroundJob = {id: 'job-' + ++backgroundCounter, pid: child.pid!, command, sessionId: metadata?.sessionId, activityId: metadata?.activityId,
     ownerId: metadata?.ownerId, callId: metadata?.toolId, startedAt: now, autoBackgrounded, exitCode: undefined, endedAt: undefined, stopped: false, suppressed: false,
     notified: false, stalled: false, unread: '', dropped: false, tail: '', lastOutputAt: now, logPath, child, watch: undefined};
   if (metadata?.wake) try {job.watch = new WakeWatch(metadata.wake, {id: job.id, logPath}, text => emitWake(job, text));} catch {}
-  const log = {logPath, logBytes: 0};
+  const log = logPath ? new JobLog(logPath, child) : undefined;
+  if (log) {
+    job.flushLog = () => log.flush();
+    job.readLog = () => {job.refreshOutput?.(); return log.read();};
+  }
   backgroundJobs.set(scopeKey(job.sessionId, job.id), job);
   const collect = (data: string, stream: 'stdout' | 'stderr' = 'stdout') => {
     job.lastOutputAt = Date.now();
@@ -465,7 +529,7 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
     if (job.unread.length > BACKGROUND_OUTPUT_LIMIT) {job.unread = job.unread.slice(-BACKGROUND_OUTPUT_LIMIT); job.dropped = true;}
     job.tail += data;
     if (job.tail.length > BACKGROUND_TAIL_LIMIT) job.tail = job.tail.slice(-BACKGROUND_TAIL_LIMIT);
-    appendLog(log, data);
+    log?.append(data);
   };
   if (initial) collect(initial);
   const decodeOut = chunkDecoder(), decodeErr = chunkDecoder();
@@ -475,16 +539,17 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
   if (files) job.refreshOutput = () => files.drain(receive);
   let stallTimer: ReturnType<typeof setInterval> | undefined;
   let finished = false;
-  const finish = (code: number | null) => {
+  const finish = async (code: number | null) => {
     if (finished) return;
     finished = true;
     if (stallTimer) clearInterval(stallTimer);
     unfollow?.(); job.refreshOutput?.();
     job.watch?.end();
+    if (log) await log.flush();
     job.exitCode = code; job.endedAt = Date.now();
-    setTimeout(() => {if (backgroundJobs.get(scopeKey(job.sessionId, job.id)) === job) {backgroundJobs.delete(scopeKey(job.sessionId, job.id)); changed();}}, backgroundTuning.forgetMs).unref?.();
+    job.forgetTimer = setTimeout(() => {if (backgroundJobs.get(scopeKey(job.sessionId, job.id)) === job) {backgroundJobs.delete(scopeKey(job.sessionId, job.id)); changed(job.sessionId);}}, backgroundTuning.forgetMs).unref?.();
     if (!job.notified) {job.notified = true; emit('exit', job);}
-    changed();
+    changed(job.sessionId);
   };
   child.once('close', code => finish(code));
   // A grandchild holding the pipes open delays `close`; the process itself has ended.
@@ -500,9 +565,9 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
     job.suppressed = true;
     finished = true;
     if (stallTimer) clearInterval(stallTimer);
-    unfollow?.(); job.refreshOutput?.(); job.watch?.stop(); child.unref();
+    unfollow?.(); job.refreshOutput?.(); void log?.flush(); job.watch?.stop(); child.unref();
   };
-  changed();
+  changed(job.sessionId);
   return job;
 }
 
@@ -532,7 +597,7 @@ export function startBackgroundProcess(
     // Initial output: wait briefly for startup lines or an early exit, then hand control back.
     const timer = setTimeout(() => {job.refreshOutput?.(); resolve(job);}, settleMs);
     timer.unref?.();
-    child.once('close', () => {clearTimeout(timer); resolve(job);});
+    child.once('close', async () => {clearTimeout(timer); await job.flushLog?.(); resolve(job);});
   });
 }
 
@@ -549,7 +614,7 @@ export function takeBackgroundOutput(id: string, sessionId?: string): {job: Back
 function stopJob(job: BackgroundJob): boolean {
   if (job.exitCode !== undefined || job.stopped) return false;
   job.stopped = true; job.suppressed = true; job.watch?.stop(); killTree(job.child);
-  changed();
+  changed(job.sessionId);
   return true;
 }
 
@@ -575,11 +640,28 @@ export function killBackgroundJobs(activityId?: string, sessionId?: string): num
   return count;
 }
 
+/** A closed session has no job reader. Keep its entries until the child and log writer finish. */
+export async function closeBackgroundJobs(sessionId: string): Promise<void> {
+  const jobs = listBackgroundJobs(sessionId);
+  const stuck: string[] = [];
+  await Promise.all(jobs.map(async job => {
+    stopJob(job);
+    if (await waitForBackgroundJob(job, backgroundTuning.closeDrainMs) !== 'exit') {
+      stuck.push(job.id);
+      return;
+    }
+    clearTimeout(job.forgetTimer);
+    backgroundJobs.delete(scopeKey(sessionId, job.id));
+  }));
+  if (jobs.length) changed(sessionId);
+  if (stuck.length) throw new Error('Background job did not exit: ' + stuck.join(', '));
+}
+
 /** Assigns surviving file-backed jobs to the operating system when a headless run completes. */
 export function releaseBackgroundJobs(sessionId: string): void {
   for (const job of listBackgroundJobs(sessionId)) if (job.exitCode === undefined && !job.stopped && job.release) {
     job.release();
     backgroundJobs.delete(scopeKey(sessionId, job.id));
-    changed();
+    changed(job.sessionId);
   }
 }

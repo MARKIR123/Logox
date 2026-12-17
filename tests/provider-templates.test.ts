@@ -198,7 +198,7 @@ async function poolFixture(extra: {fetcher?: typeof fetch; file?: string} = {}) 
 }
 const fileProviders = async (root: string) => (JSON.parse(await readFile(join(root, 'models-store.json'), 'utf8')).models as {provider: string}[]).map(item => item.provider);
 
-test('the model pool hides unlisted providers at once and drops them from the file on the next sync', async () => {
+test('the model pool hides unlisted providers at once while preserving other projects providers on sync', async () => {
   const f = await poolFixture();
   try {
     await f.registry.syncCustom();
@@ -208,17 +208,20 @@ test('the model pool hides unlisted providers at once and drops them from the fi
     assert.deepEqual((await fileProviders(f.root)).sort(), ['deepseek', 'google'], 'the file is untouched until a sync');
     await f.pool.syncProvider('deepseek');
     assert.deepEqual(f.pool.snapshot().map(item => item.id), ['fresh-model']);
-    assert.deepEqual(await fileProviders(f.root), ['deepseek'], 'the ghost entries are gone from the file');
+    assert.deepEqual((await fileProviders(f.root)).sort(), ['deepseek', 'google'], 'other providers remain cached on disk');
+    f.pool.forget('google');
+    await f.pool.saveCache();
+    assert.deepEqual(await fileProviders(f.root), ['deepseek'], 'forget explicitly removes a deleted provider');
   } finally {await f.done();}
 });
 
-test('a listed provider that is offline keeps its cached models through refresh, while an unlisted one is dropped', async () => {
+test('a listed provider that is offline keeps its cached models through refresh while preserving other projects providers', async () => {
   const f = await poolFixture({fetcher: async () => {throw new Error('offline');}});
   try {
     await f.registry.syncCustom();
     await f.pool.refresh();
     assert.deepEqual(f.pool.snapshot().map(item => [item.provider, item.id, item.isOffline]), [['deepseek', 'cached-model', true]]);
-    assert.deepEqual(await fileProviders(f.root), ['deepseek']);
+    assert.deepEqual((await fileProviders(f.root)).sort(), ['deepseek', 'google']);
   } finally {await f.done();}
 });
 

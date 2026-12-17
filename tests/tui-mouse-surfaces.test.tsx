@@ -9,6 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {renderTerminal as render} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
 import {MouseHost} from '../src/tui/terminal/mouse.js';
+import {RenameSession} from '../src/tui/panels/rename-session.js';
 import {Picker} from '../src/tui/panels/picker.js';
 import {TabbedPage} from '../src/tui/panels/tabbed-page.js';
 import {QuestionPanel} from '../src/tui/interactions/question-panel.js';
@@ -49,6 +50,27 @@ async function mount(element: ReactElement, columns = 80, rows = 24) {
 }
 const rowOf = (lines: readonly string[], text: string) => { const at = lines.findIndex(line => line.includes(text)); assert.ok(at >= 0, 'row with ' + text); return at; };
 const colOf = (lines: readonly string[], text: string) => { const row = lines.find(line => line.includes(text)); assert.ok(row, text); return row.indexOf(text); };
+
+test('rename shows both titles and handles the keyboard and all three mouse controls', async () => {
+  const events: string[] = [];
+  const ui = await mount(<RenameSession title="Rename session" width={80} height={7} items={[]} current="Original"
+    onSelect={title => events.push(title)} onCancel={() => events.push('cancel')}/>);
+  const click = (label: string) => ui.click(colOf(ui.lines(), label), rowOf(ui.lines(), label));
+  try {
+    assert.match(ui.screen(), /Current  Original\n.*→ New    Original/);
+    await ui.key('\r');
+    await ui.key('\x15');
+    await click('Confirm');
+    assert.deepEqual(events, []);
+    await ui.key('Updated');
+    await ui.key('\r');
+    await click('Confirm');
+    await ui.key('\x1b[27u');
+    await click('Cancel');
+    await click('×');
+    assert.deepEqual(events, ['Updated', 'Updated', 'cancel', 'cancel', 'cancel']);
+  } finally {await ui.close();}
+});
 
 test('without motion the jump glows immediately with zero fill and clips its ten-cell actor halo in both themes', async () => {
   const previous = {...palette}, name = activeTheme();

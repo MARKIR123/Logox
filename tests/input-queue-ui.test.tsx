@@ -24,7 +24,7 @@ async function fixture(options: Partial<AppProps> = {}) {
   const input = new TerminalInput(), output = new TerminalScreen(), store = options.store ?? new RuntimeStore();
   output.columns = 120; output.rows = 24;
   let instance!: ReturnType<typeof renderTerminal>;
-  const props: AppProps = {store, sessionId: 's', stage: true, getStatus: () => ({ownerId: 'logox', name: 'Logox', state: 'running'}),
+  const props: AppProps = {projectRoot: process.cwd(), store, sessionId: 's', stage: true, getStatus: () => ({ownerId: 'logox', name: 'Logox', state: 'running'}),
     onSubmit: async () => {}, onCancel() {}, onClose: async () => {}, ...options};
   await act(async () => {instance = renderTerminal(<App {...props}/>, {stdin: input, stdout: output, stderr: output,
     interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});

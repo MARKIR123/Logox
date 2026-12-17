@@ -50,12 +50,12 @@ const startOf = (step: Step): number | undefined => step.runningSince === undefi
 const opensReply = (message: Message): boolean => message.kind === 'thinking' && message.step?.groupId !== undefined;
 
 /** The stage label of a tool call: the tool's own `stageLabel`, else `Using <Name>`. */
-export function toolStageLabel(call: ToolCall): string {
-  return getToolUI(call.name).stageLabel?.(call) ?? 'Using ' + call.name.replace(/^mcp__/, '').replace(/__/g, ' › ');
+export function toolStageLabel(call: ToolCall, cwd?: string): string {
+  return getToolUI(call.name).stageLabel?.(call, cwd) ?? 'Using ' + call.name.replace(/^mcp__/, '').replace(/__/g, ' › ');
 }
 
 /** Derive status from activity messages in order, starting a fresh title at each request. */
-export function liveStatus(messages: readonly Message[]): LiveStatus | undefined {
+export function liveStatus(messages: readonly Message[], cwd?: string): LiveStatus | undefined {
   let boundary = -1;
   for (let index = messages.length - 1; index >= 0; index--) if (opensReply(messages[index]!)) {boundary = index; break;}
   const reply = messages.slice(boundary + 1);
@@ -68,7 +68,7 @@ export function liveStatus(messages: readonly Message[]): LiveStatus | undefined
       const detail = first.step.briefCheck.detail?.replace(/\s+/g, ' ').trim() || 'thinking';
       return {...(heading ? {heading} : {}), activity: `Checking briefs · ${detail}`, clockStart: first.step.briefCheck.startedAt};
     }
-    const text = messageCardTitle(first, call).replace(/\s+/g, ' ').trim() + (tools.length > 1 ? ` +${tools.length - 1}` : '');
+    const text = messageCardTitle(first, call, cwd).replace(/\s+/g, ' ').trim() + (tools.length > 1 ? ` +${tools.length - 1}` : '');
     const start = startOf(first.step!);
     return {...(heading ? {heading} : {}), activity: text, ...(start !== undefined ? {clockStart: start} : {})};
   }
@@ -80,7 +80,7 @@ export function liveStatus(messages: readonly Message[]): LiveStatus | undefined
     if (heading) return {heading};
     const lastTool = reply.findLast(message => message.kind === 'tool' && isVisibleToolMessage(message));
     const lastCall = lastTool ? messageToolCall(lastTool) : undefined;
-    if (lastCall) return {derived: toolStageLabel(lastCall)};
+    if (lastCall) return {derived: toolStageLabel(lastCall, cwd)};
     const last = reply.at(-1);
     return last?.role === 'assistant' && !last.kind && last.text.trim() ? {activity: 'Replying'} : undefined;
   }

@@ -20,10 +20,18 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
       options.isScreenReaderEnabled || process.env['INK_SCREEN_READER'] === 'true') return render(node, options);
   const synchronized = /\x1b\[\?2026[hl]/g;
   let restoration: string[] | undefined;
+  let inputFlush = false;
+  // Flush pending Ink throttles after a keyboard batch. Otherwise a key arriving just
+  // after a wheel or animation update can wait a full extra frame on Windows.
+  const flushInput = () => {
+    if (inputFlush || cleaned) return;
+    inputFlush = true;
+    void ink.waitUntilRenderFlush().then(() => {inputFlush = false;}, () => {inputFlush = false;});
+  };
   const plane = new TerminalPlane(text => {
     if (restoration) restoration.push(text.replace(synchronized, ''));
     else terminal.write(text);
-  }, options.onHistoryFrame, text => {terminal.write(text);});
+  }, options.onHistoryFrame, text => {terminal.write(text);}, flushInput);
   let resized = false;
   let previousDock: string | undefined;
   const output = new class extends Writable {

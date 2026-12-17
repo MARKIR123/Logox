@@ -3,7 +3,7 @@ import type {SessionLease} from '../store/sessions.js';
 import {TeamStream} from '../runtime/team-events.js';
 import type {SessionListState} from '../session-hub.js';
 
-interface Persistence {saved: boolean; save(): Promise<void>}
+interface Persistence {pendingTitle?: string; saved: boolean; save(): Promise<void>}
 export interface Live {
   readonly id: string;
   state: SessionListState;
@@ -22,14 +22,14 @@ export interface Live {
   readonly team: TeamStream;
 }
 
-export async function sessionPersistence(host: ProjectHost, id: string, title: () => string | undefined = () => undefined): Promise<Persistence> {
+export async function sessionPersistence(host: ProjectHost, id: string): Promise<Persistence> {
   const {manager} = host;
   let saving: Promise<void> | undefined;
   const state: Persistence = {saved: await manager.hasContent(id), async save() {
     if (state.saved) return;
     saving ??= (async () => {
       // A title chosen while the session was blank is not a reason to persist the session, but the first real task keeps it.
-      await manager.touch(id, title());
+      await manager.touch(id, state.pendingTitle, state.pendingTitle ? 'user' : undefined);
       await manager.remember(id);
       state.saved = true;
     })();

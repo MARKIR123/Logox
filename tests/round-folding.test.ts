@@ -40,7 +40,7 @@ const root = (journal: Journal, ownerId: string, activityId: string, rootActivit
   journal.checkpoint(SESSION, {activityId, ownerId, prompt: 'p', source: 'logox', status: 'completed', time: Date.now(), rootActivityId, ...extra});
 const folds = async (journal: Journal, ownerId: string) =>
   [...(await journal.loadContext(SESSION, ownerId, await journal.load(SESSION, ownerId)))?.folded ?? []].sort((a, b) => a - b);
-const options = (journal: Journal, extra: Partial<ContextOptions> = {}, policy: object = {}): ContextOptions => ({journal, maxOutput: 256,
+const options = (journal: Journal, extra: Partial<ContextOptions> = {}, policy: object = {}): ContextOptions => ({cwd: tmpdir(), journal, maxOutput: 256,
   model: () => ({identity: 'test', window: 131072}), summarizer: noModel,
   policy: ({ownerId}) => contextPolicySchema.parse({keep_recent_rounds: ownerId === 'logox' ? 2 : 0, keep_recent_tools: 0, ...policy}), ...extra});
 const coldClock = {now: () => Date.now() + 2 * 3_600_000};

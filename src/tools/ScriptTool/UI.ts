@@ -69,9 +69,9 @@ function detail(context: ToolRenderContext, frame: ToolFrame, child: ScriptCall,
   const ui = getToolUI(call.name);
   // A denied attempt to invoke Script cannot recurse into this renderer.
   const render = ui === UI ? renderDefaultTool : ui.render ?? renderDefaultTool;
-  render({builder, accent, frame, open, call, ownsFold: mode === 'inline', ...(isOpen ? {isOpen} : {}),
+  render({cwd: context.cwd, builder, accent, frame, open, call, ownsFold: mode === 'inline', ...(isOpen ? {isOpen} : {}),
     message: {...message, id, text: call.name + '\n' + child.text,
-      step: {...child, title: defaultToolTitle(call), callId: call.id}}});
+      step: {...child, title: defaultToolTitle(call, context.cwd), callId: call.id}}});
   builder.takeLeadCorner()?.(frame);
   // Read already owns its image preview. Other tools can produce multiple
   // artifacts whose paths exist only on the Script receipt.

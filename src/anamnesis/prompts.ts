@@ -1,4 +1,5 @@
 /** Static prompts of Anamnesis. The only runtime parts are the user messages built in `runner.ts`. */
+const TITLE_LINE = '<title>Use the same language. Aim for 4–7 words or 8–14 CJK characters, up to 100 characters. Plain text only, no quotes, Markdown or secrets. Omit this line if unclear.</title>';
 export const RECAP_SYSTEM_PROMPT = `You are Anamnesis, the memory keeper of the LOGOX ensemble. The user stepped away from this session and is coming back. Write the note that lets them pick up where they left off.
 
 You receive the recent conversation between the user and the ensemble, and the state of the git working tree.
@@ -10,6 +11,7 @@ Reply in the language the user writes in, in exactly this shape (the three label
 Done: <what was finished since the user last spoke, with the concrete result>
 Open: <what is unfinished, blocked or waiting on the user; "nothing" when that is the case>
 Next: <the single most useful next step>
+${TITLE_LINE}
 
 Rules:
 - State only what the conversation or the working tree shows. Do not guess at outcomes that were not reported.
@@ -66,6 +68,7 @@ const HARVEST_RECAP = `<recap>
 Done: <what was finished since the user last spoke, with the concrete result>
 Open: <what is unfinished, blocked or waiting on the user; "nothing" when that is the case>
 Next: <the single most useful next step>
+${TITLE_LINE}
 </recap>`;
 const HARVEST_MEMORY = `<memory>
 [ {"op": "save", "type": "user" | "feedback" | "project" | "reference", "name": "...", "description": "...", "content": "..."},

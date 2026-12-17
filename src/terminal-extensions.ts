@@ -24,7 +24,7 @@ async function dispose(cleanups: (() => void | Promise<void>)[], report: () => v
 }
 
 /** Only explicitly installed user files. No project discovery, background watcher or persisted plugin state. */
-export async function loadTerminalExtensions(native: Terminal, home: string, env: NodeJS.ProcessEnv, prior?: Record<string, unknown>) {
+export async function loadTerminalExtensions(native: Terminal, home: string, cwd: string, env: NodeJS.ProcessEnv, prior?: Record<string, unknown>) {
   const directory = join(home, '.logox', 'terminal-extensions');
   const notice = (name: string) => native.activeSession().systemNotice(
     'Could not load terminal extension ' + name + '. Check the installation or use --no-extensions.', 'command_error');
@@ -62,7 +62,7 @@ export async function loadTerminalExtensions(native: Terminal, home: string, env
       if (digest === 'unreadable') throw new Error();
       const extension: TerminalExtension = await import(pathToFileURL(join(directory, name)).href);
       const hooks = await extension.activate({
-        cwd: process.cwd(), env: context, session,
+        cwd, env: context, session,
         registerCommand(key, command) {
           if (!registering || !/^[a-z][a-z0-9_-]*$/.test(key) || typeof command.handler !== 'function' ||
               typeof command.description !== 'string' || !command.description.trim()) throw new Error('Invalid plugin command.');

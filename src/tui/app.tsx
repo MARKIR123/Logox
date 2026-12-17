@@ -7,8 +7,9 @@ import {RuntimeStore} from '../runtime/store.js';
 import {emptyCommandContext, type CommandContext} from '../commands.js';
 import {commandSuggestions, completionQuery} from './commands/completion.js';
 import type {CommandSurfaces} from '../commands/surfaces.js';
+import {RenameSession} from './panels/rename-session.js';
 import {Picker} from './panels/picker.js';
-import {SessionPicker} from './panels/session-picker.js';
+import {presentSessionOpening, presentWorkspaceBrowser, SessionPicker} from './panels/session-picker.js';
 import {COMPOSER_EXPAND_LABEL, COMPOSER_EXPAND_PADDING} from './input/fullscreen-editor.js';
 import type {LoginFlow} from '../providers/login.js';
 import type {StageStatus} from '../runtime/stage-status.js';
@@ -117,11 +118,13 @@ export interface AppProps {
   /** The session's background Shell jobs: the footer shows a `⧗ N jobs` pill while some run (click: the `/jobs` page). */
   shellJobs?: ShellJobsSource;
   registerInterrupt?: (handler: () => void) => () => void;
+  projectRoot: string;
   sessionId: string;
   imageDir?: string | undefined;
   demoScene?: boolean;
   stage?: boolean;
   scenario?: PortfolioActivities;
+  openWorkspaceBrowser?(): Promise<void>;
   onSubmit(text: string, source?: string, delivery?: SubmitDelivery): Promise<void>;
   getQueuedCount?(ownerId: string): number;
   /** Steers a pending message into its target's running round (`Send now`). */
@@ -135,6 +138,7 @@ export interface AppProps {
   onCancelTool?(callId: string): void;
   onDraft?(): void;
   onClose(): Promise<void>;
+  onForceExit?(): void;
 }
 /** Tokens and cost of the Director and every actor this session, for the sidebar's Usage tab. */
 export function usageEntries(getStatus: AppProps['getStatus'], roles: ActorStyles): UsageEntry[] {
@@ -156,7 +160,7 @@ const noLoginSnapshot = () => null;
 const noMailboxRevision = () => 0;
 const noStageFacts: StageFacts = {roster: [], actors: {}, events: []};
 
-export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, imageDir = pastedImageDir(process.cwd(), sessionId), demoScene = false, stage = false, scenario, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onDraft}: AppProps) {
+export function App({projectRoot, store, savedView, backgroundBusy, backgroundWaiting = 0, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, imageDir = pastedImageDir(projectRoot, sessionId), demoScene = false, stage = false, scenario, openWorkspaceBrowser, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onForceExit, onDraft}: AppProps) {
   const plane = useContext(TerminalPlaneContext);
   setLivePlans(plans); // a Plan card in the timeline reads the plan as it stands now
   const directPlaneStream = Boolean(plane) && stage && !demoScene;
@@ -404,12 +408,13 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     (!stage || stageFoldOpen(snapshot, request.requestId, sceneUi.folds));
 
   const stageControls = useMemo(() => ({
+    projectRoot,
     stopping,
     focusedStop: focus === 'stop' ? focusedStop : '',
     hoveredStop,
     focusedQuestionId: dockQuestion ? request.requestId : '',
     activeShortcutsId: focus === 'question' && approvalExplicit && request?.kind === 'permission' ? request.requestId : '',
-  }), [stopping, focus, focusedStop, hoveredStop, dockQuestion, request, approvalExplicit]);
+  }), [projectRoot, stopping, focus, focusedStop, hoveredStop, dockQuestion, request, approvalExplicit]);
   const liveWindowTasks = useMemo(() => activities.filter(item => item.ownerId === currentView && isWorking(item.status)), [activities, currentView]);
   const selectedSteerTask = selectedActivityId ? activities.find(item => item.activityId === selectedActivityId)
     : liveWindowTasks.length === 1 ? liveWindowTasks[0] : undefined;
@@ -529,7 +534,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     hairlineHeight, footerHeight, menuHeight, demoScene, stage, activity, activityContentHeight, expanded, questionPanel, request, inlineRequest,
     questionRows: questionPanel && response ? (height: number) => questionDockRows(questionPanel, response, width, height) : undefined,
     requestContentHeight: detailContentHeight};
-  const ActivePicker = browsingSessions ? SessionPicker : Picker;
+  const ActivePicker = browsingSessions ? SessionPicker : surface?.kind === 'picker' && surface.layout === 'rename' ? RenameSession : Picker;
   const {loginHeight, pickerHeight, activityHeight, questionHeight, timelineHeight: readingHeight} = screenHeights(heights);
   const inputY = readingHeight + (loginFolded ? loginHeight : 0) + activityHeight + questionHeight + menuHeight + pendingHeight + (hairlineHeight ? 1 : 0);
   const theaterEnabled = Boolean(plane) && !demoScene;
@@ -772,7 +777,12 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     void onClose().then(() => exit(), error => exit(error));
   };
   const interrupt = () => {
-    if (closing || surface?.kind === 'result') return;
+    if (closingRef.current) {
+      if (onForceExit) onForceExit();
+      else exit();
+      return;
+    }
+    if (surface?.kind === 'result') return;
     const copied = !composerExpanded && !surface && (!loginState || loginFolded)
       ? (editableComposer ? selectedText(activeDraft) : '') || copySelection() : '';
     if (copied) {exitDeadline.current = 0; if (copyToClipboard({plane, stdout, flash}, copied)) flash('Copied selection to clipboard', 3500, 'success'); return;}
@@ -850,15 +860,13 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   const subscribeMouse = useMemo<MouseSubscriber>(() => handler => {mouseListeners.current.add(handler); return () => {mouseListeners.current.delete(handler);};}, []);
   useEffect(() => {
     if (process.platform !== 'win32' || stdin !== process.stdin || !process.stdin.isTTY) return;
-    let pending: NodeJS.Immediate | undefined;
-    const reclaim = () => {
-      if (pending) clearImmediate(pending);
-      pending = reassertInput();
-    };
+    let cancel: (() => void) | undefined;
+    const writeRaw = plane?.writeRaw ?? ((text: string) => {stdout.write(text);});
+    const reclaim = () => {cancel = reassertInput(process.stdin, writeRaw);};
     const offExit = onShellProcessExit(reclaim);
     const offFocus = subscribeTerminalFocus(() => {if (terminalFocus()) reclaim();});
-    return () => {offExit(); offFocus(); if (pending) clearImmediate(pending);};
-  }, [stdin]);
+    return () => {offExit(); offFocus(); cancel?.();};
+  }, [stdin, stdout, plane]);
   useTerminalInput(stdin, stdout, mouseHandlerRef, foldTimerRef, pointerCapture);
 
   // A paste that is exactly one local image file (a file dropped on the terminal) becomes an `[Image #N]` tag that sends the image along; an empty
@@ -873,7 +881,12 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     else pasteClipboard(dir, add, (message, tone) => flash(message, 2500, tone));
   }});
   const shell: ShellContext = {
-    store, sessionId, imageDir, stage, demoScene, scenario, snapshot, roles, plane, stdout, onSubmit: submitWithTheater, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
+    store, projectRoot, sessionId, imageDir, stage, demoScene, scenario, snapshot, roles, plane, stdout,
+    openWorkspaceBrowser: openWorkspaceBrowser && (() => {
+      const opened = openWorkspaceBrowser();
+      if (plane && surfaces) presentWorkspaceBrowser(plane, surfaces.getSnapshot(), columns, screenRows, windowColor);
+      return opened;
+    }), onSubmit: submitWithTheater, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
     activity, pending, request, response, questionPanel, inlineRequest, freeAnswer, scene, setScene, foldActivityId, cardCursor,
     setCardCursor, setSelectedActivityId, setSelectedRequestId, setResponses, expanded, setExpanded, setDetailOffset, detailMax, focus, setFocus,
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,
@@ -924,7 +937,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
       if (latest.revision === lastRevision) return;
       lastRevision = latest.revision;
       const deps = streamSyncRef.current;
-      if (deps.timelineHeight <= 0) return;
+      if (deps.timelineHeight <= 0) return; // The next visible commit reads the latest stream snapshot.
       const nextRows = buildStageRows(latest, deps.sessionId, deps.currentView, deps.timelineWidth, deps.folds, deps.hoveredFoldId, deps.responses, deps.roles, deps.stageControls);
       const nextView = deps.pushStreamRows(nextRows);
       streamFrame.current = {rows: nextRows, height: deps.timelineHeight, anchor: anchors.current[deps.currentView] ?? null, view: nextView};
@@ -950,12 +963,21 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
       {...(surface.deleteLabel !== undefined ? {deleteLabel: surface.deleteLabel} : {})} onDelete={id => {void surfaces.deleteItem(surface.id, id);}}
       {...(surface.editLabel !== undefined ? {editLabel: surface.editLabel} : {})} onEdit={id => {void surfaces.editItem(surface.id, id);}}
       {...(surface.layout === 'sessions' ? {motion: layout?.motion ?? true,
+        browser: surface.browser, opening: surface.opening,
+        onPreview: (key: string) => {void surfaces.previewWorkspace(surface.id, key);},
+        onManageWorkspace: (action: import('../runtime/command-surface.js').WorkspaceAction) => {void surfaces.workspaceAction(surface.id, action);},
+        onPinWorkspace: (pin: boolean) => {void surfaces.workspaceAction(surface.id, {pin});},
+        onAddWorkspace: (path: string) => {void surfaces.workspaceAction(surface.id, {path});},
+        onStop: (id: string) => {void surfaces.workspaceAction(surface.id, {stop: id});},
         onTogglePin: (id: string) => {void surfaces.updateSession(surface.id, id, {pin: true});},
         onRename: (id: string, title: string) => {void surfaces.updateSession(surface.id, id, {title});}} : {})}
       {...(surface.customNumber !== undefined ? {customNumber: surface.customNumber} : {})}
       onMark={(id, change) => {void surfaces.setMark(surface.id, id, change);}}
       effort={surface.effort} effortLevels={surface.effortLevels}
-      notice={notice} onSelect={(id, effort) => {void surfaces.choose(surface.id, id, effort);}} onCancel={() => surfaces.cancel()}/></MouseHost>
+      notice={notice} onSelect={(id, effort) => {
+        void surfaces.choose(surface.id, id, effort);
+        if (plane && surface.browser) presentSessionOpening(plane, surfaces.getSnapshot(), columns, screenRows);
+      }} onCancel={() => surfaces.cancel()}/></MouseHost>
       : loginState && authentication && !loginFolded ? loginState.phase === 'wizard' ? null : <MouseHost subscribe={subscribeMouse} color={palette.accent}><LoginDialog flow={authentication} state={loginState} width={width} height={loginHeight} y={timelineHeight} onCursor={setCursorPosition} onClose={close} notice={notice}/></MouseHost> : <>
     {!demoScene && !stage && activity && activityHeight > 0 && <Box height={activityHeight} flexShrink={0} overflow="hidden" flexDirection="column">
       <Box ref={activityRef} flexDirection="column" flexShrink={0}><ActivityCard activity={activity} expanded={expanded} hovered={hoveredFoldId === activity.activityId}/></Box>

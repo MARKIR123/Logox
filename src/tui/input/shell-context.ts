@@ -40,6 +40,7 @@ export interface Gesture {ctrl?: boolean; x: number; y: number; dragged: boolean
 export interface ShellContext {
   // Session, mode and external callbacks.
   store: RuntimeStore;
+  projectRoot: string;
   sessionId: string;
   imageDir: string;
   stage: boolean;
@@ -49,6 +50,7 @@ export interface ShellContext {
   roles: ActorStyles;
   plane: TerminalPlane | null;
   stdout: ReturnType<typeof useStdout>['stdout'];
+  openWorkspaceBrowser: (() => Promise<void>) | undefined;
   onSubmit(text: string, source?: string, delivery?: SubmitDelivery): Promise<void>;
   onCancel(activityId: string, options?: {recall?: boolean}): void;
   onDraft: (() => void) | undefined;

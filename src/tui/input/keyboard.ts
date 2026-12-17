@@ -17,7 +17,7 @@ import {copyToClipboard, pasteClipboard} from '../terminal/clipboard.js';
 import type {SceneRow} from '../timeline/scene.js';
 import {stageFoldIds, stageFoldOpen} from '../timeline/stage.js';
 import {imagePathAt} from '../timeline/image-thumb.js';
-import {activateImage} from '../timeline/timeline-click.js';
+import {activateImage, applyTitle} from '../timeline/timeline-click.js';
 import {draftSelection, emptyDraft, erase, insert, move, moveToLineEdge, moveVertical, moveWord, navigateDraft, removeDraftSelection, selectedText} from './editor.js';
 import type {ShellContext} from './shell-context.js';
 import {scrolledUp} from '../timeline/timeline-overlay.js';
@@ -45,7 +45,11 @@ export function useKeyboard(ctx: ShellContext): void {
       setScene, setSelectedActivityId, setSelectedRequestId, snapshot, stage, steerInput, stopActor, store, suggestionIndex,
       suggestions, surface, switchView, timelineHeight, theater, planSidebar, anchors, composerBlurred, setComposerBlurred, keepTimeline} = ctx;
     plane?.noteInput();
-    if (closing || key.eventType === 'release') return;
+    if (key.eventType === 'release') return;
+    if (closing) {
+      if (key.ctrl && input === 'c' && key.eventType !== 'repeat') interrupt();
+      return;
+    }
     if (key.escape && theater.cancelDrag()) {
       ctx.setHoveredStageActor(null);
       ctx.presentReading();
@@ -67,7 +71,11 @@ export function useKeyboard(ctx: ShellContext): void {
     exitDeadline.current = 0; if (notice) setNotice('');
     if (loginState && (!loginFolded || key.ctrl && input === 'k' || key.escape)) return;
     if (surface) return;
-    if (stage && !demoScene && key.ctrl && input === 'r') {sendSceneInput('/resume'); return;}
+    if (stage && !demoScene && key.ctrl && input === 'r') {
+      if (ctx.openWorkspaceBrowser) void ctx.openWorkspaceBrowser().catch(error => flash(String(error), 2500, 'error'));
+      else sendSceneInput('/resume');
+      return;
+    }
     if (key.ctrl && input === 'y' && theater.canToggle) {theater.setFull(!theater.full); return;}
     if (key.escape && theater.full && theater.rows) {theater.setFull(false); return;}
     // Ctrl+B: the plan sidebar (show and focus; again to hide). While it has the keyboard it takes arrows, Enter, Esc and paging first.
@@ -178,6 +186,7 @@ export function useKeyboard(ctx: ShellContext): void {
         const image = imagePathAt(rows, id);
         const action = rows.find(row => row.action?.foldId === id)?.action;
         if (image) activateImage(ctx, image);
+        else if (action?.kind === 'apply_title' && action.value) applyTitle(ctx, action.value);
         else if (action?.kind === 'open_plan_task' && action.value) ctx.surfaces?.openPlanTask(action.value);
         else setScene(prev => ({...prev, folds: {...prev.folds, [id]: !stageFoldOpen(snapshot, id, prev.folds, action?.expanded)}}));
       }

@@ -10,7 +10,7 @@ import type {ModelRequest, ModelTurn} from '../runtime/messages.js';
 import type {MemoryRecord, MemoryStore} from './memory.js';
 import type {ResolvedModel} from './model.js';
 import {applyOperations, dreamDetail, dreamStage, parseDreamAnswer} from './operations.js';
-import {harvestMessage, harvestRequest, memoryChanges, parseHarvestAnswer, type HarvestParts, type HarvestSource, type MemoryChange} from './harvest.js';
+import {harvestMessage, harvestRequest, memoryChanges, parseHarvestAnswer, recapTitle, type HarvestParts, type HarvestSource, type MemoryChange} from './harvest.js';
 import {DIRECTOR_ID} from '../runtime/director-id.js';
 import type {CliffPlan} from '../context/manager.js';
 import {SKILL_ACTORS, skillsDetail, type SkillResult, type SkillStore} from './skills.js';
@@ -64,11 +64,11 @@ const recordBlock = (record: MemoryRecord) => '## ' + record.scope + '/' + recor
 export const dreamMessage = (today: string, records: readonly MemoryRecord[], transcript: string) =>
   'Today: ' + today + '\n\nCurrent memory records:\n' + (records.length ? records.map(recordBlock).join('\n\n') : '(none)') + '\n\nUnreviewed transcript:\n' + transcript;
 /** First line of a recap is the one-sentence summary (the card title); the rest is the card body. */
-export function splitRecap(text: string): {stage: string; detail: string} {
-  const lines = text.trim().split(/\r?\n/);
+export function splitRecap(text: string, title = recapTitle(text)): {stage: string; detail: string; title?: string} {
+  const lines = text.replace(/<title>[\s\S]*?<\/title>/gi, '').trim().split(/\r?\n/).filter(line => !/^\s*<title>/i.test(line));
   const first = lines.findIndex(line => line.trim());
   if (first < 0) return {stage: '', detail: ''};
-  return {stage: lines[first]!.trim().slice(0, 160), detail: lines.slice(first + 1).join('\n').trim().replace(/\n+(?=(?:Done|Open|Next):)/g, '\n\n')};
+  return {...(title ? {title} : {}), stage: lines[first]!.trim().slice(0, 160), detail: lines.slice(first + 1).join('\n').trim().replace(/\n+(?=(?:Done|Open|Next):)/g, '\n\n')};
 }
 
 export class AnamnesisRunner implements AnamnesisDriver {
@@ -126,7 +126,7 @@ export class AnamnesisRunner implements AnamnesisDriver {
     return this.serially(async () => {
       // Waiting for the turn is still abortable; once the effects begin the run finishes without yielding, so a harvest never half-applies.
       context.signal.throwIfAborted();
-      const note = answer.recap ? splitRecap(answer.recap) : undefined;
+      const note = answer.recap ? splitRecap(answer.recap, answer.title) : undefined;
       let changes: MemoryChange[] = [], dream: Awaited<ReturnType<typeof applyOperations>> | undefined, learned: SkillResult | undefined;
       if (answer.memory) {
         const before = await this.deps.memory.list();
@@ -146,7 +146,7 @@ export class AnamnesisRunner implements AnamnesisDriver {
       const percent = (tokens: number, window: number) => Math.round(tokens / window * 100) + '%';
       const folded = fold ? 'Context compaction staged (' + percent(fold.before, fold.window) + ' to ' + percent(fold.after, fold.window) + ' of the window). It applies at the next request only if the prompt cache has expired by then; otherwise it is dropped.' : '';
       const detail = [note?.detail, dream ? dreamDetail(dream) : '', learned ? skillsDetail(learned) : '', folded].filter(Boolean).join('\n\n');
-      if (note?.stage) return {stage: note.stage, detail, harvest: report};
+      if (note?.stage) return {...note, detail, harvest: report};
       const memoryStage = dream ? dreamStage(dream) : 'Nothing new to remember';
       const learnedText = skillChanges.length ? 'learned ' + skillChanges.length + (skillChanges.length === 1 ? ' skill' : ' skills') : '';
       const stage = !learnedText ? memoryStage : memoryStage === 'Nothing new to remember' ? learnedText[0]!.toUpperCase() + learnedText.slice(1) : memoryStage + ', ' + learnedText;
@@ -169,6 +169,7 @@ export class AnamnesisRunner implements AnamnesisDriver {
     const git = await (this.deps.gitStatus ?? getGitStatus)(this.deps.cwd);
     context.signal.throwIfAborted();
     const note = splitRecap(await this.ask(RECAP_SYSTEM_PROMPT, recapMessage(git, transcript), RECAP_MAX_TOKENS, context.signal));
+    context.signal.throwIfAborted();
     if (!note.stage) throw new Error('Anamnesis received an empty note.');
     await this.deps.watermarks.save('recap', marksOf(owners));
     return note;

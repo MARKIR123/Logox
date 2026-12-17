@@ -80,7 +80,7 @@ test('App result owns copy/back, restores draft/history/focus, and preserves glo
   const ticket = store.interactions.open({kind: 'permission', sessionId: 's', ownerId: 'techne', activityId: 'a',
     title: 'Write file', tool: 'Write', arguments: {}, reason: 'Approval needed'});
   let instance!: ReturnType<typeof render>;
-  await act(async () => {instance = render(<App stage store={store} surfaces={surfaces} sessionId="s"
+  await act(async () => {instance = render(<App projectRoot={process.cwd()} stage store={store} surfaces={surfaces} sessionId="s"
     registerInterrupt={handler => {signalInterrupt = handler; return () => {signalInterrupt = undefined;};}}
     onSubmit={async text => {submissions.push(text);}} onCancel={id => {cancels.push(id);}} onClose={async () => {closes++;}}/>, options(input, output));});
   const key = async (value: string) => press(input, instance, value);
@@ -135,7 +135,7 @@ test('scoped background results never steal another Actor or session input, canv
   store.message('other', 'logox', 'assistant', 'Other session conversation');
   let closes = 0;
   const cancels: string[] = [];
-  const view = (sessionId = 's') => <App stage sessionId={sessionId} store={store} surfaces={surfaces} getActors={() => actors}
+  const view = (sessionId = 's') => <App projectRoot={process.cwd()} stage sessionId={sessionId} store={store} surfaces={surfaces} getActors={() => actors}
     onSubmit={async () => {}} onCancel={id => {cancels.push(id);}} onClose={async () => {closes++;}}/>;
   let instance!: ReturnType<typeof render>;
   await act(async () => {instance = render(view(), options(input, output));});

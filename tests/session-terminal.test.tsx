@@ -4,9 +4,12 @@ import {mkdir, mkdtemp, readFile, realpath, rm, writeFile} from 'node:fs/promise
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {PassThrough} from 'node:stream';
-import {act, useState} from 'react';
+import {act, Profiler, useState} from 'react';
 import {z} from 'zod';
 import {formatSessionOpenError} from '../src/app/session-browser.js';
+import {SessionManager} from '../src/store/sessions.js';
+import {Journal} from '../src/store/journal.js';
+import {ProjectHost} from '../src/project-host.js';
 import {createTerminalApplication} from '../src/application.js';
 import {loadConfig} from '../src/config/config.js';
 import {SessionPicker, sessionList} from '../src/tui/panels/session-picker.js';
@@ -14,11 +17,13 @@ import {sessionLayout} from '../src/tui/panels/session-picker-layout.js';
 import {planSplitPane} from '../src/tui/components/split-pane.js';
 import {MouseHost, type SgrMouseEvent} from '../src/tui/terminal/mouse.js';
 import {palette} from '../src/tui/appearance/theme.js';
+import {setTerminalTitle} from '../src/tui/terminal/title.js';
 import {displayWidth} from '../src/tui/terminal/text.js';
 import {projectDataDir} from '../src/config/project-data.js';
 import {loadTerminalExtensions} from '../src/terminal-extensions.js';
 import {runTerminal} from '../src/terminal-launch.js';
-import {ApplicationStage, withBuildReload} from '../src/tui/application.js';
+import {emptyDraft} from '../src/tui/input/editor.js';
+import {ApplicationStage, SessionViews, withBuildReload} from '../src/tui/application.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
 import {perf} from '../src/runtime/perf.js';
@@ -69,7 +74,7 @@ test('terminal extensions use installed files only, isolate failures and detect 
   await mkdir(local, {recursive: true});
   await writeFile(join(local, 'project.mjs'), 'throw Error("project")');
   const notice = t.mock.method(f.app.activeSession(), 'systemNotice', () => {});
-  const empty = await loadTerminalExtensions(f.app, home, {});
+  const empty = await loadTerminalExtensions(f.app, home, f.cwd, {});
   assert.deepEqual(empty.application.commandContext().terminalCommands?.map(c => c.name), ['plugins']);
   const before = empty.version();
   assert.equal(notice.mock.callCount(), 0);
@@ -78,7 +83,7 @@ test('terminal extensions use installed files only, isolate failures and detect 
   await writeFile(join(installed, 'ignored.tmp'), 'throw Error("not installed")');
   const file = join(installed, 'example.mjs');
   await writeFile(file, 'export async function activate({env}) {let v; return {restore: async state => {v=state}, snapshot: () => [env.TEST, v]}}');
-  const loaded = await loadTerminalExtensions(f.app, home, {TEST: 'ok'}, {'example.mjs': 42, 'other.mjs': 1});
+  const loaded = await loadTerminalExtensions(f.app, home, f.cwd, {TEST: 'ok'}, {'example.mjs': 42, 'other.mjs': 1});
   assert.equal(notice.mock.callCount(), 1);
   assert.match(notice.mock.calls[0]!.arguments[0]!, /broken.mjs/);
   assert.doesNotMatch(notice.mock.calls[0]!.arguments[0]!, /private details/);
@@ -114,7 +119,7 @@ test('plugin registration is atomic, protects built-ins and closes every cleanup
         api.registerCommand('${name}', cmd);
       }`);
   }
-  const {application: app, snapshot} = await loadTerminalExtensions(f.app, f.cwd, {});
+  const {application: app, snapshot} = await loadTerminalExtensions(f.app, f.cwd, f.cwd, {});
   assert.deepEqual(app.commandContext().terminalCommands?.map(c => c.name), ['plugins', 'echo']);
   assert.equal(notices.filter(n => n === 'rolled back').length, 5);
   await app.submit('/plugins');
@@ -322,10 +327,10 @@ test('sessions use one identity across fixed scopes, filter by ID and title, and
     {id: 'c', label: 'Last week', detail: 'c-789', session: {state: 'history'}},
     {id: 'new', label: 'New session', session: {state: 'new'}},
   ] as const;
-  assert.deepEqual(sessionList(items, 'All', '').counts, {All: 3, Open: 2, Waiting: 1, Pinned: 0, History: 1});
-  assert.deepEqual(sessionList(items, 'Open', '工具 A-1').matches, [items[0]]);
+  assert.deepEqual(sessionList(items, 'All', '').counts, {All: 3, Running: 1, Waiting: 1, Pinned: 0});
+  assert.deepEqual(sessionList(items, 'Running', '工具 A-1').matches, [items[0]]);
   assert.equal(sessionList(items, 'Waiting', '').matches[0], items[0]);
-  assert.equal(sessionList(items, 'History', '').matches[0], items[2]);
+  assert.equal(sessionList(items, 'All', 'last').matches[0], items[2]);
   assert.equal(sessionList(items, 'Waiting', 'unknown').matches.length, 0);
   assert.equal(sessionList(items, 'All', 'unknown').matches.length, 0);
 });
@@ -374,13 +379,19 @@ test('pin and rename survive a live state change and reopening the picker withou
   } finally {await f.cleanup();}
 });
 
-async function renderSessions(width: number, height: number, motion = false) {
+const browser = {current: 'main', selected: 'main', loading: false, workspaces: [
+  {key: 'main', name: 'Logox', state: 'registered', host: 'active', running: 2, waiting: 1, pinned: false},
+  {key: 'gone', name: 'Lost', state: 'missing', host: 'cold', running: 0, waiting: 0, pinned: false},
+  {key: 'old', name: 'History only · old', state: 'history-only', host: 'cold', running: 0, waiting: 0, pinned: false},
+]} as const;
+
+async function renderSessions(width: number, height: number, motion = false, rename = false) {
   const input = new Input(), output = new TerminalScreen();
   output.columns = width; output.rows = height;
   const events: string[] = [];
   const handlers = new Set<(event: SgrMouseEvent) => void>();
   const items = [
-    {id: 'a', label: 'Alpha', detail: 'one', editable: true, session: {state: 'approval'}},
+    {id: 'a', label: 'Alpha', detail: 'one', editable: true, session: {state: 'approval', running: true, created: 1}},
     {id: 'b', label: 'Beta', detail: 'two', deletable: true, session: {state: 'history'}},
     {id: 'c', label: 'Gamma', detail: 'three', session: {state: 'open', pinned: true}},
     {id: 'new', label: 'New', session: {state: 'new'}},
@@ -388,7 +399,11 @@ async function renderSessions(width: number, height: number, motion = false) {
   let instance!: ReturnType<typeof renderTerminal>;
   await act(async () => {
     instance = renderTerminal(<MouseHost color={palette.accent} subscribe={handler => {handlers.add(handler); return () => handlers.delete(handler);}}>
-      <SessionPicker title="Sessions" width={width} height={height} items={items} current="a" motion={motion}
+      <SessionPicker title="Sessions" width={width} height={height} items={items} browser={browser}
+        {...(rename ? {onRename: (id: string, title: string) => events.push(id + ' ' + title)} : {})}
+        onManageWorkspace={action => events.push(JSON.stringify(action))}
+        onStop={id => events.push('stop ' + id)} onPinWorkspace={() => events.push('pin workspace')}
+        onAddWorkspace={path => events.push('add ' + path)} current="a" motion={motion}
         onSelect={id => events.push('open ' + id)} onTogglePin={id => events.push('pin ' + id)} onCancel={() => events.push('close')}
         onEdit={id => events.push('edit ' + id)} onDelete={id => events.push('delete ' + id)}/>
     </MouseHost>, {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false});
@@ -414,25 +429,36 @@ for (const width of [37, 38, 49, 50, 89, 90, 120]) for (const height of [12, 20]
   test('session picker at ' + width + 'x' + height, async () => {
     const ui = await renderSessions(width, height);
     try {
-      const screen = ui.frame(), compact = width < 50 || height < 14, split = !compact && width >= 90;
-      if (width < 38) return assert.equal(screen.trim(), 'Widen to 38 columns · Esc Close');
+      const compact = width < 50 || height < 14, split = !compact && width >= 90;
+      if (width < 38) {
+        assert.match(ui.frame(), /● Alpha/);
+        assert.doesNotMatch(ui.frame(), /PINNED|Type to filter|All▾/);
+        await ui.key('\t');
+      }
+      assert.match(ui.frame(), /WORKSPACES/);
+      assert.match(ui.frame(), /❯ ● Logox\s+2▶ 1!/);
+      assert.match(ui.frame(), /Lost\s+Missing/);
+      assert.match(ui.frame(), /History only · old/);
+      assert.match(ui.frame(), /\+ Add workspace…/);
+      if (width < 38) return;
+      if (!split) await ui.key('\x1b[C');
+      const screen = ui.frame();
       assert.equal(screen.match(/❯/g)?.length, 1, screen);
       assert.ok(ui.output.lines.every(row => displayWidth(row) <= width), screen);
       assert.match(screen, /×/);
       assert.match(screen, /\/ Type to filter…/);
-      assert.match(screen, /\+ New session/);
-      assert.match(screen, /PINNED · 1/);
+      assert.match(screen, /\+ New session in Logox/);
       assert.match(screen, /★ Gamma/);
-      if (split) {
-        assert.match(screen, /SCOPES\s+│\s+SESSIONS/);
-        assert.match(screen, /❯ ● All 3/);
-        assert.doesNotMatch(screen, /☆/);
+      if (split) assert.match(screen, /WORKSPACES\s+│\s+SESSIONS · Logox/);
+      else assert.match(screen, /‹ Logox/);
+      if (compact) {
+        assert.match(screen, /All▾ 3/);
+        assert.doesNotMatch(screen, /ID one/);
       } else {
-        assert.match(screen, compact ? /All · 1\/5 ‹ ›/ : /All\s+Open\s+Waiting\s+Pinned\s+History/);
-        assert.match(screen, /❯ ☆ Alpha/);
+        assert.match(screen, /All 3 \| Running 1 \| Waiting 1 \| Pinned 1/);
+        assert.match(screen, /PINNED · 1/);
+        assert.match(screen, /Approval · Current · ID one/);
       }
-      if (compact) assert.doesNotMatch(screen, /ID one/);
-      else assert.match(screen, /Approval · Current · ID one/);
     } finally {await ui.dispose();}
   });
 }
@@ -440,11 +466,10 @@ for (const width of [37, 38, 49, 50, 89, 90, 120]) for (const height of [12, 20]
 test('D-pad enters the filtered list, uses single-key row actions and backs out one pane at a time', async () => {
   const ui = await renderSessions(120, 20);
   try {
-    await ui.key('\x1b[B');
-    assert.match(ui.frame(), /❯ ● Open 2/);
-    assert.doesNotMatch(ui.frame(), /Beta/);
+    await ui.key('s');
     await ui.key('\r');
-    assert.match(ui.frame(), /● Open 2/);
+    assert.match(ui.frame(), /Ctrl\+X Stop/);
+    await ui.key('\x18');
     assert.match(ui.frame(), /❯ ☆ Alpha/);
     assert.equal(ui.frame().match(/❯/g)?.length, 1);
     assert.match(ui.frame(), /Pin to top · s/);
@@ -459,13 +484,42 @@ test('D-pad enters the filtered list, uses single-key row actions and backs out 
     await ui.key('\x1b[A');
     await ui.key('\x1b[C');
     await ui.key('\x1b[B');
+    await ui.key('\x1b[B');
+    assert.match(ui.frame(), /❯ ☆ Beta/);
+    assert.doesNotMatch(ui.frame(), /Ctrl\+X Stop/);
+    await ui.key('\x18');
     await ui.key('d');
     await ui.key('\r');
-    assert.deepEqual(ui.events, ['pin a', 'edit a', 'pin c', 'delete b', 'open b']);
-    await ui.key('\x1b[27u');
-    assert.match(ui.frame(), /❯ ● All/);
+    assert.deepEqual(ui.events, ['pin workspace', 'stop a', 'pin a', 'edit a', 'pin c', 'delete b', 'open b']);
     await ui.key('\x1b[27u');
     assert.equal(ui.events.at(-1), 'close');
+  } finally {await ui.dispose();}
+
+  // Single-column drill-down still uses Esc to return to Workspaces before closing.
+  const narrow = await renderSessions(72, 20);
+  try {
+    await narrow.key('\r');
+    assert.match(narrow.frame(), /❯ ☆ Alpha/);
+    await narrow.key('\x1b[27u');
+    assert.match(narrow.frame(), /❯ ● Logox/);
+    assert.equal(narrow.events.length, 0);
+    await narrow.key('\x1b[27u');
+    assert.equal(narrow.events.at(-1), 'close');
+  } finally {await narrow.dispose();}
+});
+
+test('rename, cancel and save work from the session footer without opening a row', async () => {
+  const ui = await renderSessions(120, 20, false, true);
+  try {
+    await ui.key('\r');
+    await ui.mouse('press', 'e Rename');
+    await ui.key('Discard');
+    await ui.mouse('press', 'Esc Cancel');
+    assert.match(ui.frame(), /❯ ☆ Alpha/);
+    await ui.mouse('press', 'e Rename');
+    await ui.key('New name');
+    await ui.mouse('press', 'Enter Save');
+    assert.deepEqual(ui.events, ['a New name']);
   } finally {await ui.dispose();}
 });
 
@@ -483,7 +537,7 @@ test('mouse clicks target the exact star, title, scope, new row and close contro
     await ui.mouse('press', '★');
     await ui.mouse('press', 'Beta');
     await ui.mouse('press', 'Waiting 1');
-    assert.match(ui.frame(), /❯ ● Waiting 1/);
+    assert.match(ui.frame(), /❯ ☆ Alpha/);
     assert.doesNotMatch(ui.frame(), /Beta/);
     await ui.mouse('press', '+ New session');
     await ui.mouse('press', '×');
@@ -494,27 +548,27 @@ test('mouse clicks target the exact star, title, scope, new row and close contro
 test('mouse move across split divider and empty-space clicks switch pane focus cleanly', async () => {
   const ui = await renderSessions(120, 20);
   try {
-    assert.match(ui.frame(), /❯ ● All 3/);
+    assert.match(ui.frame(), /❯ ● Logox/);
     assert.doesNotMatch(ui.frame(), /❯ ☆ Alpha/);
     // Hovering into the right pane wakes it up so sessions are never stuck dimmed.
     await ui.mouse('move', 'Beta');
     assert.match(ui.frame(), /❯ ☆ Alpha/);
-    assert.doesNotMatch(ui.frame(), /❯ ● All 3/);
+    assert.doesNotMatch(ui.frame(), /❯ ● Logox/);
     assert.equal(ui.frame().match(/❯/g)?.length, 1);
     // Moving back across the divider restores left-pane focus.
-    await ui.mouse('move', 'Waiting 1');
-    assert.match(ui.frame(), /❯ ● All 3/);
+    await ui.mouse('move', 'Lost');
+    assert.match(ui.frame(), /❯ ● Logox/);
     assert.doesNotMatch(ui.frame(), /❯ ☆ Alpha/);
     // Clicking empty space in the right or left split body focuses that pane.
     await ui.mouse('press', '│', 4);
     assert.match(ui.frame(), /❯ ☆ Alpha/);
     await ui.mouse('press', '│', -4);
-    assert.match(ui.frame(), /❯ ● All 3/);
+    assert.match(ui.frame(), /❯ ● Logox/);
     // Keyboard navigation still wins cleanly.
     await ui.key('\x1b[C');
     assert.match(ui.frame(), /❯ ☆ Alpha/);
     await ui.key('\x1b[D');
-    assert.match(ui.frame(), /❯ ● All 3/);
+    assert.match(ui.frame(), /❯ ● Logox/);
   } finally {await ui.dispose();}
 });
 
@@ -529,7 +583,7 @@ test('clicking a session row focuses the right pane and selects it even when onS
   ] as const;
   function Harness() {
     const [error, setError] = useState('');
-    return <SessionPicker title="Sessions" width={120} height={20} items={items} current="a" motion={false} error={error}
+    return <SessionPicker title="Sessions" width={120} height={20} items={items} browser={browser} current="a" motion={false} error={error}
       onSelect={() => setError('Cannot open session: incompatible data format (unrecognized key "progress").')}
       onTogglePin={() => {}} onCancel={() => {}}/>;
   }
@@ -541,7 +595,7 @@ test('clicking a session row focuses the right pane and selects it even when onS
       </MouseHost>, {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false});
     });
     await instance.waitUntilRenderFlush();
-    assert.match(output.lines.join('\n'), /❯ ● All 2/);
+    assert.match(output.lines.join('\n'), /❯ ● Logox/);
     const y = output.lines.findIndex(row => row.includes('Beta'));
     assert.ok(y >= 0, output.lines.join('\n'));
     const x = output.lines[y]!.indexOf('Beta');
@@ -549,7 +603,7 @@ test('clicking a session row focuses the right pane and selects it even when onS
     await instance.waitUntilRenderFlush();
     const screen = output.lines.join('\n');
     assert.match(screen, /❯ ☆ Beta/);
-    assert.doesNotMatch(screen, /❯ ● All 2/);
+    assert.doesNotMatch(screen, /❯ ● Logox/);
     assert.equal(screen.match(/❯/g)?.length, 1);
     assert.match(screen, /Cannot open session: incompatible data format \(unrecognized key "progress"\)\./);
   } finally {
@@ -585,6 +639,59 @@ test('opening a session with incompatible schema data reports a concise human-re
     assert.doesNotMatch(formatted, /\n|\[|\{/);
     assert.equal(formatSessionOpenError(new Error('Line one\nLine two')), 'Line one Line two');
   } finally {await f.cleanup();}
+});
+
+test('only slash or clicking search accepts text, and Enter or Down focuses results without opening', async () => {
+  const ui = await renderSessions(120, 20);
+  try {
+    await ui.key('x');
+    assert.match(ui.frame(), /\/ Type to filter/);
+    await ui.key('\r');
+    await ui.key('\x1b[B');
+    assert.match(ui.frame(), /❯ ☆ Beta/);
+    for (const key of ['/', ...'dockersed中文']) await ui.key(key);
+    assert.match(ui.frame(), /\/ dockersed中文/);
+    assert.deepEqual(ui.events, []);
+    await ui.key('\x1b[27u');
+    await ui.mouse('press', 'Type to filter');
+    await ui.key('beta');
+    await ui.key('\r');
+    assert.match(ui.frame(), /❯ ☆ Beta/);
+    assert.deepEqual(ui.events, []);
+    await ui.key('d');
+    await ui.key('/');
+    await ui.key('\x1b[B');
+    await ui.key('\r');
+    assert.deepEqual(ui.events, ['delete b', 'open b']);
+  } finally {await ui.dispose();}
+});
+
+test('disabled session cards explain why opening is unavailable', () => {
+  const list = sessionList([{id: 'locked', label: 'Waiting', disabled: true, disabledReason: 'Session closing…',
+    session: {state: 'history', workspaceName: 'Logox'}}], 'All', '');
+  const layout = sessionLayout({panes: planSplitPane({columns: 120, rows: 20, mode: 'dual', focus: 'right'}),
+    top: 0, height: 16, padding: 2, scope: 'All', list, index: 0, current: undefined, accent: palette.accent, pointer: null,
+    rightLevel: 1, searchLabel: '/ ', empty: '', canPin: true, browser, columns: 120});
+  const text = layout.rows.map(line => line.map(part => part.text).join('')).join('\n');
+  assert.match(text, /Logox · Unavailable: Session closing…/);
+  assert.ok(!layout.hits.some(hit => hit.kind === 'pin'));
+});
+
+test('workspace footer and keyboard share rename, hide confirmation and close actions', async () => {
+  const ui = await renderSessions(120, 20);
+  try {
+    await ui.key('e');
+    await ui.key('sde中文');
+    assert.match(ui.frame(), /❯ ● sde中文/);
+    await ui.mouse('press', 'Enter Save');
+    await ui.key('d');
+    assert.match(ui.frame(), /Hide workspace "Logox"\? Session files stay on disk/);
+    await ui.key('\x1b[27u');
+    await ui.mouse('press', 'd Hide');
+    await ui.mouse('press', 'Enter/y Confirm');
+    await ui.key('\x05');
+    assert.deepEqual(ui.events, ['{"rename":"sde中文"}', '{"hide":true}', '{"close":true}']);
+  } finally {await ui.dispose();}
 });
 
 test('keyboard scrolling clears mouse hints and slash search accepts shortcut letters literally', async () => {
@@ -689,13 +796,109 @@ test('a screen handoff enters once on the first mount and restores only on the l
   } finally {await f.cleanup();}
 });
 
-test('the terminal opens left at 90 columns, and s and e edit the current saved session in place', async () => {
+test('OSC 0 strips controls, preserves complete graphemes and skips redirected output', () => {
+  const output = new TerminalScreen(), raw: string[] = [];
+  const plane = {writeRaw(text: string) {raw.push(text);}};
+  setTerminalTitle('A\x00\x07\x1b\x7f\x9b\x9cB\nC', output, plane);
+  setTerminalTitle('Temporary session · abc01234', output, plane);
+  setTerminalTitle('中'.repeat(27) + '👩‍💻' + '中文', output, plane);
+  output.isTTY = false;
+  setTerminalTitle('Ignored', output, plane);
+  assert.deepEqual(raw, ['\x1b]0;AB C — Logox\x07', '\x1b]0;Logox\x07', '\x1b]0;' + '中'.repeat(27) + '… — Logox\x07']);
+  assert.equal(output.text, '');
+  output.destroy();
+});
+
+test('terminal titles follow the foreground writer across rename and switch, then reset', async t => {
+  const f = await fixture(), {app} = f;
+  t.after(f.cleanup);
+  const input = new Input(), output = new TerminalScreen();
+  const titles = () => [...output.text.matchAll(/\x1b\]0;([^\x07]*)\x07/g)].map(match => match[1]);
+  let instance!: ReturnType<typeof renderTerminal>;
+  await act(async () => {instance = renderTerminal(<ApplicationStage application={app}/>, {stdout: output, stdin: input,
+    stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false});});
+  try {
+    await act(async () => {
+      await app.submit('/rename');
+      await app.surfaces.choose(picker(app).id, 'First');
+    });
+    await act(async () => app.submit('/new'));
+    await act(async () => app.submit('/resume first'));
+    assert.deepEqual(titles(), ['Logox', 'First — Logox', 'Logox', 'First — Logox']);
+  } finally {
+    await act(async () => {instance.unmount();});
+    await instance.waitUntilExit();
+    input.destroy(); output.destroy();
+  }
+  assert.equal(titles().at(-1), 'Logox');
+});
+
+test('browser New session reuses a live blank writer but preserves drafts and explicit creation', async t => {
+  const f = await fixture(), {app} = f;
+  t.after(f.cleanup);
+  const hub = app.workspaceHub!, key = app.getSessionSnapshot().workspaceKey;
+  const create = async () => {
+    await app.submit('/resume');
+    const surface = picker(app);
+    await app.surfaces.choose(surface.id, surface.items.find(row => row.session?.state === 'new')!.id);
+    return app.sessionId;
+  };
+  assert.equal(await create(), 'first');
+  assert.equal(await create(), 'first');
+  assert.equal([...hub.applications(key)].length, 1);
+  app.bindViews((_, id) => id === 'first', () => {}, () => {});
+  const next = await create();
+  assert.notEqual(next, 'first');
+  assert.equal(await create(), next);
+  assert.notEqual((await hub.createSession(key)).id, next);
+  await assert.rejects(hub.addWorkspace('relative/path'), /must be absolute/);
+});
+
+test('raw titles keep whole graphemes at the 100 character boundary', async t => {
+  const f = await fixture(), {app} = f;
+  t.after(f.cleanup);
+  const prefix = '中'.repeat(99);
+  await app.sessions.touch('joined', prefix + '👩‍💻');
+  assert.equal((await app.sessions.info('joined'))?.title, prefix);
+  await app.sessions.touch('combining', prefix + 'e\u0301');
+  assert.equal((await app.sessions.info('combining'))?.title, prefix);
+});
+
+test('/rename confirms an explicit title and keeps blank sessions temporary', async t => {
+  const {app, cleanup, gate} = await fixture();
+  t.after(cleanup);
+  await app.submit('/rename First title');
+  assert.equal(picker(app).layout, 'rename');
+  assert.equal(picker(app).current, 'New session');
+  await app.surfaces.choose(picker(app).id, 'First title');
+  assert.equal(await app.sessions.info('first'), undefined);
+  await app.submit('/rename');
+  assert.equal(picker(app).current, 'First title');
+  app.surfaces.cancel();
+  gate.resolve();
+  await app.submit('First task');
+  await waitFor(() => app.activeSession().isBusy(), busy => !busy);
+  assert.equal((await app.sessions.info('first'))?.titleSource, 'user');
+  await app.submit('/rename Next title');
+  assert.equal(picker(app).current, 'First title');
+  await app.surfaces.choose(picker(app).id, 'Next title');
+  assert.equal((await app.sessions.info('first'))?.title, 'Next title');
+});
+
+test('the terminal opens left at 90 columns and edits live and cold titles in place', async t => {
   const f = await fixture(), {app} = f;
   const input = new Input(), output = new TerminalScreen();
   output.columns = 90;
   let instance: ReturnType<typeof renderTerminal> | undefined;
   try {
     f.gate.resolve();
+    const dir = join(f.cwd, 'cold'), hub = app.workspaceHub!, open = t.mock.method(ProjectHost, 'open');
+    await mkdir(dir);
+    const cold = await hub.addWorkspace(dir);
+    const manager = await SessionManager.open(dir, {home: f.cwd});
+    await manager.touch('saved', 'Old title');
+    const ledger = new Journal(join(manager.directory, 'sessions'));
+    await ledger.append({version: 1, sessionId: 'saved', ownerId: 'logox', role: 'user', text: 'Old title'});
     await app.submit('Save this session');
     await waitFor(() => app.activeSession().isBusy(), busy => !busy);
     await app.submit('/resume');
@@ -709,17 +912,31 @@ test('the terminal opens left at 90 columns, and s and e edit the current saved 
       await instance!.waitUntilRenderFlush();
     };
     await instance!.waitUntilRenderFlush();
-    assert.match(output.lines.join('\n'), /❯ ● All/);
+    assert.match(output.lines.join('\n'), /❯ ● logox-terminal-/);
     assert.equal(output.lines.join('\n').match(/❯/g)?.length, 1);
     await press('\x1b[C');
     await press('s', () => !!item(app, 'first').session?.pinned);
     assert.match(output.lines.join('\n'), /❯ ★ Save this session/);
+    const row = output.lines.findIndex(line => line.includes('❯ ★ Save this session'));
     await press('e');
-    assert.match(output.lines.join('\n'), /Rename: Save this session/);
-    await press('Updated title');
-    await press('\r', () => item(app, 'first').label === 'Updated title');
-    assert.match(output.lines.join('\n'), /❯ ★ Updated title/);
-    assert.equal((await app.sessions.info('first'))?.title, 'Updated title');
+    assert.match(output.lines.join('\n'), /Enter Save · Esc Cancel/);
+    for (const key of ['s', 'd', 'e', '/']) await press(key);
+    assert.match(output.lines[row]!, /❯ ★ sde\//);
+    await press('\x1b[27u');
+    assert.match(output.lines[row]!, /❯ ★ Save this session/);
+    await press('e');
+    for (const key of ['新甲乙名', '\x1b[D', '\x1b[D', '\x1b[3~', '\x1b[C', '\x7f', '\x7f', '标题']) await press(key);
+    await press('\r', () => item(app, 'first').label === '新标题');
+    assert.match(output.lines[row]!, /❯ ★ 新标题/);
+    assert.ok(output.text.includes('\x1b]0;新标题 — Logox\x07'));
+    assert.equal((await app.sessions.info('first'))?.titleSource, 'user');
+
+    await act(async () => app.surfaces.previewWorkspace(picker(app).id, cold.key));
+    await press('e');
+    await press('冷项目');
+    await press('\r', () => item(app, 'saved').label === '冷项目');
+    const saved = await manager.info('saved');
+    assert.deepEqual([saved?.title, saved?.titleSource, open.mock.callCount()], ['冷项目', 'user', 0]);
   } finally {
     if (instance) {await act(async () => {instance!.unmount();}); await instance.waitUntilExit();}
     input.destroy(); output.destroy(); await f.cleanup();
@@ -748,7 +965,7 @@ test('the full-screen sessions picker skips hidden history layout and catches up
       app.store.flush();
     });
     await instance!.waitUntilRenderFlush();
-    assert.ok(output.lines.some(line => line.includes('Current project')));
+    assert.ok(output.lines.some(line => /WORKSPACES\s+│\s+SESSIONS · /.test(line)), output.lines.join('\n'));
     assert.equal(stageCount(), before, 'a covered timeline must not be laid out');
     await act(async () => {app.surfaces.cancel();});
     await instance!.waitUntilRenderFlush();
@@ -771,14 +988,19 @@ test('Ink Ctrl+R opens a picker without consuming drafts, switching restores the
     const visible = (text: string) => output.lines.some(line => line.includes(text));
     await press('first draft');
     await press('\x12');
-    await act(async () => {await waitFor(() => app.surfaces.getSnapshot(), surface => surface?.kind === 'picker' && surface.status === 'ready');});
+    await act(async () => {await waitFor(() => app.surfaces.getSnapshot(), surface => surface?.kind === 'picker' && surface.status === 'ready' && !surface.browser?.loading);});
     await instance!.waitUntilRenderFlush();
-    assert.ok(visible('Current project') && visible('Waiting 0') && visible('Ctrl+N New'), output.lines.join('\n'));
+    assert.ok(visible('WORKSPACES') && visible('Waiting 0') && visible('Ctrl+N New'), output.lines.join('\n'));
     const first = app.activeSession();
     await press('\x0e');
     await act(async () => {await waitFor(() => app.sessionId, id => id !== 'first');});
     const second = app.sessionId;
     assert.notEqual(second, 'first');
+    await act(async () => {await app.submit('/resume');});
+    await press('\x0e');
+    await act(async () => {await waitFor(() => app.surfaces.getSnapshot(), state => !state);});
+    assert.equal(app.sessionId, second);
+    assert.equal([...app.workspaceHub!.applications()].length, 2);
     let version = 'v1';
     const guard = withBuildReload(app, () => version, () => assert.fail('lost a background draft'));
     version = 'v2';
@@ -799,12 +1021,14 @@ test('Ink Ctrl+R opens a picker without consuming drafts, switching restores the
     assert.ok(visible('Waiting 1') && visible('Approval') && visible('ID first'), output.lines.join('\n'));
     await act(async () => {output.resize(40, 13);});
     await instance!.waitUntilRenderFlush();
-    assert.ok(visible('Waiting · 3/5') && visible('Approval'), output.lines.join('\n'));
+    assert.ok(visible('Waiting▾ 1') && visible('Approval'), output.lines.join('\n'));
     await press('/');
     await press('zzz');
     assert.ok(visible('No matches'), output.lines.join('\n'));
     await press('\x15');
     await act(async () => {output.resize(112, 25);});
+    await press('\r');
+    assert.equal(app.sessionId, second);
     await press('\r');
     await act(async () => {await waitFor(() => app.sessionId, id => id === 'first'); first.store.interactions.close(); first.store.flush();});
     await instance!.waitUntilRenderFlush();
@@ -816,4 +1040,292 @@ test('Ink Ctrl+R opens a picker without consuming drafts, switching restores the
     if (instance) {await act(async () => {instance!.unmount();}); await instance.waitUntilExit();}
     input.destroy(); output.destroy(); await f.cleanup();
   }
+});
+
+test('switching projects keeps the writer running and isolates foreground renders and attention', async t => {
+  const f = await fixture(), {app} = f;
+  t.after(f.cleanup);
+  const hub = app.workspaceHub!, a = app.activeSession(), key = app.getSessionSnapshot().workspaceKey;
+  const folder = join(f.cwd, 'other');
+  await mkdir(folder);
+  const other = await hub.addWorkspace(folder);
+  await app.submit('Keep streaming');
+  await waitFor(f.calls, n => n === 1);
+  const task = a.ensemble.getActiveTask('logox')!;
+  const cancel = t.mock.method(a, 'cancel');
+  const second = await hub.createSession(other.key, 'first');
+  await app.switchWorkspace(other.key, second.id);
+  assert.equal(app.projectRoot, folder);
+  assert.equal(app.tools, hub.project(other.key)!.tools);
+  assert.equal(task.controller.signal.aborted, false);
+  assert.equal(cancel.mock.callCount(), 0);
+  assert.equal(app.canRestart(), false);
+  const input = new Input(), output = new TerminalScreen();
+  output.columns = 112; output.rows = 25;
+  let commits = 0, changes = 0;
+  const stop = app.subscribeAttention(() => changes++);
+  let ui!: ReturnType<typeof renderTerminal>;
+  try {
+    await act(async () => {
+      ui = renderTerminal(<Profiler id="foreground" onRender={() => commits++}><ApplicationStage application={app}/></Profiler>,
+        {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false});
+    });
+    await ui.waitUntilRenderFlush();
+    const text = a.store.message('first', 'logox', 'assistant', 'Stream');
+    a.store.flush();
+    const baseline = commits;
+    await act(async () => {
+      for (let i = 0; i < 1000; i++) {a.store.appendMessage(text, '.'); a.store.flush();}
+    });
+    assert.ok(baseline > 0);
+    assert.equal(commits, baseline);
+    assert.equal(changes, 0);
+    await act(async () => {
+      a.store.interactions.open({kind: 'permission', sessionId: 'first', activityId: 'a', ownerId: 'logox', title: 'Check', tool: 'Read', arguments: {}, reason: 'Review'});
+      a.store.flush();
+    });
+    assert.equal(changes, 1);
+    assert.equal(app.getBackgroundWaiting(), 1);
+    await act(async () => {a.store.interactions.close(); a.store.flush(); f.gate.resolve(); await task.done;});
+    assert.equal(changes, 2);
+    await act(async () => {input.write('B draft');});
+    await act(async () => {await app.switchWorkspace(key, 'first');});
+    assert.equal(app.activeSession(), a);
+    await assert.rejects(hub.closeWorkspace(other.key), /unsent draft/);
+    let version = 'a';
+    const reload = withBuildReload(app, () => version, () => assert.fail('lost draft'));
+    version = 'b';
+    await assert.rejects(reload.submit('/reload'), /unsent drafts/);
+    await act(async () => {await app.switchWorkspace(other.key, 'first');});
+    await ui.waitUntilRenderFlush();
+    assert.match(output.lines.join('\n'), /B draft/);
+    await waitFor(() => hub.project(key)!.usage.isSaving(), saving => !saving);
+    await hub.closeWorkspace(key);
+    await act(async () => {await app.switchWorkspace(key, 'first');});
+    assert.notEqual(app.activeSession(), a);
+    assert.equal(app.projectRoot, f.cwd);
+  } finally {
+    stop();
+    if (ui) {await act(async () => ui.unmount()); await ui.waitUntilExit();}
+    input.destroy(); output.destroy();
+  }
+});
+
+test('view LRU keeps recent state by workspace and never loses unsent input under pressure', () => {
+  const views = new SessionViews();
+  const first = views.get('a', 'same');
+  first.activeWindow = 'techne';
+  first.drafts = {logox: {...emptyDraft, text: 'hold'}};
+  const second = views.get('b', 'same');
+  assert.notEqual(second, first);
+  for (let i = 0; i < 30; i++) views.get('a', String(i));
+  assert.equal(views.get('a', 'same'), first);
+  views.get('a', 'extra');
+  assert.notEqual(views.get('b', 'same'), second);
+  for (let i = 0; i < 32; i++) views.get('c', String(i));
+  assert.ok(views.hasDraft('a', 'same'));
+  assert.equal(views.get('a', 'same').drafts?.logox?.text, 'hold');
+});
+
+test('All workspaces keeps searches cold and routes identical session IDs to the matching project', async t => {
+  const f = await fixture(), {app, cwd} = f;
+  t.after(f.cleanup);
+  const hub = app.workspaceHub!, open = t.mock.method(ProjectHost, 'open');
+  const dir = join(cwd, 'Docker');
+  await mkdir(dir);
+  const cold = await hub.addWorkspace(dir);
+  const manager = await SessionManager.open(dir, {home: cwd});
+  await manager.touch('first', 'Ship containers');
+  const ledger = new Journal(join(manager.directory, 'sessions'));
+  await ledger.append({version: 1, sessionId: 'first', ownerId: 'logox', role: 'user', text: 'Ship containers'});
+  for (let i = 0; i < 6; i++) {
+    const path = join(cwd, 'placeholder' + i);
+    await mkdir(path);
+    await hub.addWorkspace(path);
+  }
+  await app.submit('/resume');
+  const {surfaces} = app, id = picker(app).id;
+  const all = picker(app).browser!.workspaces[0]!;
+  assert.equal(all.name, 'All workspaces');
+  let reads = 0, max = 0;
+  const original = hub.sessions.bind(hub);
+  t.mock.method(hub, 'sessions', async (...args: Parameters<typeof hub.sessions>) => {
+    assert.ok(args[1]?.signal);
+    max = Math.max(max, ++reads);
+    try {return await original(...args);} finally {reads--;}
+  });
+  await surfaces.previewWorkspace(id, all.key, true);
+  assert.ok(max > 1 && max <= 4);
+  const rows = picker(app).items;
+  assert.equal(rows.filter(i => i.detail === 'first').length, 2);
+  assert.ok(!rows.some(i => i.session?.state === 'new'));
+  const list = sessionList(rows, 'All', 'docker ship fir');
+  const layout = sessionLayout({panes: planSplitPane({columns: 120, rows: 20, mode: 'dual', focus: 'right'}),
+    top: 0, height: 16, padding: 2, scope: 'All', list, index: 0, current: undefined, accent: palette.accent, pointer: null,
+    rightLevel: 1, searchLabel: '/ docker ship fir', empty: '', canPin: true, browser: picker(app).browser, columns: 120});
+  const screen = layout.rows.map(line => line.map(part => part.text).join('')).join('\n');
+  assert.match(screen, /SESSIONS · All workspaces/);
+  assert.match(screen, /Docker · Saved · .*ID first/);
+  assert.doesNotMatch(screen, /New session/);
+  const match = list.matches;
+  assert.equal(match.length, 1);
+  const row = match[0]!;
+  assert.equal(row.session?.workspaceKey, cold.key);
+  await surfaces.updateSession(id, row.id, {title: 'Updated'});
+  await surfaces.updateSession(id, row.id, {pin: true});
+  assert.equal((await manager.info('first'))?.title, 'Updated');
+  assert.equal((await original(cold.key))[0]?.pinned, true);
+  assert.equal(await app.sessions.info('first'), undefined);
+  assert.equal(open.mock.callCount(), 0);
+  await surfaces.choose(id, row.id);
+  assert.equal(open.mock.callCount(), 1);
+  assert.equal(app.projectRoot, dir);
+  assert.equal(app.sessionId, 'first');
+});
+
+test('workspace actions keep the browser open and explain busy, missing and history-only rows', async t => {
+  const f = await fixture(), {app, cwd} = f;
+  t.after(f.cleanup);
+  const hub = app.workspaceHub!, {surfaces} = app;
+  const dir = join(cwd, 'other');
+  await mkdir(dir);
+  const other = await hub.addWorkspace(dir);
+  await hub.createSession(other.key);
+  await app.submit('/resume');
+  const id = picker(app).id;
+  await surfaces.workspaceAction(id, {close: true});
+  assert.match(picker(app).error, /is busy: foreground workspace/);
+  await surfaces.previewWorkspace(id, other.key, true);
+  await surfaces.workspaceAction(id, {rename: '  New name  '});
+  assert.equal(picker(app).browser!.workspaces.find(w => w.key === other.key)!.name, 'New name');
+  await surfaces.workspaceAction(id, {close: true});
+  assert.equal(hub.project(other.key), undefined);
+  assert.equal(picker(app).items.filter(row => row.detail).length, 0);
+  await rm(dir, {recursive: true});
+  await mkdir(join(cwd, '.logox', 'projects', 'orphan'), {recursive: true});
+  await hub.refresh();
+  await app.submit('/resume');
+  const browser = picker(app).browser!, nextId = picker(app).id;
+  assert.equal(browser.workspaces.find(w => w.key === other.key)?.disabledReason, 'Missing project directory');
+  assert.equal(browser.workspaces.find(w => w.key === 'orphan')?.disabledReason, 'History only (unknown path)');
+  await surfaces.previewWorkspace(nextId, 'orphan', true);
+  await surfaces.workspaceAction(nextId, {rename: 'Ignored'});
+  assert.match(picker(app).error, /Cannot rename history-only workspace/);
+  await surfaces.workspaceAction(nextId, {hide: true});
+  await surfaces.previewWorkspace(nextId, other.key, true);
+  await surfaces.workspaceAction(nextId, {hide: true});
+  assert.ok(!picker(app).browser!.workspaces.some(w => w.key === 'orphan' || w.key === other.key));
+  assert.equal(picker(app).browser!.selected, browser.current);
+});
+
+test('workspace preview cancels superseded reads, keeps cold hosts cold and activates on open only', async t => {
+  const f = await fixture(), {app, cwd} = f;
+  t.after(f.cleanup);
+  const hub = app.workspaceHub!, create = t.mock.method(ProjectHost, 'open');
+  const dirs = ['two', 'three', 'four'].map(name => join(cwd, name));
+  for (const dir of dirs) await mkdir(dir);
+  const a = await hub.addWorkspace(dirs[0]!), b = await hub.addWorkspace(dirs[1]!);
+  await app.submit('/resume');
+  const {surfaces} = app, id = picker(app).id;
+  const browse = t.mock.method(hub, 'sessions');
+  const previous = picker(app).items;
+  const first = surfaces.previewWorkspace(id, a.key);
+  assert.deepEqual(picker(app).items, previous);
+  assert.equal(picker(app).browser?.loading, true);
+  await surfaces.choose(id, previous[0]!.id);
+  assert.equal(picker(app).id, id);
+  await Promise.all([first, surfaces.previewWorkspace(id, b.key)]);
+  assert.equal(browse.mock.callCount(), 1);
+  assert.equal(browse.mock.calls[0]!.arguments[0], b.key);
+  assert.equal(picker(app).browser?.selected, b.key);
+  await surfaces.workspaceAction(id, {pin: true});
+  assert.equal(picker(app).browser?.workspaces[0]?.name, 'All workspaces');
+  assert.equal(picker(app).browser?.workspaces[1]?.key, b.key);
+  await surfaces.workspaceAction(id, {path: dirs[2]!});
+  const row = picker(app).items.find(i => i.session?.state === 'new')!;
+  assert.equal(row.label, '+ New session in four');
+  assert.equal(create.mock.callCount(), 0);
+  const opening = surfaces.choose(id, row.id);
+  assert.equal(picker(app).opening, true);
+  await opening;
+  assert.equal(create.mock.callCount(), 1);
+  assert.equal(app.projectRoot, dirs[2]);
+});
+
+test('add path input accepts shortcut letters and the narrow back header drills up', async () => {
+  const ui = await renderSessions(70, 20);
+  try {
+    await ui.mouse('press', '+ Add workspace');
+    await ui.key('test');
+    await ui.key('\r');
+    assert.deepEqual(ui.events, ['add test']);
+    await ui.key('\r');
+    await ui.mouse('press', '‹ Logox');
+    assert.match(ui.frame(), /WORKSPACES/);
+  } finally {await ui.dispose();}
+});
+
+test('timeline reset keeps only drafts for the selected workspace and session', async t => {
+  const {app, cleanup} = await fixture();
+  t.after(cleanup);
+  const views = new SessionViews();
+  app.bindViews(views.hasDraft, views.forget, views.reset);
+  const {workspaceKey, sessionId} = app.getSessionSnapshot();
+  const view = views.get(workspaceKey, sessionId);
+  view.anchors = {logox: null};
+  view.baselines = {logox: 27};
+  view.folds = {};
+  view.drafts = {logox: {...emptyDraft, text: 'hold'}};
+  const other = views.get('other', sessionId);
+  await app.submit('/clear');
+  assert.deepEqual(views.get(workspaceKey, sessionId), {drafts: view.drafts});
+  assert.equal(views.get('other', sessionId), other);
+});
+
+test('focus transfers stream cadence and all writers in one project share its git source', async t => {
+  const {app, cleanup} = await fixture();
+  t.after(cleanup);
+  const hub = app.workspaceHub!, {workspaceKey: key} = app.getSessionSnapshot();
+  const source = hub.project(key)!.gitStatus;
+  const subscribe = t.mock.method(source, 'subscribe');
+  const first = t.mock.method(app.store, 'setStreamCadence');
+  const next = await hub.createSession(key);
+  assert.equal(subscribe.mock.callCount(), 1);
+  const second = t.mock.method(hub.application(key, next.id)!.store, 'setStreamCadence');
+  await app.switchWorkspace(key, next.id);
+  assert.deepEqual(first.mock.calls.at(-1)?.arguments, [250]);
+  assert.deepEqual(second.mock.calls.at(-1)?.arguments, [50]);
+});
+
+test('switching an open writer publishes focus synchronously and coalesces deferred recency writes', async t => {
+  const {app, cleanup} = await fixture();
+  t.after(cleanup);
+  const hub = app.workspaceHub!, {workspaceKey: key, sessionId: first} = app.getSessionSnapshot();
+  const second = await hub.createSession(key);
+  await hub.persistSession(key, first);
+  await hub.persistSession(key, second.id);
+  const touch = t.mock.method(hub.registry, 'touch'), remember = t.mock.method(app.sessions, 'remember');
+  const opening = app.switchWorkspace(key, second.id);
+  assert.equal(app.getSessionSnapshot().sessionId, second.id);
+  assert.equal(touch.mock.callCount() + remember.mock.callCount(), 0);
+  await opening;
+  await app.switchWorkspace(key, first);
+  await waitFor(() => remember.mock.callCount(), count => count === 1);
+  assert.equal(touch.mock.callCount(), 1);
+  assert.deepEqual(remember.mock.calls[0]?.arguments, [first]);
+});
+
+test('browser publishes one ready snapshot before the deferred preview', async t => {
+  const {app, cleanup} = await fixture();
+  t.after(cleanup);
+  const reads = t.mock.method(app.workspaceHub!, 'sessions');
+  const changed = t.mock.fn();
+  const stop = app.surfaces.subscribe(changed);
+  const open = app.openWorkspaceBrowser();
+  assert.equal(picker(app).status, 'ready');
+  assert.equal(changed.mock.callCount(), 1);
+  assert.equal(reads.mock.callCount(), 0);
+  await open;
+  assert.equal(picker(app).browser?.loading, false);
+  stop();
 });

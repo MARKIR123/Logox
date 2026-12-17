@@ -41,6 +41,6 @@ export function renderEditRun(context: Omit<ToolRenderContext, 'call'>, run: rea
 export const UI: ToolUI = {
   visibility: 'visible',
   title: formatToolCardTitle,
-  stageLabel: call => stageText('Editing', callArgs(call).file_path ?? callArgs(call).path),
+  stageLabel: (call, cwd) => stageText('Editing', callArgs(call).file_path ?? callArgs(call).path, undefined, cwd),
   render: renderFileCard,
 };

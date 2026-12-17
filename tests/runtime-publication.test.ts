@@ -262,3 +262,27 @@ test('filtered subscribers observe one coherent update, including changes made b
   assert.equal(events.length, 2);
   assert.equal(pending.length, 3);
 });
+
+test('background cadence delays only streamed text and completion commits the entire tail', t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const store = new RuntimeStore();
+  store.activities.create(activity);
+  const id = store.message('s', 'logox', 'assistant', '', {activityId: 'work'});
+  const seen = observe(store);
+  store.appendMessage(id, 'one');
+  store.setStreamCadence(250);
+  t.mock.timers.tick(249);
+  assert.equal(seen.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(seen[0]?.messages[0]?.text, 'one');
+  store.appendMessage(id, ' two');
+  store.setStreamCadence(STREAM_COALESCE_MS);
+  assert.equal(seen[1]?.messages[0]?.text, 'one two');
+  store.setStreamCadence(250);
+  store.appendMessage(id, ' three');
+  store.activities.update('s', 'work', {status: 'completed'});
+  assert.equal(seen[2]?.messages[0]?.text, 'one two three');
+  assert.equal(seen[2]?.activities[0]?.status, 'completed');
+  t.mock.timers.tick(250);
+  assert.equal(seen.length, 3);
+});

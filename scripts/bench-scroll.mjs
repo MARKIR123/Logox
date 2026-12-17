@@ -40,7 +40,7 @@ for (const [columns, rows, history] of scenarios) {
   console.error = (...values) => errors.push(values.map(String).join(' '));
   const commits = [], drawing = [], frameTimes = [], inputs = [], historyDrawing = [], historyFrames = [], scrolls = [];
   const instance = render(createElement(Profiler, {id: 'app', onRender: (_id, _phase, ms) => {if (collecting) commits.push(ms);}},
-    createElement(App, {stage: true, sessionId: 'bench', store, onCancel() {}, async onClose() {}, async onSubmit() {}})),
+    createElement(App, {projectRoot: process.cwd(), stage: true, sessionId: 'bench', store, onCancel() {}, async onClose() {}, async onSubmit() {}})),
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, incrementalRendering: true,
       maxFps: fps, patchConsole: false, exitOnCtrlC: false,
       onHistoryFrame: ({renderTime, scrolled}) => {if (collecting) {historyDrawing.push(renderTime); historyFrames.push(performance.now()); scrolls.push(scrolled);}},

@@ -5,8 +5,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runDoctorChecks, formatDoctorReport, detectActorProfiles, detectCredentials} from '../src/doctor.js';
 
-test('runDoctorChecks executes all baseline diagnostic checks', () => {
-  const report = runDoctorChecks();
+test('runDoctorChecks executes all baseline diagnostic checks', async () => {
+  const report = await runDoctorChecks();
   assert.ok(Array.isArray(report.checks));
   assert.ok(report.checks.length >= 6);
 
@@ -27,8 +27,8 @@ test('runDoctorChecks executes all baseline diagnostic checks', () => {
   assert.match(rgCheck.message, /ripgrep/i);
 });
 
-test('formatDoctorReport produces readable CLI output with font verification strip', () => {
-  const report = runDoctorChecks();
+test('formatDoctorReport produces readable CLI output with font verification strip', async () => {
+  const report = await runDoctorChecks();
   const formatted = formatDoctorReport(report);
 
   assert.ok(formatted.includes('Logox Doctor'));
