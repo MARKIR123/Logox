@@ -414,17 +414,18 @@ test('moving or hiding a perch over the composer restores its hairline before dr
     show();
     assert.ok(plain(writes.join('')).includes(ruleText));
     assert.doesNotMatch(writes.join(''), /\x1bP/);
-    const tint = mixHex(palette.accent, palette.bg, 0.26);
+    const peak = mixHex(palette.strong, palette.accent, 0.45);
     const label = ' ↓ 3 ', inset = ('──' + label).padEnd(bounds.cols, '─');
-    const tinted = new Chalk({level: 3}).bgHex(tint)(label);
-    plane.afterInkWrite(`\x1b[${border + 1};1H` + inset.replace(label, tinted));
+    const glowing = new Chalk({level: 3}).hex(peak)(label);
+    plane.afterInkWrite(`\x1b[${border + 1};1H` + inset.replace(label, glowing));
     show(2);
     writes.length = 0;
     plane.hide();
     assert.ok(plain(writes.join('')).includes(inset), 'erasing the perch restores the jump label from Ink');
     const screen = new TerminalScreen();
     screen.write(writes.join(''));
-    assert.deepEqual(screen.backgroundColors[border]!.slice(1, 8), [undefined, ...Array(label.length).fill(tint), undefined]);
+    assert.deepEqual(screen.foregroundColors[border]!.slice(2, 2 + label.length), Array(label.length).fill(peak));
+    assert.deepEqual(screen.backgroundColors[border]!.slice(1, 8), Array(7).fill(undefined));
     screen.destroy();
   } finally {plane.dispose();}
 });

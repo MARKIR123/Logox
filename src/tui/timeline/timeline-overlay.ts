@@ -57,25 +57,31 @@ const widthOf = (segments: readonly SceneSegment[]): number => segments.reduce((
 export interface RulePill {
   readonly x: number;
   readonly width: number;
-  readonly segments: readonly {text: string; color: string; restWeight: number; hoverColor: string; hoverBold?: boolean}[];
+  readonly segments: readonly {text: string; color: string; hoverColor: string; hoverBold?: boolean}[];
 }
 
-/** Drawing and hit testing use the same half-open interval, clear of the perched actors. */
+/** Drawing and hit testing use the same half-open interval, centered in the rule and clamping left only to clear perched actors. */
 export function rulePill(timelineWidth: number, perch: {readonly x: number} | undefined, unseen: number,
   windowColor?: string): RulePill | undefined {
   const space = perch ? Math.min(timelineWidth, perch.x - 2) : timelineWidth;
   const count = unseen > 99 ? '99+' : String(unseen);
   const label = unseen ? count + ' new' : 'Latest';
   const color = accentFor(windowColor);
+  const peak = mixHex(palette.strong, color, 0.45);
   for (const compact of [false, true]) {
     const primary = compact ? (unseen ? ' ' + count : '') : ' ' + label;
     const hint = compact ? ' ' : ' · End ';
     const width = stringWidth(' ↓' + primary + hint);
-    if (width + 2 <= space) return {x: Math.floor((space - width) / 2), width, segments: [
-      {text: ' ↓', color, restWeight: 0.8, hoverColor: mixHex(palette.strong, color, 0.72), hoverBold: true},
-      {text: primary, color: palette.fg, restWeight: 0.74, hoverColor: palette.strong, hoverBold: true},
-      {text: hint, color: palette.muted, restWeight: 0.82, hoverColor: mixHex(palette.fg, color, 0.55)},
-    ]};
+    if (width + 2 <= space) {
+      const idealX = Math.floor((timelineWidth - width) / 2);
+      const maxX = space - width;
+      const x = Math.max(1, Math.min(idealX, maxX));
+      return {x, width, segments: [
+        {text: ' ↓', color: mixHex(color, palette.bg, 0.72), hoverColor: peak, hoverBold: true},
+        {text: primary, color: mixHex(palette.fg, palette.bg, 0.68), hoverColor: peak, hoverBold: true},
+        {text: hint, color: mixHex(palette.muted, palette.bg, 0.72), hoverColor: color},
+      ]};
+    }
   }
   return undefined;
 }

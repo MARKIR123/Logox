@@ -11,7 +11,16 @@ import {glowStep, type GlowState, type OverlayInfo, type RulePill} from '../time
 /** Fade length: a little slower than a hover so it reads as waking up. */
 export const COMPOSER_FADE_MS = 220;
 const JUMP_FADE_MS = 180;
-const HALO = [1, 0.72, 0.45, 0.2];
+/** Ten-cell smooth nonlinear radial falloff weights from nearest to farthest. */
+export const JUMP_HALO_WEIGHTS = [1.00, 0.88, 0.75, 0.61, 0.48, 0.36, 0.25, 0.16, 0.09, 0.04] as const;
+
+/** Actor-colored radial bleed on one composer-rule cell: luminous actor highlight near the button, tapering through the actor hue into `ruleColor`. */
+export function jumpHaloColor(color: string, ruleColor: string, weight: number, glow: number): string {
+  const t = weight * glow;
+  const peak = mixHex(palette.strong, color, 0.38);
+  const body = mixHex(color, ruleColor, Math.min(1, t * 1.6));
+  return mixHex(peak, body, t);
+}
 
 /** The chrome at fade `level`: `rest` (the theme's hairline grey by default) at 0, the full active `color` at 1. */
 export const fadedColor = (color: string, level: number, rest: string = palette.line): string => mixHex(color, rest, level);
@@ -73,13 +82,10 @@ export function ruleInset() {
 }
 const emptyInset = ruleInset();
 
-function jumpLabel(inset: RulePill, color: string, glow: number) {
-  const pillBg = mixHex(color, palette.bg, 0.1 + 0.16 * glow);
-  return inset.segments.map((segment, i) => {
-    const rest = mixHex(segment.color, pillBg, segment.restWeight);
-    return <Text key={i} backgroundColor={pillBg} color={mixHex(segment.hoverColor, rest, glow)}
-      bold={!!segment.hoverBold && glow > 0.5}>{segment.text}</Text>;
-  });
+function jumpLabel(inset: RulePill, glow: number) {
+  return inset.segments.map((segment, i) =>
+    <Text key={i} color={mixHex(segment.hoverColor, segment.color, glow)}
+      bold={!!segment.hoverBold && glow > 0.5}>{segment.text}</Text>);
 }
 
 /** One hairline above or below the composer. */
@@ -87,19 +93,18 @@ export function ComposerRule({color, width, active, motion, paintedColor, inset:
   inset?: ReturnType<typeof ruleInset> | undefined; hovered?: boolean; color: string; width: number; active: boolean; motion: boolean; paintedColor?: RefObject<string>}) {
   const level = useComposerFade(active, motion);
   const inset = useSyncExternalStore(source.subscribe, source.read, source.read);
-  const glow = useFade(Boolean(inset && hovered), motion, JUMP_FADE_MS, 30);
+  const glow = useFade(Boolean(inset && hovered), motion, JUMP_FADE_MS, 25);
   const ruleColor = fadedColor(color, level);
   useInsertionEffect(() => {if (paintedColor) paintedColor.current = ruleColor;}, [paintedColor, ruleColor]);
-  const halo = glow && inset ? mixHex(palette.strong, color, 0.65) : undefined;
   const flank = (length: number, left: boolean) => {
-    if (!halo) return '─'.repeat(length);
-    const cells = HALO.slice(0, length).map((weight, i) =>
-      <Text key={i} color={mixHex(halo, ruleColor, weight * glow)}>─</Text>);
+    if (!glow || !inset || length <= 0) return '─'.repeat(Math.max(0, length));
+    const cells = JUMP_HALO_WEIGHTS.slice(0, length).map((weight, i) =>
+      <Text key={i} color={jumpHaloColor(color, ruleColor, weight, glow)}>─</Text>);
     const plain = '─'.repeat(length - cells.length);
     return left ? <>{plain}{cells.reverse()}</> : <>{cells}{plain}</>;
   };
   return <Box height={1} flexShrink={0}><Text color={ruleColor} wrap="truncate">{flank(inset?.x ?? width, true)}{inset && <>
-    {jumpLabel(inset, color, glow)}
+    {jumpLabel(inset, glow)}
     {flank(Math.max(0, width - inset.x - inset.width), false)}
   </>}</Text></Box>;
 }

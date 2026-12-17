@@ -20,7 +20,7 @@ import {planToggleList, toggleZone} from '../src/tui/panels/toggle-list.js';
 import {applyTheme, mixHex, palette} from '../src/tui/appearance/theme.js';
 import {activeTheme, setActiveTheme} from '../src/config/theme-palette.js';
 import {applyThemePreset, loadThemePresets} from '../src/config/theme-presets.js';
-import {ComposerRule, ruleInset} from '../src/tui/input/composer-fade.js';
+import {ComposerRule, JUMP_HALO_WEIGHTS, jumpHaloColor, ruleInset} from '../src/tui/input/composer-fade.js';
 import {rulePill} from '../src/tui/timeline/timeline-overlay.js';
 import type {CommandTab, CommandToggle, PermissionsPageData, PickerItem} from '../src/runtime/command-surface.js';
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
@@ -50,7 +50,7 @@ async function mount(element: ReactElement, columns = 80, rows = 24) {
 const rowOf = (lines: readonly string[], text: string) => { const at = lines.findIndex(line => line.includes(text)); assert.ok(at >= 0, 'row with ' + text); return at; };
 const colOf = (lines: readonly string[], text: string) => { const row = lines.find(line => line.includes(text)); assert.ok(row, text); return row.indexOf(text); };
 
-test('without motion the jump glows immediately and clips its halo to the available cells in both themes', async () => {
+test('without motion the jump glows immediately with zero fill and clips its ten-cell actor halo in both themes', async () => {
   const previous = {...palette}, name = activeTheme();
   loadThemePresets(fileURLToPath(new URL('./fixtures/', import.meta.url)));
   try {
@@ -64,17 +64,33 @@ test('without motion the jump glows immediately and clips its halo to the availa
         await ui.flush();
         const y = rowOf(ui.lines(), '↓ 1 new');
         assert.equal(ui.lines()[y], '─ ↓ 1 new · End ─');
-        const bg = ui.output.backgroundColors[y]!, tint = mixHex(color, palette.bg, 0.26);
-        assert.deepEqual(bg.slice(1, 16), Array(15).fill(tint));
-        assert.notEqual(bg[0], tint);
-        assert.equal(bg[16], bg[0]);
+        const bg = ui.output.backgroundColors[y]!;
+        assert.deepEqual(bg.slice(0, 17), Array(17).fill(bg[0]));
         const cells = ui.output.foregroundColors[y]!;
-        assert.equal(cells[0], mixHex(palette.strong, color, 0.65));
-        assert.equal(cells[16], cells[0]);
-        assert.equal(cells[2], mixHex(palette.strong, color, 0.72));
-        assert.equal(cells[4], palette.strong.toLowerCase());
-        assert.equal(cells[12], mixHex(palette.fg, color, 0.55));
+        const peakHalo = mixHex(palette.strong, color, 0.38);
+        const peakLabel = mixHex(palette.strong, color, 0.45);
+        assert.equal(cells[0], peakHalo);
+        assert.equal(cells[16], peakHalo);
+        assert.equal(cells[2], peakLabel);
+        assert.equal(cells[4], peakLabel);
+        assert.equal(cells[12], color.toLowerCase());
       } finally {await ui.close();}
+      const wideJump = ruleInset();
+      wideJump.sync(count => rulePill(41, undefined, count, color), {});
+      const wide = await mount(<ComposerRule active={false} motion={false} color={color} width={41} inset={wideJump} hovered/>, 41);
+      try {
+        await act(async () => wideJump.update(1));
+        await wide.flush();
+        const y = rowOf(wide.lines(), '↓ 1 new');
+        const pill = wideJump.read()!;
+        const end = pill.x + pill.width;
+        const cells = wide.output.foregroundColors[y]!;
+        const right = JUMP_HALO_WEIGHTS.map(weight => jumpHaloColor(color, palette.line, weight, 1));
+        assert.deepEqual(cells.slice(pill.x - 10, pill.x), [...right].reverse());
+        assert.deepEqual(cells.slice(end, end + 10), right);
+        assert.equal(cells[pill.x - 11], palette.line.toLowerCase());
+        assert.equal(cells[end + 10], palette.line.toLowerCase());
+      } finally {await wide.close();}
     }
   } finally {setActiveTheme(name); applyTheme(previous);}
 });

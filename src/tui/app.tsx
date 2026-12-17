@@ -610,9 +610,10 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     return timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView);
   }, [messageRows, timelineHeight, timelineWidth, anchor, currentView]);
   const [jump] = useState(ruleInset);
+  const jumpRuleWidth = planSidebar.docked ? paneWidth : width;
   const perchX = theater.perchArea?.x;
-  const jumpLayout = useCallback((count: number) => rulePill(timelineWidth, perchX === undefined ? undefined : {x: perchX}, count, windowColor),
-    [timelineWidth, perchX, windowColor, themeVersion]);
+  const jumpLayout = useCallback((count: number) => rulePill(jumpRuleWidth, perchX === undefined ? undefined : {x: perchX}, count, windowColor),
+    [jumpRuleWidth, perchX, windowColor, themeVersion]);
   const showJump = hairlineHeight && timelineHeight > 0 && !surface && !loginState && !composerExpanded && !planOverlay;
   jump.sync(showJump ? jumpLayout : undefined, view.overlay);
   const selection = contentSelection.current ? selectionInViewport(selectionRange(messageRows, contentSelection.current), view.start) : null;

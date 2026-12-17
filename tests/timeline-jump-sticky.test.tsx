@@ -12,7 +12,7 @@ import {FADE_MS, STICKY_ID, glowStep, overlayView, rulePill, scrolledUp, stickyI
 import {encodeRow, TerminalPlane} from '../src/tui/terminal/terminal-plane.js';
 import {App} from '../src/tui/app.js';
 import {mixHex, palette} from '../src/tui/appearance/theme.js';
-import {ruleInset} from '../src/tui/input/composer-fade.js';
+import {JUMP_HALO_WEIGHTS, jumpHaloColor, ruleInset} from '../src/tui/input/composer-fade.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
 import {waitFor} from './wait-for.js';
@@ -45,15 +45,17 @@ test('the composer jump leaves every timeline row intact, including rails, hits 
   before.rows.forEach((row, i) => assert.equal(up.rows[i], row));
 });
 
-test('the jump fits between the left edge and perched actors', () => {
+test('the jump stays truly centered and clamps left only to clear perched actors', () => {
   const label = (width: number, count: number) => rulePill(width, undefined, count)?.segments.map(s => s.text).join('').trim();
   assert.equal(label(80, 0), '↓ Latest · End');
   assert.equal(label(80, 3), '↓ 3 new · End');
   assert.equal(label(80, 150), '↓ 99+ new · End');
   assert.equal(label(10, 3), '↓ 3');
   assert.equal(label(6, 3), undefined);
-  const pill = rulePill(100, {x: 58}, 3)!;
-  assert.equal(pill.x, Math.floor((56 - pill.width) / 2));
+  const clear = rulePill(160, {x: 120}, 3)!;
+  assert.equal(clear.x, Math.floor((160 - clear.width) / 2), 'perch on the far right does not pull the jump off center');
+  const clamped = rulePill(100, {x: 58}, 3)!;
+  assert.equal(clamped.x, 56 - clamped.width, 'clamps left only as far as needed to stay two cells clear of the perch');
   assert.equal(rulePill(100, {x: 6}, 3), undefined);
   const centered = rulePill(80, undefined, 0)!;
   assert.equal(centered.x, Math.floor((80 - centered.width) / 2));
@@ -229,7 +231,7 @@ test('wheel and direct stream update the jump rule before hover and keep it thro
     await ui.settle();
     await ui.mouse(64, 6, 4);
     const rule = await waitFor(() => ui.output.lines.find(row => row.includes('↓ Latest · End')), Boolean, {label: 'wheel leaves the bottom'});
-    assert.ok(rule!.indexOf(' ↓') < rulePill(156, undefined, 0)!.x, 'the perch reserves the right of the rule');
+    assert.equal(rule!.indexOf(' ↓'), rulePill(159, undefined, 0)!.x, 'the jump stays dead-centered when clear of the perch');
     store.appendMessage(id, '\n\nA streamed paragraph below the viewport.');
     store.flush();
     assert.equal(store.structureRevision, structure, 'only the direct stream received the append');
@@ -249,7 +251,7 @@ test('wheel and direct stream update the jump rule before hover and keep it thro
   } finally {await ui.close();}
 });
 
-test('first hover after a wheel scroll brightens the inset tint and mirrors a four-cell halo through a re-render', async () => {
+test('first hover after a wheel scroll brightens the zero-fill label and mirrors a ten-cell actor halo through a re-render', async () => {
   const level = chalk.level; chalk.level = 3;
   const ui = mount(conversation());
   try {
@@ -260,43 +262,37 @@ test('first hover after a wheel scroll brightens the inset tint and mirrors a fo
     const colors = () => ui.output.foregroundColors[y]!;
     const rest = colors();
     const accent = palette.accent;
-    const restBg = mixHex(accent, palette.bg, 0.1), peakBg = mixHex(accent, palette.bg, 0.26);
     const backgrounds = () => ui.output.backgroundColors[y]!;
-    const ruleBg = backgrounds()[x - 5];
-    const assertTint = (bg: string) => {
-      assert.notEqual(bg, ruleBg);
-      assert.deepEqual(backgrounds().slice(x, end), Array(end - x).fill(bg));
-      assert.deepEqual(backgrounds().slice(x - 4, x), Array(4).fill(ruleBg));
-      assert.deepEqual(backgrounds().slice(end, end + 4), Array(4).fill(ruleBg));
+    const ruleBg = backgrounds()[x - 11];
+    const assertZeroFill = () => {
+      assert.deepEqual(backgrounds().slice(x - 10, end + 10), Array(end - x + 20).fill(ruleBg));
     };
-    assertTint(restBg);
-    assert.equal(rest[x + 1], mixHex(accent, restBg, 0.8));
-    assert.equal(rest[x + 3], mixHex(palette.fg, restBg, 0.74));
-    assert.equal(rest[end - 2], mixHex(palette.muted, restBg, 0.82));
-    assert.deepEqual(rest.slice(x - 4, x), Array(4).fill(accent.toLowerCase()));
-    assert.deepEqual(rest.slice(end, end + 4), Array(4).fill(accent.toLowerCase()));
-    const peak = mixHex(palette.strong, accent, 0.72);
-    const halo = mixHex(palette.strong, accent, 0.65);
-    const left = [0.2, 0.45, 0.72, 1].map(weight => mixHex(halo, accent, weight));
+    assertZeroFill();
+    assert.equal(rest[x + 1], mixHex(accent, palette.bg, 0.72));
+    assert.equal(rest[x + 3], mixHex(palette.fg, palette.bg, 0.68));
+    assert.equal(rest[end - 2], mixHex(palette.muted, palette.bg, 0.72));
+    assert.deepEqual(rest.slice(x - 10, x), Array(10).fill(accent.toLowerCase()));
+    assert.deepEqual(rest.slice(end, end + 10), Array(10).fill(accent.toLowerCase()));
+    const peak = mixHex(palette.strong, accent, 0.45);
+    const right = JUMP_HALO_WEIGHTS.map(weight => jumpHaloColor(accent, accent, weight, 1));
+    const left = [...right].reverse();
     ui.input.write(`\x1b[<35;${x + 2};${y + 1}M`);
-    const midBg = await waitFor(() => backgrounds()[x]!, value => value !== restBg && value !== peakBg, {label: 'intermediate jump tint'});
-    assertTint(midBg);
-    assert.notEqual(colors()[x + 1], rest[x + 1]);
-    assert.notEqual(colors()[x + 1], peak);
+    await waitFor(() => colors()[x + 1], value => value !== rest[x + 1] && value !== peak, {label: 'intermediate jump glow'});
+    assertZeroFill();
     await ui.key('a');
     await waitFor(() => colors()[x + 1], value => value === peak, {label: 'full arrow glow'});
-    assertTint(peakBg);
-    assert.equal(colors()[x + 3], palette.strong.toLowerCase());
-    assert.equal(colors()[end - 2], mixHex(palette.fg, accent, 0.55));
-    assert.deepEqual(colors().slice(x - 4, x), left);
-    assert.deepEqual(colors().slice(end, end + 4), left.reverse());
-    assert.equal(colors()[x - 5], rest[x - 5]);
-    assert.equal(colors()[end + 4], rest[end + 4]);
+    assertZeroFill();
+    assert.equal(colors()[x + 3], peak);
+    assert.equal(colors()[end - 2], accent.toLowerCase());
+    assert.deepEqual(colors().slice(x - 10, x), left);
+    assert.deepEqual(colors().slice(end, end + 10), right);
+    assert.equal(colors()[x - 11], rest[x - 11]);
+    assert.equal(colors()[end + 10], rest[end + 10]);
     assert.equal(ui.output.lines[y], line);
     await ui.mouse(35, 0, y);
     await waitFor(() => colors()[x + 1], value => value === rest[x + 1], {label: 'arrow fades back'});
-    assertTint(restBg);
-    assert.deepEqual(colors().slice(x - 4, end + 4), rest.slice(x - 4, end + 4));
+    assertZeroFill();
+    assert.deepEqual(colors().slice(x - 10, end + 10), rest.slice(x - 10, end + 10));
   } finally {chalk.level = level; await ui.close();}
 });
 
