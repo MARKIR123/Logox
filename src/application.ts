@@ -44,7 +44,7 @@ import {ProviderRegistry} from './providers/registry.js';
 import {LoginFlow} from './providers/login.js';
 import {askPreferredName} from './providers/login-wizard.js';
 import {createProviderManagement} from './providers/management.js';
-import {loadUserName, saveUserName, setUserLabel} from './config/user-profile.js';
+import type {SharedServices} from './host/shared-services.js';
 import {readOnboardingPrefs, markOnboardingDone, markOnboardingSkipped, shouldOfferOnboarding, ONBOARDING_VERSION} from './config/onboarding-preferences.js';
 import {ModelPool} from './providers/model-pool.js';
 import {ensureProjectBulletin} from './actors/bulletin.js';
@@ -75,7 +75,7 @@ import type {CommandContext} from './commands.js';
 import {createModelSelection} from './commands/model-selection.js';
 import {createProvidersPage} from './commands/providers-page.js';
 import {createCommandContext, workbenchEvalOptions} from './commands/command-context.js';
-import {createPages, loadUiPreferences} from './commands/pages.js';
+import {createPages} from './commands/pages.js';
 import {createSessionStatus} from './app/status.js';
 import {createRequestAssembly} from './app/request.js';
 import {createPlans} from './app/plans.js';
@@ -95,6 +95,7 @@ export interface ApplicationOptions {
   cwd: string;
   /** Allocated by the workspace registry when a base key collides. */
   dataDir?: string;
+  shared?: SharedServices;
   evalRunner?: EvalRunnerFactory;
   sessionId?: string;
   resume?: boolean;
@@ -138,9 +139,7 @@ export interface SessionApplicationOptions extends ApplicationOptions {
   isPersistent(): boolean;
   /** Preferences loaded once by the project host and shared by every session. */
   statusbar?: StatusbarPreferences;
-  uiPreferences?: ReturnType<typeof loadUiPreferences>;
-  /** The preferred name loaded once by the host; each session copies it into its own state. */
-  profile?: Promise<string | undefined>;
+  uiPreferences: SharedServices['uiPreferences'];
   /** Project skill usage store wired by the host for learned-skill reuse evidence. */
   skillUsage?: SkillUsage;
 }
@@ -156,7 +155,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   const systems = new SystemHistory(session, store, journal, options.isPersistent);
   const statusbar = options.statusbar ?? new StatusbarPreferences(options.statusbarPath ?? join(options.resourceOptions?.home ?? homedir(), '.logox', 'statusbar.json'));
   const state: SessionState = {closed: false, commandOwner: DIRECTOR_ID, loginOwner: DIRECTOR_ID, pageOwner: DIRECTOR_ID, activeCommandPage: '',
-    userName: undefined, compactTask: undefined, reloadTask: undefined, permissionTask: undefined};
+    userName: options.uiPreferences.userName, compactTask: undefined, reloadTask: undefined, permissionTask: undefined};
   const notice = (text: string, kind: Parameters<SystemHistory['emit']>[1] = 'command_result', owner = state.commandOwner, activityId?: string,
     display: NonNullable<Parameters<SystemHistory['emit']>[5]> = {}) => {
     const presentation = display.presentation ?? 'timeline';
@@ -186,8 +185,6 @@ export async function createSessionApplication(options: SessionApplicationOption
   permissions.setScratchpadDir(scratchpad, session);
   const directorReports = new Map<string, string>();
   const homeDir = options.resourceOptions?.home ?? homedir();
-  // The preferred name is application-owned; the timeline label is synced from it (renderers read the live label).
-  const profileReady = (options.profile ?? loadUserName(homeDir)).then(name => {state.userName = name;});
   const toolRegistry = new ToolRegistry(cwd, homeDir, undefined, () => config.tools.script);
   let statusbarLoadError: string | undefined;
   // Read persisted `events.json` in parallel with startup I/O, but defer replaying it into `store` until `replaySession()`
@@ -358,7 +355,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     sessionNotices: () => notices.board.getSnapshot()});
   const {requestBase, keepAlive, automaContextPolicy, automaJournal} = createRequestAssembly({session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry,
     modelPool, actors, actorServices, taskModels, contexts, permissions, extensions, plans, terminalReload: !!options.requestReload,
-    profileReady, directorReports, harvest: anamnesis.lifecycle.harvest,
+    directorReports, harvest: anamnesis.lifecycle.harvest,
     configureMeter: sessionStatus.configureMeter, memoryPrompt: anamnesis.lifecycle.memoryPromptFor, recall: anamnesis.lifecycle.recall,
 
     deliverToTask: (ownerId, activityId, text, summary) => ensemble.injectTaskMessage(ownerId, text, 'automa', summary, 'queue', {activityId, notice: automaNotice(summary)})});
@@ -444,7 +441,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   prosoche.start();
   const recovered = await recoverCheckpoints({session, journal, actors, actorServices, taskModels, taskModelLedger, configureMeter: sessionStatus.configureMeter});
   const {checkpoints, owners} = recovered;
-  const ui = options.uiPreferences ?? loadUiPreferences(homeDir, config, interactive);
+  const ui = options.uiPreferences;
   surfaces.sidebarWidthStore = {get: () => ui.get().sidebarWidth, set: width => {void ui.save({sidebarWidth: width}).catch(() => {});}};
   surfaces.sidebarTabsStore = {get: () => ({open: ui.get().sidebarTabs, active: ui.get().sidebarActive}), set: tabs => {void ui.save({sidebarTabs: [...tabs.open], sidebarActive: tabs.active}).catch(() => {});}};
   const providersPage = createProvidersPage({registry, modelPool, management: providers, signal: commands.signal, selection: modelSelection.current,
@@ -466,7 +463,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     },
     status: sessionStatus, actors, providersPage, selection: modelSelection.current});
   const pages = createPages({session, cwd, homeDir, config, state, store, surfaces, statusbar, permissions, ui, actors, actorServices, toolRegistry,
-    extensions, registry, modelPool, modelSelection, providersPage, status: sessionStatus, buildContext, profileReady});
+    extensions, registry, modelPool, modelSelection, providersPage, status: sessionStatus, buildContext});
   // Store changes and status bumps (usage recorded, subscriptions found) both refresh an open page, so `/usage` grows with the session.
   const stopPageUpdates = sessionStatus.subscribe(() => {if (pages.pageIsOpen()) pages.refreshCurrentPage();});
   // `Notify when done`: a bell or OSC 9 notification when a stretch of work longer than 30 s ends (see `tui/terminal/notify.ts`).
@@ -556,8 +553,10 @@ export async function createSessionApplication(options: SessionApplicationOption
   const input = createInput({session, state, store, ensemble, openPlanRoot: () => plans.openPlanRoot(), systems, notice, beforeTask: options.beforeTask});
   const submitCommand = createSubmit({onUndo: owner => systems.recordAction('undo', owner), session, cwd, homeDir, state, env: options.env ?? process.env, resourceOptions: options.resourceOptions, store, journal,
     surfaces, authentication, ensemble, permissions, tools, toolRegistry, actors, actorServices, plans, resources, contexts, registry, modelPool, owners,
-    memory: {prompt: anamnesis.lifecycle.memoryPrompt, refresh: anamnesis.lifecycle.refreshMemory}, anamnesis: anamnesis.api, ...(options.editFile ? {editFile: options.editFile} : {}), shellJobs, profileReady, signal: commands.signal, notice, receipt, queryResult, input, modelSelection, providers, pages, buildContext,
+    memory: {prompt: anamnesis.lifecycle.memoryPrompt, refresh: anamnesis.lifecycle.refreshMemory}, anamnesis: anamnesis.api, ...(options.editFile ? {editFile: options.editFile} : {}), shellJobs, ui, signal: commands.signal, notice, receipt, queryResult, input, modelSelection, providers, pages, buildContext,
     sessionCommand: options.sessionCommand, requireIdle, foregroundSubmitted: () => anamnesis.lifecycle.foregroundSubmitted()});
+  state.userName = ui.userName;
+  const stopProfile = ui.onUserName(name => {state.userName = name;});
   return {
     sendPendingNow: input.sendPendingNow, discardPending: input.discardPending,
     /** The mailbox rows of the pending list (held reports, passive informs) and the early release behind `Send now` / `Send all`. */
@@ -594,7 +593,7 @@ export async function createSessionApplication(options: SessionApplicationOption
             state.loginOwner = DIRECTOR_ID;
             // Optional first step: Enter on an empty field or Esc skips it and setup continues.
             const preferred = await askPreferredName(authentication.ask);
-            if (preferred) {state.userName = await saveUserName(homeDir, preferred).catch(() => state.userName); setUserLabel(state.userName);}
+            if (preferred) await ui.saveName(preferred).catch(() => {});
             const outcome = await providers.loginWizard(DIRECTOR_ID);
             if (outcome === 'added' || outcome === 'signed-in') {
               markOnboardingDone(ONBOARDING_VERSION, homeDir);
@@ -633,7 +632,7 @@ export async function createSessionApplication(options: SessionApplicationOption
       killActivityProcesses(activityId, USER_STOP_REASON, 'user', session); killBackgroundJobs(activityId, session);
     }},
     async close() {
-      stopEvalUpdates();
+      stopProfile(); stopEvalUpdates();
       state.closed = true; shellJobs.dispose(); prosoche.dispose(); actorServices.close(); keepAlive.dispose(); commands.abort(); surfaces.close(); stopPageUpdates(); stopNotifier(); store.interactions.close(); state.compactTask?.controller.abort();
       try {
         await Promise.all([authentication.close(), ensemble.close(), anamnesis.lifecycle.close(), state.compactTask?.done, state.reloadTask, state.permissionTask, sessionStatus.meterRestore, sessionStatus.subscriptionsDone(), permissions.flushStats()]);

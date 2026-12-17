@@ -282,8 +282,7 @@ export class ProviderRegistry {
       const expires = cred.expires_at ?? cred.expires ?? 0;
       if (expires && Date.now() >= expires - 180_000) {
         try {
-          const refreshed = await refreshOpenAIToken(cred, this.fetcher);
-          await this.auth.saveOAuth(name, refreshed, new AbortController().signal);
+          const refreshed = await this.auth.refreshOAuth(name, current => refreshOpenAIToken(current, this.fetcher));
           settings.key = typeof refreshed.access_token === 'string' ? refreshed.access_token : '';
         } catch {
           settings.key = cred.access_token ?? cred.access ?? settings.key;

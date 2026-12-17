@@ -19,7 +19,7 @@ export interface WorkbenchEvalActions {
   replay(runId: string): Promise<void>;
 }
 
-/** One runner per project host. A review belongs to the requesting page, a started job survives navigation. */
+/** One runner per user service set. A review belongs to the requesting page, a started job survives navigation. */
 export class WorkbenchEvals {
   private readonly runner: EvalRunnerControlV1;
   private readonly listeners = new Set<() => void>();

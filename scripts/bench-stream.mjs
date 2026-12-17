@@ -259,7 +259,7 @@ async function runScenario({label, streamCount, theaterSetting, theaterGraphics,
   const instance = renderTerminal(
     createElement(Profiler, {id: 'bench', onRender: (_id, _phase, ms) => {if (collecting) commits.push(ms);}},
       createElement(App, {
-        stage: true, sessionId, store, getStatus: mockStatus,
+        projectRoot: process.cwd(), stage: true, sessionId, store, getStatus: mockStatus,
         onCancel() {}, async onClose() {}, async onSubmit() {},
       })),
     {

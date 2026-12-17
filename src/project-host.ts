@@ -12,12 +12,11 @@ import {dirname, join, resolve} from 'node:path';
 import {z} from 'zod';
 import {ActorCatalog} from './actors/catalog.js';
 import {assertActorProfiles, seedActorProfiles} from './actors/profiles.js';
+import {createSharedServices, type SharedServices} from './host/shared-services.js';
+import {samePath} from './config/project-data.js';
 import {loadConfig} from './config/config.js';
 import {StatusbarPreferences} from './config/statusbar-preferences.js';
-import {loadUserName, setUserLabel} from './config/user-profile.js';
 import {ProviderRegistry} from './providers/registry.js';
-import {AuthStorage} from './providers/auth.js';
-import {CustomProviderStorage} from './providers/custom-storage.js';
 import {Journal} from './store/journal.js';
 import {SessionManager} from './store/sessions.js';
 import {Tools} from './tools/tools.js';
@@ -28,10 +27,6 @@ import {SkillUsage} from './resources/skill-usage.js';
 import {SkillCurator} from './resources/skill-curator.js';
 import {ProjectExtensions, observeTools} from './extensions/runtime.js';
 import type {ExtensionApproval} from './extensions/mcp.js';
-import {loadUiPreferences} from './commands/pages.js';
-import {WorkbenchEvals} from './commands/workbench-evals.js';
-import {createEvalRunnerControl} from './runtime/eval-runner.js';
-import {evalRoot} from './store/eval-reports.js';
 import type {ApplicationOptions} from './application.js';
 import type {createSessionApplication} from './application.js';
 
@@ -70,33 +65,34 @@ export class ProjectHost {
     readonly extensions: ProjectExtensions,
     readonly tools: Tools,
     readonly statusbar: StatusbarPreferences,
-    readonly ui: ReturnType<typeof loadUiPreferences>,
-    readonly profile: Promise<string | undefined>,
+    readonly shared: SharedServices,
     readonly notices: readonly string[],
     private readonly ownsExtensions: boolean,
     readonly skillUsage: SkillUsage,
-  ) {
-    this.evals = new WorkbenchEvals(options.evalRunner ?? (changed =>
-      createEvalRunnerControl(evalRoot(options.resourceOptions?.home), changed)));
-  }
-  private readonly evals: WorkbenchEvals;
+  ) {}
+  get ui() {return this.shared.uiPreferences;}
+  get evals() {return this.shared.evals;}
 
   static async open(options: ApplicationOptions, factory: SessionApplicationFactory): Promise<ProjectHost> {
-    const home = options.resourceOptions?.home ?? homedir();
+    const home = options.shared?.home ?? options.resourceOptions?.home ?? homedir();
+    if (options.shared && options.resourceOptions?.home && !samePath(home, options.resourceOptions.home)) {
+      throw new Error('Shared services must use the project host user home');
+    }
+    if (options.shared && !options.resourceOptions?.home) options = {...options, resourceOptions: {...options.resourceOptions, home}};
     const manager = await SessionManager.open(options.cwd, {home, ...(options.dataDir ? {dataDir: options.dataDir} : {})}), cwd = manager.project;
     const dataDir = dirname(manager.directory);
     if (options.sessionId !== undefined && !options.sessionId.trim()) throw new Error('Session ID must not be empty');
     let registry: ProviderRegistry | undefined, extensions: ProjectExtensions | undefined, usage: UsageLedger | undefined;
-    let host: ProjectHost | undefined;
+    let host: ProjectHost | undefined, shared: SharedServices | undefined, engine: PermissionEngine | undefined;
     try {
-      const auth = new AuthStorage(options.authPath ?? join(home, '.logox', 'auth.json')), customStorage = new CustomProviderStorage(join(home, '.logox', 'custom-providers.json'));
       const config = options.config ?? await loadConfig(cwd, {}, options.env ?? process.env, options.resourceOptions?.home, options.resourceOptions?.boundary, undefined, dataDir);
-      const providers = registry = new ProviderRegistry(config, options.env ?? process.env, options.fetcher, auth, customStorage);
+      shared = options.shared ?? await createSharedServices({...options, home, config});
+      const providers = registry = new ProviderRegistry(config, options.env ?? process.env, options.fetcher, shared.authStorage, shared.customProviders);
       const journal = new Journal(join(manager.directory, 'sessions'));
       const actors = new ActorCatalog(cwd, options.resourceOptions?.home ? {home} : {});
       const preferences = new StateFile(join(manager.directory, 'model-preferences.json'), preferenceSchema);
-      const permissions = new PermissionEngine(cwd, config.permissions.mode, join(dataDir, 'permissions.json'),
-        join(home, '.logox', 'user-permissions.json'), join(home, '.logox', 'permission-mode.json'));
+      const permissions = engine = new PermissionEngine(cwd, config.permissions.mode, join(dataDir, 'permissions.json'),
+        undefined, undefined, {modeStore: shared.permissionMode, userRuleStore: shared.userRules});
       const notices: string[] = [];
       const ledger = usage = new UsageLedger(join(manager.directory, 'usage'), text => host?.noticeSink(text) ?? notices.push(text));
       const approveExtension: ExtensionApproval = options.approveExtension ?? ((request, context) => {
@@ -119,9 +115,6 @@ export class ProjectHost {
       projectExtensions.resources.usage = skills => skillUsage.entriesFor(skills);
       const statusbar = new StatusbarPreferences(options.statusbarPath ?? join(home, '.logox', 'statusbar.json'));
       let statusbarIssue: string | undefined;
-      // User-wide preferences are read once for the project; each session copies the profile name into its own state.
-      const ui = loadUiPreferences(home, config, options.interactive);
-      const profile = loadUserName(home).then(name => {setUserLabel(name); return name;});
       await Promise.all([
         providers.syncCustom(),
         // Both are project files; load them even when the first session starts before a profile exists.
@@ -132,10 +125,11 @@ export class ProjectHost {
         options.extensions ? Promise.resolve() : projectExtensions.initialize(),
       ]);
       host = new ProjectHost(options, factory, cwd, manager, dataDir, config, providers, journal, actors, preferences, permissions, ledger,
-        projectExtensions, tools, statusbar, ui, profile, statusbarIssue ? [...notices, statusbarIssue] : notices, options.extensions === undefined, skillUsage);
+        projectExtensions, tools, statusbar, shared, statusbarIssue ? [...notices, statusbarIssue] : notices, options.extensions === undefined, skillUsage);
       return host;
     } catch (error) {
-      try {await host?.close();} catch {}
+      engine?.dispose();
+      if (!options.shared) try {await shared?.close();} catch {}
       try {if (!options.extensions) await extensions?.close();} catch {}
       try {await registry?.close();} catch {}
       try {await usage?.flush();} catch {}
@@ -167,7 +161,7 @@ export class ProjectHost {
       registry: this.registry, evals: this.evals, tools: this.tools, preferences: this.preferences, permissions: this.permissions, usage: this.usage,
       extensions: this.extensions, actors: this.actors, sessionCommand: options.sessionCommand, beforeTask: options.beforeTask,
       ...(options.requestReload ? {requestReload: options.requestReload} : {}),
-      isPersistent: options.isPersistent, statusbar: this.statusbar, uiPreferences: this.ui, profile: this.profile, skillUsage: this.skillUsage,
+      isPersistent: options.isPersistent, statusbar: this.statusbar, uiPreferences: this.ui, skillUsage: this.skillUsage,
       ...(options.interactive === undefined ? {} : {interactive: options.interactive})});
   }
 
@@ -175,7 +169,9 @@ export class ProjectHost {
     this.closeTask ??= (async () => {
       this.closed = true;
       const failures: unknown[] = [];
-      try {await this.evals.close();} catch (error) {failures.push(error);}
+      await this.permissions.flushStats();
+      this.permissions.dispose();
+      if (!this.options.shared) try {await this.shared.close();} catch (error) {failures.push(error);}
       try {await this.usage.flush();} catch (error) {failures.push(error);}
       if (this.ownsExtensions) try {await this.extensions.close();} catch (error) {failures.push(error);}
       try {await this.registry.close();} catch (error) {failures.push(error);}

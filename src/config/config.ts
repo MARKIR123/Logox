@@ -89,6 +89,10 @@ export const DEFAULT_WEB_CONFIG = {backend: 'auto', keyless: true, exa_key_env: 
 
 const schema = z.object({
   theme: themeSchema,
+  workspace: z.strictObject({
+    maxActiveHosts: z.number().int().min(1).max(8).default(4),
+    idleEvictMs: z.number().int().min(60_000).default(600_000),
+  }).default({maxActiveHosts: 4, idleEvictMs: 600_000}),
   permissions: z.object({mode: z.enum(['default', 'auto', 'creative']).default('auto'), readonly_concurrency: z.number().int().min(1).max(8).default(4)}).default({mode: 'auto', readonly_concurrency: 4}),
   mcp: z.object({playwright: z.boolean().default(true), servers: z.record(z.string().min(1), mcpServerSchema).default({})})
     .default({playwright: true, servers: {}}),
@@ -350,6 +354,10 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
   for (const [key, value] of Object.entries(env)) {
     if (!key.startsWith('LOGOX__') || value === undefined) continue;
     const path = key.slice(7).toLowerCase().split('__');
+    if (path[0] === 'workspace') {
+      if (path[1] === 'maxactivehosts') path[1] = 'maxActiveHosts';
+      if (path[1] === 'idleevictms') path[1] = 'idleEvictMs';
+    }
     if (path.some(part => !part || ['__proto__', 'constructor', 'prototype', 'api_key'].includes(part))) throw new Error('Invalid environment config key');
     const update: Record<string, unknown> = {};
     let cursor = update;

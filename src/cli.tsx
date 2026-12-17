@@ -143,7 +143,7 @@ async function main(): Promise<void> {
     loadConfig(process.cwd(), overrides),
   ]);
   if (demo) await demo.ready;
-  applyTheme(loadedConfig.theme);
+  if (demo) applyTheme(loadedConfig.theme);
   const [native, uiModules] = await Promise.all([
     demo ? Promise.resolve(undefined) : import('./application.js').then(({createTerminalApplication}) => createTerminalApplication({cwd: process.cwd(), config: loadedConfig, anamnesis: {recall: true},
       ...(selected ? {sessionId: selected} : {}), ...(values.resume ? {resume: true} : {})})),

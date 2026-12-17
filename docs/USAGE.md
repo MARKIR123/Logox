@@ -103,6 +103,10 @@
 
 环境变量用双下划线分层，例如 `LOGOX__PROVIDER__MODEL`、`LOGOX__KERNEL__MAX_ITERATIONS`。启动时会尝试读取当前目录的 `.env`。配置文件不接受直接保存 `api_key`，请用 `/login` 或 `api_key_env`。
 
+### 工作区容量
+
+在 `config.toml` 的 `[workspace]` 中，`maxActiveHosts` 表示可同时保持打开的项目数量，默认 4，允许 1 到 8 的整数。`idleEvictMs` 表示空闲多久后可以关闭项目，单位为毫秒，默认 600000（10 分钟），最小 60000（1 分钟）。同一项目的多个会话只计一个项目。
+
 ### 内置服务与自定义接口
 
 | 名称 | 协议 | 默认地址 | 密钥环境变量 |
@@ -578,7 +582,7 @@ Logox 向角色正式派工后，各角色的结果通过持久化的优先队�
 - **规则列表**：按作用域（`user` / `project` / `session`）分组，每条显示决定（`allow` 绿、`ask` 琥珀、`deny` 红）、工具、匹配模式、命中次数和最近命中时间。`↑` `↓` 选择，`d` 或 Del 删除（行内 `y / n` 确认），`a` 打开新增表单（决定、工具、模式、作用域；输入会先校验，shell 模式必须是静态词元前缀）。
 - **This run**：本次运行的审批统计（审批次数、询问你的次数、审查模型次数、审查用的 token）。
 
-权限模式是用户级选择，所有项目共用：在任何项目里切换一次，保存到 `~/.logox/permission-mode.json`，其他项目下次启动时沿用。启动时的优先级：用户级已保存的模式，其次配置文件的 `[permissions] mode`，最后是内置默认值 `auto`。目前没有命令行参数。两个同时运行的实例互不实时同步，切换在对方下次启动时生效。规则和允许列表仍按作用域保存（项目规则在项目数据目录的 `permissions.json`），只有模式移到了用户级。
+权限模式是用户级选择，所有项目共用：在任何项目里切换一次，保存到 `~/.logox/permission-mode.json`，同一进程内共享服务的项目立即生效。启动时的优先级：用户级已保存的模式，其次配置文件的 `[permissions] mode`，最后是内置默认值 `auto`。目前没有命令行参数。不同进程在下次启动时读取新模式。规则和允许列表仍按作用域保存（项目规则在项目数据目录的 `permissions.json`），只有模式移到了用户级。
 
 也可以用 `/permissions mode [default|auto|creative]` 直接选择，或用 `/permissions add <session|project|user> <allow|ask|deny> <工具> <模式>`、`/permissions revoke <id>` 管理规则。
 
@@ -667,6 +671,8 @@ playwright = false
 只修改 MCP 配置时，资源重载不会重启服务。下次启动 Logox 或切换到新构建时会读取新配置。
 
 ## 主题页
+
+主题、光标样式和显示名由同一用户的工作区共用。只有用户配置 `~/.logox/config.toml` 的 `[theme]` 生效，项目配置不会覆盖主题。
 
 `/theme` 打开一整页：左边是主题列表（内置主题在前，保持原有顺序，其后是 `~/.logox/themes/` 里的用户主题，标有 `· user`；已保存的主题行尾有 `✓`），右边是用同一份调色板画出的样例，样例下面是可读性检查。`/settings` 的 Appearance 分组里 `Theme` 一行打开的是同一页，Esc 或选定后回到设置页。
 

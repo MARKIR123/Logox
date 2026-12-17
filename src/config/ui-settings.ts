@@ -2,6 +2,7 @@ import {join} from 'node:path';
 import {z} from 'zod';
 import {StateFile} from './model-preferences.js';
 import {relativeLuminance} from './theme-legibility.js';
+import {loadUserName, saveUserName, setUserLabel} from './user-profile.js';
 import {invalidateTheme} from './theme-palette.js';
 
 /** Presentation preferences that renderers read live; `/settings` edits them and `~/.logox/ui-preferences.json` keeps them. */
@@ -93,7 +94,22 @@ export class UiPreferences {
   private readonly file: StateFile<UiPreferencesData>;
   private data: UiPreferencesData = uiPreferencesSchema.parse({});
   private existed = false;
-  constructor(homeDir: string) {
+  private name: string | undefined;
+  private readonly nameListeners = new Set<(name: string | undefined) => void>();
+  get userName(): string | undefined {return this.name;}
+  onUserName(listener: (name: string | undefined) => void): () => void {
+    this.nameListeners.add(listener);
+    return () => {this.nameListeners.delete(listener);};
+  }
+  private publishName(name: string | undefined): void {
+    this.name = name;
+    setUserLabel(name);
+    for (const listener of this.nameListeners) listener(name);
+  }
+  async saveName(name: string | undefined): Promise<void> {
+    this.publishName(await saveUserName(this.homeDir, name));
+  }
+  constructor(private readonly homeDir: string) {
     this.file = new StateFile(join(homeDir, '.logox', 'ui-preferences.json'), uiPreferencesSchema);
   }
   get(): Readonly<UiPreferencesData> {return this.data;}
@@ -101,6 +117,7 @@ export class UiPreferences {
   get saved(): boolean {return this.existed;}
   /** Reads the saved file; a missing file keeps the defaults and applies them. */
   async load(): Promise<Readonly<UiPreferencesData>> {
+    this.publishName(await loadUserName(this.homeDir));
     const saved = await this.file.read();
     if (saved) {this.data = saved; this.existed = true;}
     this.apply();

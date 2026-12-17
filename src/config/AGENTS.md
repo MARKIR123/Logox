@@ -9,6 +9,7 @@
 | If you need to... | Start at | Then check |
 |---|---|---|
 | Resolve project identity and allocate a collision-safe workspace folder | `project-data.ts:canonicalPath()`, `project-data.ts:workspaceKeyFor()` | Pass `project-data.ts:workspaceDataDir()` through the host and config. See `tests/workspace-key.test.ts`. |
+| Configure workspace capacity | `config.ts:schema` | The strict workspace table sets maxActiveHosts (1–8, default 4) and idleEvictMs (at least 60000, default 600000). See `tests/shared-services.test.ts`. |
 | Follow the cascade or a TOML error | `config.ts:loadConfig()` | `config.ts:merge()`, `config.example.toml` |
 | Add or change a config key | `config.ts:schema` | `config.example.toml`, `docs/USAGE.md` |
 | Resolve a thinking protocol or effort levels | `config.ts:modelSettings()` | `model-preferences.ts:isOpenAiReasoningModel()`, `model-grouping.ts:detectEffortLevels()` |
@@ -24,6 +25,7 @@
 | Contrast ratios and confusable colours of a theme | `theme-legibility.ts:legibilityReport()` | `theme-legibility.ts:contrastRatio()`, `theme-legibility.ts:confusablePairs()` |
 | Add or change a `/settings` row (label, description, group, kind, options, default, persistence) | `settings-definitions.ts:settingDefinitions` | `ui-settings.ts:UiPreferences`, `tests/settings-definitions.test.ts` |
 | Presentation preferences read by renderers (tool tint, per-theme background overrides, thinking display, diff layout, tool output (`concise`/`verbose`), splash, enter key, notify) | `ui-settings.ts:uiSettings()` | `ui-settings.ts:applyUiSettings`, `~/.logox/ui-preferences.json` |
+| Shared display name | `ui-settings.ts:UiPreferences.saveName()` | Each session copies the initial name and follows `ui-settings.ts:UiPreferences.onUserName()` until close. |
 | Preferred user name (`/name`, onboarding step, live timeline label) | `user-profile.ts:sanitizeUserName()` | `user-profile.ts:saveUserName()`, `src/context/environment.ts:formatEnvironment()` |
 | First-run onboarding flag | `onboarding-preferences.ts:shouldOfferOnboarding()` | `~/.logox/` onboarding file |
 
