@@ -59,6 +59,7 @@ export const activitySchema = z.strictObject({
   createdAt: z.number().optional(),
   /** Wall-clock times (ms) the activity first ran and ended, stamped by the store. */
   startedAt: z.number().optional(), finishedAt: z.number().optional(),
+  suggestedTitle: z.strictObject({text: z.string().min(1).max(100), applied: z.boolean()}).optional(),
   /** On an Anamnesis harvest: the actor and the activity of the request it forked, and whether it asked for a recap or only for memory. Lets a companion's harvest hang under that activity's card instead of being a block of its own in the Director timeline. */
   harvest: z.strictObject({activityId: id, ownerId: id, kind: z.enum(['recap', 'dream'])}).optional(),
   ...taskOriginSchema.shape,

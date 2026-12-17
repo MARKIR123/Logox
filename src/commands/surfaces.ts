@@ -368,6 +368,7 @@ export class CommandSurfaces {
     if (result.data && current?.kind === 'ensemble' && current.id === surfaceId) this.publish({...current, data: result.data});
     return {ok: result.ok, message: result.message};
   }
+  applyTitle?: (runId: string) => Promise<void>;
   /** Opens `/anamnesis` on a specific tab and item(s) (set by `src/commands/anamnesis-page.ts:createAnamnesisCommand`; harvest notices and timeline cards call `requestAnamnesis`). */
   anamnesisOpener: ((target: {readonly tab: 'memory' | 'skills'; readonly items: readonly string[]; readonly edit?: boolean}) => Promise<void>) | undefined;
   requestAnamnesis(target: {readonly tab: 'memory' | 'skills'; readonly items: readonly string[]; readonly edit?: boolean}): Promise<void> {

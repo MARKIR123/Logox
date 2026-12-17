@@ -9,7 +9,7 @@ import {HARVEST_INSTRUCTIONS} from './prompts.js';
 import type {SkillChange} from './skills.js';
 import type {CliffPlan} from '../context/manager.js';
 import type {MemoryRecord, MemoryScope, MemoryType} from './memory.js';
-import {parseDreamAnswer, type DreamResult} from './operations.js';
+import {looksSecret, parseDreamAnswer, type DreamResult} from './operations.js';
 
 /** Which answers a harvest asks for. Only the Director writes a recap; skills follow the dream switch like memory. Compaction joins here later. */
 export interface HarvestParts {readonly recap: boolean; readonly memory: boolean; readonly skills?: boolean; /** A cliff compaction of the older closed rounds (`context/manager.ts:ContextManager.cliffPlan()` said it is worthwhile). */ readonly compaction?: boolean}
@@ -67,10 +67,19 @@ function memoryOperations(raw: string): unknown[] | undefined {
   }
   return parseDreamAnswer(unfenced);
 }
-export interface HarvestAnswer {readonly recap?: string; readonly memory?: unknown[]; readonly skills?: unknown[]; /** The overview, only when the block is there and not empty; a malformed one is simply absent. */ readonly compaction?: string}
+/** Only accept a complete, single-line title. An invalid suggestion never spoils a recap. */
+export function recapTitle(text: string): string | undefined {
+  const raw = /^[ \t]*<title>([^<>\r\n]+)<\/title>[ \t]*\r?$/im.exec(text)?.[1];
+  if (!raw || /[\x00-\x1f\x7f-\x9f]/.test(raw)) return undefined;
+  const title = raw.trim().replace(/\s+/g, ' ');
+  return title && title.length <= 100 && !looksSecret(title) ? title : undefined;
+}
+
+export interface HarvestAnswer {readonly recap?: string; readonly title?: string; readonly memory?: unknown[]; readonly skills?: unknown[]; /** The overview, only when the block is there and not empty; a malformed one is simply absent. */ readonly compaction?: string}
 /** The blocks the run asked for that could be read; undefined when none could (an answer of only tool calls has no text and lands here). */
 export function parseHarvestAnswer(text: string, parts: HarvestParts): HarvestAnswer | undefined {
   const recap = parts.recap ? tagged(text, 'recap') : undefined;
+  const title = recap ? recapTitle(text) : undefined;
   const raw = parts.memory ? tagged(text, 'memory') : undefined;
   const memory = raw === undefined ? undefined : memoryOperations(raw);
   const rawSkills = parts.skills ? tagged(text, 'skills') : undefined;
@@ -78,7 +87,7 @@ export function parseHarvestAnswer(text: string, parts: HarvestParts): HarvestAn
   if (!recap && memory === undefined && skills === undefined) return undefined;
   // The overview rides along: an empty or missing block means the mechanical folds stay in charge, never a failed harvest.
   const compaction = parts.compaction ? tagged(text, 'compaction')?.replace(/^```[a-z]*\s*|\s*```$/gi, '').trim() : undefined;
-  return {...(recap ? {recap} : {}), ...(memory !== undefined ? {memory} : {}), ...(skills !== undefined ? {skills} : {}), ...(compaction ? {compaction} : {})};
+  return {...(recap ? {recap} : {}), ...(title ? {title} : {}), ...(memory !== undefined ? {memory} : {}), ...(skills !== undefined ? {skills} : {}), ...(compaction ? {compaction} : {})};
 }
 
 /** One memory change of a harvest, with the text before and after so the person can read what happened. */

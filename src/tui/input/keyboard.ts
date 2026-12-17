@@ -17,7 +17,7 @@ import {copyToClipboard, pasteClipboard} from '../terminal/clipboard.js';
 import type {SceneRow} from '../timeline/scene.js';
 import {stageFoldIds, stageFoldOpen} from '../timeline/stage.js';
 import {imagePathAt} from '../timeline/image-thumb.js';
-import {activateImage} from '../timeline/timeline-click.js';
+import {activateImage, applyTitle} from '../timeline/timeline-click.js';
 import {draftSelection, emptyDraft, erase, graphemes, insert, move, moveToLineEdge, moveVertical, moveWord, navigateDraft, removeDraftSelection, selectedText} from './editor.js';
 import type {ShellContext} from './shell-context.js';
 import {scrolledUp} from '../timeline/timeline-overlay.js';
@@ -181,6 +181,7 @@ export function useKeyboard(ctx: ShellContext): void {
         const image = imagePathAt(rows, id);
         const action = rows.find(row => row.action?.foldId === id)?.action;
         if (image) activateImage(ctx, image);
+        else if (action?.kind === 'apply_title' && action.value) applyTitle(ctx, action.value);
         else if (action?.kind === 'open_plan_task' && action.value) ctx.surfaces?.openPlanTask(action.value);
         else setScene(prev => ({...prev, folds: {...prev.folds, [id]: !stageFoldOpen(snapshot, id, prev.folds, action?.expanded)}}));
       }

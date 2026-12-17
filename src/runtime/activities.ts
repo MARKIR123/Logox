@@ -47,7 +47,14 @@ export class Activities {
   purge(sessionId: string, activityId: string): boolean {
     return this.records.delete(activityKey(sessionId, activityId));
   }
-  update(sessionId: string, activityId: string, patch: Partial<Pick<Activity, 'status' | 'stage' | 'detail' | 'title' | 'summary' | 'taskModel' | 'stopReason' | 'diagnostic' | 'fingerprint' | 'phase' | 'retrySince' | 'retry' | 'createdAt' | 'startedAt' | 'finishedAt' | 'after'>>): Activity {
+  /** A receipt on a completed recap, without reopening the activity or firing completion again. */
+  markTitleApplied(sessionId: string, activityId: string) {
+    const key = activityKey(sessionId, activityId), current = this.records.get(key);
+    if (current?.kind !== 'anamnesis' || current.status !== 'completed' || !current.suggestedTitle || current.suggestedTitle.applied) return;
+    this.records.set(key, immutable({...current, version: current.version + 1, suggestedTitle: {...current.suggestedTitle, applied: true}}));
+    this.onChange();
+  }
+  update(sessionId: string, activityId: string, patch: Partial<Pick<Activity, 'suggestedTitle' | 'status' | 'stage' | 'detail' | 'title' | 'summary' | 'taskModel' | 'stopReason' | 'diagnostic' | 'fingerprint' | 'phase' | 'retrySince' | 'retry' | 'createdAt' | 'startedAt' | 'finishedAt' | 'after'>>): Activity {
     const key = activityKey(sessionId, activityId);
     const current = this.records.get(key);
     if (!current) throw new Error('Activity not found');

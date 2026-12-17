@@ -36,6 +36,7 @@ export type SessionApplication = Awaited<ReturnType<SessionApplicationFactory>>;
 
 export interface HostSessionOptions {
   sessionId: string;
+  onTitleChange?(): Promise<void>;
   sessionCommand(text: string): Promise<boolean>;
   requestReload?(activityId: string): string;
   beforeTask(): Promise<void>;
@@ -174,6 +175,11 @@ export class ProjectHost {
     return this.factory({...this.options, cwd: this.cwd, config: this.config, sessionId: options.sessionId, dataDir: this.dataDir,
       registry: this.registry, evals: this.evals, tools: this.tools, preferences: this.preferences, permissions: this.permissions, usage: this.usage,
       extensions: this.extensions, actors: this.actors, sessionCommand: options.sessionCommand, beforeTask: options.beforeTask,
+      renameTitle: async (title, source) => {
+        const result = await this.manager.rename(options.sessionId, title, source);
+        if (result === 'applied') await options.onTitleChange?.();
+        return result;
+      },
       ...(options.requestReload ? {requestReload: options.requestReload} : {}),
       isPersistent: options.isPersistent, modelPool: this.modelPool, statusbar: this.statusbar, gitStatus: this.gitStatus, uiPreferences: this.ui, skillUsage: this.skillUsage,
       ...(options.interactive === undefined ? {} : {interactive: options.interactive})});

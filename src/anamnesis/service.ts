@@ -31,7 +31,7 @@ export interface RunContext {
   report(stage: string, detail?: string): void;
 }
 /** What a finished run shows on its card. `empty` marks a run that found nothing: an automatic one leaves no card behind. */
-export interface RunOutcome {stage: string; detail: string; empty?: boolean; /** What a harvest did, for the application's notice. */ harvest?: HarvestReport}
+export interface RunOutcome {stage: string; detail: string; title?: string; empty?: boolean; /** What a harvest did, for the application's notice. */ harvest?: HarvestReport}
 export interface AnamnesisDriver {
   /** Does the work, applying its effects only after the model answered; resolves with the card text. Must honour `context.signal`. */
   run(context: RunContext): Promise<RunOutcome>;
@@ -40,7 +40,9 @@ export type RunResult =
   | {kind: RunKind; status: 'completed'; outcome: RunOutcome}
   | {kind: RunKind; status: 'failed'; error: string}
   | {kind: RunKind; status: 'aborted'; reason: 'pause' | 'close'};
+export type RenameTitle = (title: string, source: 'auto' | 'user') => Promise<'applied' | 'pending' | 'same'>;
 export interface AnamnesisOptions {
+  renameTitle?: RenameTitle | undefined;
   /** Wall-clock milliseconds stamped on the card (`createdAt`, which places it among the messages); default `Date.now()`. */
   wall?: () => number;
 }
@@ -56,7 +58,7 @@ export class Anamnesis {
   private failedCard: string | undefined;
   private readonly wall: () => number;
   constructor(readonly sessionId: string, private readonly store: RuntimeStore, private readonly driver: AnamnesisDriver,
-    private readonly foregroundBusy: () => boolean, options: AnamnesisOptions = {}) {
+    private readonly foregroundBusy: () => boolean, private readonly options: AnamnesisOptions = {}) {
     this.evaluation = process.env.LOGOX_EVAL === '1' || sessionId.startsWith('growth-eval-');
     this.wall = options.wall ?? (() => Date.now());
   }
@@ -124,6 +126,15 @@ export class Anamnesis {
     for (const run of runs) run.controller.abort('close');
     await Promise.all(runs.map(run => run.done));
   }
+  async applyTitle(runId: string) {
+    const card = this.store.activities.get(this.sessionId, runId);
+    if (this.closed || card?.kind !== 'anamnesis' || card.status !== 'completed') return;
+    const suggestion = card.suggestedTitle;
+    if (!suggestion || suggestion.applied || !this.options.renameTitle) return;
+    await this.options.renameTitle(suggestion.text, 'user');
+    this.store.activities.markTitleApplied(this.sessionId, runId);
+  }
+
   private async execute(runId: string, kind: RunKind, manual: boolean, controller: AbortController, harvest?: HarvestSource): Promise<RunResult> {
     const {signal} = controller;
     try {
@@ -134,8 +145,12 @@ export class Anamnesis {
           this.store.activities.update(this.sessionId, runId, {stage, detail});
         }});
       // The driver applies its effects before it resolves, so an answer that arrives is shown even if the abort came in the same moment.
+      const title = kind === 'recap' ? outcome.title : undefined;
+      const result = title && this.options.renameTitle && !signal.aborted
+        ? await this.options.renameTitle(title, 'auto').catch(() => 'pending') : undefined;
       if (outcome.empty && !manual) this.store.activities.remove(this.sessionId, runId);
-      else this.store.activities.update(this.sessionId, runId, {status: 'completed', stage: harvest ? harvestStage(harvest, outcome.stage) : outcome.stage, detail: outcome.detail});
+      else this.store.activities.update(this.sessionId, runId, {status: 'completed', stage: harvest ? harvestStage(harvest, outcome.stage) : outcome.stage, detail: outcome.detail,
+        ...(title && result && result !== 'same' ? {suggestedTitle: {text: title, applied: result === 'applied'}} : {})});
       return {kind, status: 'completed', outcome};
     } catch (error) {
       if (signal.aborted) {

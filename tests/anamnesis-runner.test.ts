@@ -190,9 +190,9 @@ test('a recap covers the whole recent conversation, shows the first line as its 
   try {
     await r.journal.append(human('logox', 'Add a retry to the uploader.'));
     await r.journal.append(said('logox', 'Done in src/upload.ts.'));
-    r.answer.text = '\nUploader retries are in place\n\nDone: added a retry in src/upload.ts\nOpen: nothing\nNext: run the tests';
+    r.answer.text = '\nUploader retries are in place\n\nDone: added a retry in src/upload.ts\nOpen: nothing\nNext: run the tests\n<title>Upload retries</title>';
     const outcome = await r.runner().run(r.context('recap'));
-    assert.deepEqual(outcome, {stage: 'Uploader retries are in place', detail: 'Done: added a retry in src/upload.ts\n\nOpen: nothing\n\nNext: run the tests'});
+    assert.deepEqual(outcome, {title: 'Upload retries', stage: 'Uploader retries are in place', detail: 'Done: added a retry in src/upload.ts\n\nOpen: nothing\n\nNext: run the tests'});
     const request = r.requests[0]!;
     assert.equal(request.system, RECAP_SYSTEM_PROMPT);
     assert.equal(request.maxTokens, 600);
@@ -204,6 +204,9 @@ test('a recap covers the whole recent conversation, shows the first line as its 
     r.answer.text = '  ';
     await r.journal.append(said('logox', 'One more thing.'));
     await assert.rejects(r.runner().run(r.context('recap')), /empty note/);
+    for (const invalid of ['', 'a'.repeat(101), 'bad\x1b[0m', '<tag>', 'two\nlines']) {
+      assert.deepEqual(splitRecap('Summary\n<title>' + invalid + '</title>'), {stage: 'Summary', detail: ''});
+    }
     assert.deepEqual(splitRecap('Title\n\nBody one\nBody two'), {stage: 'Title', detail: 'Body one\nBody two'});
     assert.equal(splitRecap('Title\n\nDone: a\nOpen: b\nNext: c').detail, 'Done: a\n\nOpen: b\n\nNext: c');
   } finally {await r.close();}

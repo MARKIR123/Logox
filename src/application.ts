@@ -133,6 +133,7 @@ export interface SessionApplicationOptions extends ApplicationOptions {
   usage: UsageLedger;
   extensions: ProjectExtensions;
   actors: ActorCatalog;
+  renameTitle?: import('./anamnesis/service.js').RenameTitle;
   sessionCommand(text: string): Promise<boolean>;
   requestReload?(activityId: string): string;
   beforeTask(): Promise<void>;
@@ -349,11 +350,13 @@ export async function createSessionApplication(options: SessionApplicationOption
   const extraTools = [...actorServices.definitionsForValidation(), ...extensions.mcp.definitions()];
   const sessionStatus = createSessionStatus({gitStatus: options.gitStatus, session, cwd, stateDir, config, store, actors, registry, taskModels, contexts, permissions, statusbar, usage});
   const anamnesis = await createAnamnesis({session, cwd, homeDir, stateDir, dataDir: options.dataDir, config, store, journal, actors, registry, provider: options.provider, busy,
+    renameTitle: options.renameTitle,
     settled: who => settledForHarvest(store.getSnapshot(), deliveries.snapshot(), who, asksFor(store)),
     configureMeter: sessionStatus.configureMeter, contexts, skillUsage: options.skillUsage, resources, options: options.anamnesis,
     postNotice: input => {notices.board.postNotice(input);},
     dismissNotice: id => {notices.board.dismiss(id);},
     sessionNotices: () => notices.board.getSnapshot()});
+  surfaces.applyTitle = anamnesis.api.applyTitle;
   const {requestBase, keepAlive, automaContextPolicy, automaJournal} = createRequestAssembly({session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry,
     modelPool, actors, actorServices, taskModels, contexts, permissions, extensions, plans, terminalReload: !!options.requestReload,
     directorReports, harvest: anamnesis.lifecycle.harvest,

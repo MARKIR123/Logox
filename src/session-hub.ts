@@ -237,6 +237,7 @@ export async function createSessionHubForHost(host: ProjectHost, terminal?: Term
 
   async function build(entry: Live) {
     const app: SessionApplication = await host.createSession({sessionId: entry.id, beforeTask: () => entry.persistence.save(),
+      onTitleChange: async () => {await rememberInfo(entry); publish();},
       isPersistent: () => entry.persistence.saved, ...(terminal ? {
         sessionCommand: text => terminal.command(app, text),
         requestReload: activity => terminal.reload(app, activity),

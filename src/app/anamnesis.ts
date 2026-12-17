@@ -49,6 +49,7 @@ export interface AnamnesisSettings {recap: boolean; dream: boolean}
 const settingsSchema = z.strictObject({version: z.literal(1), recap: z.boolean().optional(), dream: z.boolean().optional()});
 
 export interface AnamnesisAppDeps {
+  renameTitle?: import('../anamnesis/service.js').RenameTitle | undefined;
   session: string; cwd: string; homeDir: string; stateDir: string;
   /** Project data directory (`~/.logox/projects/<key>/`), where `anamnesis-read.json` lives; defaults to `dirname(stateDir)`. */
   dataDir?: string | undefined;
@@ -279,9 +280,10 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     const started = source && service.startHarvest(source);
     return started ? follow(started, target.startedAt) : undefined;
   }
-  const service = new Anamnesis(session, store, runner, deps.busy, {...(options.wall ? {wall: options.wall} : {})});
+  const service = new Anamnesis(session, store, runner, deps.busy, {renameTitle: deps.renameTitle, ...(options.wall ? {wall: options.wall} : {})});
 
   const api = {
+    applyTitle: (runId: string) => service.applyTitle(runId),
     /** Starts a run now; throws while tasks run. `done` settles with the outcome and never rejects. While the Director's cache is warm it forks its request, otherwise it reads the transcript. */
     runNow(kind: RunKind): {runId: string; done: Promise<RunResult>} {
       const warm = harvest.warm(session, DIRECTOR_ID);

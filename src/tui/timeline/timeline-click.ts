@@ -19,6 +19,10 @@ export function activateImage(ctx: Pick<ShellContext, 'surfaces'>, path: string)
   try {ctx.surfaces?.openImage(path);} catch {/* another surface is open */}
 }
 
+export function applyTitle(ctx: Pick<ShellContext, 'surfaces' | 'flash'>, runId: string) {
+  void ctx.surfaces?.applyTitle?.(runId).catch(error => ctx.flash(error instanceof Error ? error.message : 'Could not rename session', 3500, 'error'));
+}
+
 export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: SceneRow | undefined, event: SgrMouseEvent): void {
   const {actorNameOf, choosePermission, commitAnswer, confirmScenePermission, confirmSceneStyle, demoScene, foldActivityId,
       foldTimerRef, lastClickRef, pending, request, scene, setCardCursor, setEditingCustom, setFocus, setResponses, setScene,
@@ -71,6 +75,7 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
     return;
   }
   if (act.kind === 'open_image' && act.value) {activateImage(ctx, act.value); return;}
+  if (act.kind === 'apply_title' && act.value) {applyTitle(ctx, act.value); return;}
   if (act.kind === 'open_plan_task' && act.value) {ctx.surfaces?.openPlanTask(act.value); return;}
   if (act.kind === 'open_command' && act.value) {
     void ctx.onSubmit(act.value, ctx.currentView, {mode: 'queue'}).catch(error => ctx.flash(error instanceof Error ? error.message : String(error), 3500, 'error'));

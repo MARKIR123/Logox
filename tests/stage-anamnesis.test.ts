@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
-import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {buildStageRows, stageFoldIds} from '../src/tui/timeline/stage.js';
 
 function fixture() {
   const store = new RuntimeStore();
@@ -40,6 +40,21 @@ test('the card body (the rest of the note) follows its title when the card is op
   f.say('HELLO', 1000);
   f.note('a', 'Where the work stands', 2000, 'Done: shipped the thing\nOpen: nothing\nNext: rest');
   assert.ok(f.at('Done: shipped the thing', {a: true}) > f.at('Where the work stands', {a: true}));
+});
+
+test('the last recap row exposes the same Apply action to clicks and card navigation until applied', () => {
+  const f = fixture();
+  f.say('REQUEST', 1000);
+  f.store.activities.create({sessionId: 's', activityId: 'a', ownerId: 'anamnesis', kind: 'anamnesis', title: 'Anamnesis',
+    status: 'completed', stage: 'Summary', detail: 'Next: test', suggestedTitle: {text: '上传重试', applied: false}});
+  const rows = f.rows({a: true});
+  const row = rows.find(row => row.text.includes('Suggested title: 上传重试 [Apply]'))!;
+  assert.equal(row.action?.kind, 'apply_title');
+  assert.equal(row.action?.value, 'a');
+  assert.ok(stageFoldIds(rows).includes(row.action!.foldId!));
+  assert.ok(row.hits?.some(hit => hit.action === row.action && hit.endCol - hit.startCol === 7));
+  f.store.activities.markTitleApplied('s', 'a');
+  assert.ok(f.at('Suggested title: 上传重试 ✓ Applied', {a: true}) > f.at('Next: test', {a: true}));
 });
 
 test('companion windows never show the Anamnesis card', () => {

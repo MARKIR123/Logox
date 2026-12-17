@@ -1551,7 +1551,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const isFailed = activity.status === 'failed';
     const baseStage = isFailed ? activity.stage.replace(/\s+failed$/i, '').trim() || activity.stage : activity.stage;
     appendAnamnesisCard(builder, {id: activity.activityId, title: baseStage,
-      status: statuses[activity.status] ?? activity.status, bodyLines: [activity.detail],
+      status: statuses[activity.status] ?? activity.status, bodyLines: [activity.detail], suggestedTitle: activity.suggestedTitle,
       open: isCardOpen, railColor: viewColor, ...(isFailed ? {toneColor: palette.error} : {})});
   };
   let hasLive = liveActivities.length > 0 || pending.length > 0;
