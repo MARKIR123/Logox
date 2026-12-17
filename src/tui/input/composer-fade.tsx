@@ -73,6 +73,15 @@ export function ruleInset() {
 }
 const emptyInset = ruleInset();
 
+function jumpLabel(inset: RulePill, color: string, glow: number) {
+  const pillBg = mixHex(color, palette.bg, 0.1 + 0.16 * glow);
+  return inset.segments.map((segment, i) => {
+    const rest = mixHex(segment.color, pillBg, segment.restWeight);
+    return <Text key={i} backgroundColor={pillBg} color={mixHex(segment.hoverColor, rest, glow)}
+      bold={!!segment.hoverBold && glow > 0.5}>{segment.text}</Text>;
+  });
+}
+
 /** One hairline above or below the composer. */
 export function ComposerRule({color, width, active, motion, paintedColor, inset: source = emptyInset, hovered}: {
   inset?: ReturnType<typeof ruleInset> | undefined; hovered?: boolean; color: string; width: number; active: boolean; motion: boolean; paintedColor?: RefObject<string>}) {
@@ -90,7 +99,7 @@ export function ComposerRule({color, width, active, motion, paintedColor, inset:
     return left ? <>{plain}{cells.reverse()}</> : <>{cells}{plain}</>;
   };
   return <Box height={1} flexShrink={0}><Text color={ruleColor} wrap="truncate">{flank(inset?.x ?? width, true)}{inset && <>
-    {inset.segments.map((segment, i) => <Text key={i} color={mixHex(segment.hoverColor, segment.color, glow)} bold={!!segment.hoverBold && glow > 0.5}>{segment.text}</Text>)}
+    {jumpLabel(inset, color, glow)}
     {flank(Math.max(0, width - inset.x - inset.width), false)}
   </>}</Text></Box>;
 }

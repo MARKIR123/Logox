@@ -45,7 +45,7 @@ test('the composer jump leaves every timeline row intact, including rails, hits 
   before.rows.forEach((row, i) => assert.equal(up.rows[i], row));
 });
 
-test('the jump fits between the left edge and perched actors without tinting the rule', () => {
+test('the jump fits between the left edge and perched actors', () => {
   const label = (width: number, count: number) => rulePill(width, undefined, count)?.segments.map(s => s.text).join('').trim();
   assert.equal(label(80, 0), '↓ Latest · End');
   assert.equal(label(80, 3), '↓ 3 new · End');
@@ -54,7 +54,6 @@ test('the jump fits between the left edge and perched actors without tinting the
   assert.equal(label(6, 3), undefined);
   const pill = rulePill(100, {x: 58}, 3)!;
   assert.equal(pill.x, Math.floor((56 - pill.width) / 2));
-  assert.ok(pill.segments.every(s => !s.bg));
   assert.equal(rulePill(100, {x: 6}, 3), undefined);
   const centered = rulePill(80, undefined, 0)!;
   assert.equal(centered.x, Math.floor((80 - centered.width) / 2));
@@ -250,7 +249,7 @@ test('wheel and direct stream update the jump rule before hover and keep it thro
   } finally {await ui.close();}
 });
 
-test('first hover after a wheel scroll lights the arrow, label, hint and mirrored rule cells through a re-render', async () => {
+test('first hover after a wheel scroll brightens the inset tint and mirrors a four-cell halo through a re-render', async () => {
   const level = chalk.level; chalk.level = 3;
   const ui = mount(conversation());
   try {
@@ -261,20 +260,42 @@ test('first hover after a wheel scroll lights the arrow, label, hint and mirrore
     const colors = () => ui.output.foregroundColors[y]!;
     const rest = colors();
     const accent = palette.accent;
+    const restBg = mixHex(accent, palette.bg, 0.1), peakBg = mixHex(accent, palette.bg, 0.26);
+    const backgrounds = () => ui.output.backgroundColors[y]!;
+    const ruleBg = backgrounds()[x - 5];
+    const assertTint = (bg: string) => {
+      assert.notEqual(bg, ruleBg);
+      assert.deepEqual(backgrounds().slice(x, end), Array(end - x).fill(bg));
+      assert.deepEqual(backgrounds().slice(x - 4, x), Array(4).fill(ruleBg));
+      assert.deepEqual(backgrounds().slice(end, end + 4), Array(4).fill(ruleBg));
+    };
+    assertTint(restBg);
+    assert.equal(rest[x + 1], mixHex(accent, restBg, 0.8));
+    assert.equal(rest[x + 3], mixHex(palette.fg, restBg, 0.74));
+    assert.equal(rest[end - 2], mixHex(palette.muted, restBg, 0.82));
+    assert.deepEqual(rest.slice(x - 4, x), Array(4).fill(accent.toLowerCase()));
+    assert.deepEqual(rest.slice(end, end + 4), Array(4).fill(accent.toLowerCase()));
     const peak = mixHex(palette.strong, accent, 0.72);
     const halo = mixHex(palette.strong, accent, 0.65);
     const left = [0.2, 0.45, 0.72, 1].map(weight => mixHex(halo, accent, weight));
     ui.input.write(`\x1b[<35;${x + 2};${y + 1}M`);
-    await waitFor(() => colors()[x + 1], value => value !== rest[x + 1] && value !== peak, {label: 'intermediate arrow colour'});
+    const midBg = await waitFor(() => backgrounds()[x]!, value => value !== restBg && value !== peakBg, {label: 'intermediate jump tint'});
+    assertTint(midBg);
+    assert.notEqual(colors()[x + 1], rest[x + 1]);
+    assert.notEqual(colors()[x + 1], peak);
     await ui.key('a');
     await waitFor(() => colors()[x + 1], value => value === peak, {label: 'full arrow glow'});
+    assertTint(peakBg);
     assert.equal(colors()[x + 3], palette.strong.toLowerCase());
     assert.equal(colors()[end - 2], mixHex(palette.fg, accent, 0.55));
     assert.deepEqual(colors().slice(x - 4, x), left);
     assert.deepEqual(colors().slice(end, end + 4), left.reverse());
+    assert.equal(colors()[x - 5], rest[x - 5]);
+    assert.equal(colors()[end + 4], rest[end + 4]);
     assert.equal(ui.output.lines[y], line);
     await ui.mouse(35, 0, y);
     await waitFor(() => colors()[x + 1], value => value === rest[x + 1], {label: 'arrow fades back'});
+    assertTint(restBg);
     assert.deepEqual(colors().slice(x - 4, end + 4), rest.slice(x - 4, end + 4));
   } finally {chalk.level = level; await ui.close();}
 });

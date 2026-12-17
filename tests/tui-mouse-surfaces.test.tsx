@@ -64,6 +64,10 @@ test('without motion the jump glows immediately and clips its halo to the availa
         await ui.flush();
         const y = rowOf(ui.lines(), '↓ 1 new');
         assert.equal(ui.lines()[y], '─ ↓ 1 new · End ─');
+        const bg = ui.output.backgroundColors[y]!, tint = mixHex(color, palette.bg, 0.26);
+        assert.deepEqual(bg.slice(1, 16), Array(15).fill(tint));
+        assert.notEqual(bg[0], tint);
+        assert.equal(bg[16], bg[0]);
         const cells = ui.output.foregroundColors[y]!;
         assert.equal(cells[0], mixHex(palette.strong, color, 0.65));
         assert.equal(cells[16], cells[0]);

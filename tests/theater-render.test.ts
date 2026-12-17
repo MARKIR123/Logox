@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test, {after} from 'node:test';
+import {Chalk} from 'chalk';
 import {contrastRatio, TEXT_CONTRAST} from '../src/config/theme-legibility.js';
 import {mixHex} from '../src/tui/appearance/colors.js';
 import {palette} from '../src/tui/appearance/theme.js';
@@ -413,12 +414,18 @@ test('moving or hiding a perch over the composer restores its hairline before dr
     show();
     assert.ok(plain(writes.join('')).includes(ruleText));
     assert.doesNotMatch(writes.join(''), /\x1bP/);
-    const inset = '── ↓ 3 ─'.padEnd(bounds.cols, '─');
-    plane.afterInkWrite(`\x1b[${border + 1};1H` + inset);
+    const tint = mixHex(palette.accent, palette.bg, 0.26);
+    const label = ' ↓ 3 ', inset = ('──' + label).padEnd(bounds.cols, '─');
+    const tinted = new Chalk({level: 3}).bgHex(tint)(label);
+    plane.afterInkWrite(`\x1b[${border + 1};1H` + inset.replace(label, tinted));
     show(2);
     writes.length = 0;
     plane.hide();
     assert.ok(plain(writes.join('')).includes(inset), 'erasing the perch restores the jump label from Ink');
+    const screen = new TerminalScreen();
+    screen.write(writes.join(''));
+    assert.deepEqual(screen.backgroundColors[border]!.slice(1, 8), [undefined, ...Array(label.length).fill(tint), undefined]);
+    screen.destroy();
   } finally {plane.dispose();}
 });
 
