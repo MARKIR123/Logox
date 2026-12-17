@@ -17,6 +17,24 @@ import {composeCritter} from '../src/tui/theater/critter.js';
 import {critterShadows} from '../src/tui/theater/critter-ground.js';
 import type {ActorView, StageGeometry} from '../src/tui/theater/layout.js';
 
+test('long-session gate checks tail latency and rejects missing, non-finite or boundary values', async () => {
+  const {longSessionFailures} = await import(new URL('../../scripts/perf/bench-long-session.mjs', import.meta.url).href) as {
+    longSessionFailures(metrics: Record<string, Record<string, number>>): string[];
+  };
+  const limits = {'tool-step': 15, 'script-step': 15, hover: 5, plan: 25, 'plan-heap': 10, stream: 5, 'warm-prep': 30, rss: 50};
+  const metrics = Object.fromEntries(Object.keys(limits).map(name => ['long:' + name, {p50: 0, p95: 0, max: 0}]));
+  assert.deepEqual(longSessionFailures(metrics), []);
+  assert.equal(longSessionFailures({}).length, Object.keys(limits).length);
+  for (const [name, limit] of Object.entries(limits)) {
+    const field = ['plan-heap', 'warm-prep', 'rss'].includes(name) ? 'max' : 'p95';
+    for (const value of [limit, NaN]) {
+      const errors = longSessionFailures({...metrics, ['long:' + name]: {p50: 0, p95: 0, max: 0, [field]: value}});
+      assert.equal(errors.length, 1);
+      assert.ok(errors[0]!.startsWith(name + ' ' + field));
+    }
+  }
+});
+
 test('RuntimeStore coalesces streaming appends, keeps structural arrays stable, and flushes on demand', async () => {
   const store = new RuntimeStore();
   store.activities.create({
