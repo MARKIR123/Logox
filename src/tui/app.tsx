@@ -8,7 +8,7 @@ import {emptyCommandContext, type CommandContext} from '../commands.js';
 import {commandSuggestions, completionQuery} from './commands/completion.js';
 import type {CommandSurfaces} from '../commands/surfaces.js';
 import {Picker} from './panels/picker.js';
-import {presentWorkspaceBrowser, SessionPicker} from './panels/session-picker.js';
+import {presentSessionOpening, presentWorkspaceBrowser, SessionPicker} from './panels/session-picker.js';
 import {COMPOSER_EXPAND_LABEL, COMPOSER_EXPAND_PADDING} from './input/fullscreen-editor.js';
 import type {LoginFlow} from '../providers/login.js';
 import type {StageStatus} from '../runtime/stage-status.js';
@@ -951,7 +951,10 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
       {...(surface.customNumber !== undefined ? {customNumber: surface.customNumber} : {})}
       onMark={(id, change) => {void surfaces.setMark(surface.id, id, change);}}
       effort={surface.effort} effortLevels={surface.effortLevels}
-      notice={notice} onSelect={(id, effort) => {void surfaces.choose(surface.id, id, effort);}} onCancel={() => surfaces.cancel()}/></MouseHost>
+      notice={notice} onSelect={(id, effort) => {
+        void surfaces.choose(surface.id, id, effort);
+        if (plane && surface.browser) presentSessionOpening(plane, surfaces.getSnapshot(), columns, screenRows);
+      }} onCancel={() => surfaces.cancel()}/></MouseHost>
       : loginState && authentication && !loginFolded ? loginState.phase === 'wizard' ? null : <MouseHost subscribe={subscribeMouse} color={palette.accent}><LoginDialog flow={authentication} state={loginState} width={width} height={loginHeight} y={timelineHeight} onCursor={setCursorPosition} onClose={close} notice={notice}/></MouseHost> : <>
     {!demoScene && !stage && activity && activityHeight > 0 && <Box height={activityHeight} flexShrink={0} overflow="hidden" flexDirection="column">
       <Box ref={activityRef} flexDirection="column" flexShrink={0}><ActivityCard activity={activity} expanded={expanded} hovered={hoveredFoldId === activity.activityId}/></Box>

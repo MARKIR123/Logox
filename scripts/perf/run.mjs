@@ -42,12 +42,6 @@ const THRESHOLDS = {
   'restore:10k-createApp': {max: 2500, unit: 'ms'},
   'restore:10k-to-first-frame': {max: 4500, unit: 'ms'},
   'restore:10k-stream-flush': {max: 50, unit: 'ms'},
-  'multi:S1-input-frame': {max: 16, unit: 'ms', field: 'p95'},
-  'multi:S1-event-loop-p99': {max: 30, unit: 'ms'},
-  'multi:S4-left-frame': {max: 15, unit: 'ms'},
-  'multi:S4-right-cold': {max: 120, unit: 'ms'},
-  'multi:S4-right-warm': {max: 30, unit: 'ms'},
-  'multi:S5-switch-frame': {max: 100, unit: 'ms'},
   'idle:cpu-theater-off': {max: 1.0, unit: '%'},
 };
 
@@ -86,8 +80,8 @@ if (suite === 'all' || suite === 'restore') {
 }
 
 if (suite === 'all' || suite === 'multi-session') {
-  const {runMultiSessionBench, multiSessionDuration} = await import('./bench-multi-session.mjs');
-  await runSuite('multi-session', () => runMultiSessionBench({durationMs: multiSessionDuration(args),
+  const {runMultiSessionBench, multiSessionDuration, s8Duration} = await import('./bench-multi-session.mjs');
+  await runSuite('multi-session', () => runMultiSessionBench({durationMs: multiSessionDuration(args), s8DurationMs: s8Duration(args),
     progress: message => {if (!jsonOnly) process.stderr.write('[multi] ' + message + '\n');}}));
 }
 
@@ -108,7 +102,10 @@ if (jsonOnly) {
   }
   if (report.suites['multi-session']) {
     const {details} = report.suites['multi-session'];
-    console.log('Multi-session load: ' + details.durationMs + ' ms, input frame p99=' + report.metrics['multi:S1-input-frame'].p99 + ' ms');
+    for (const name of ['S1', 'S2']) console.log(name + ' load: ' + details.durationMs + ' ms, input frame p99=' +
+      report.metrics['multi:' + name + '-input-frame'].p99 + ' ms');
+    console.log('S5 source tokens: ' + details.switchTokens.join(' -> '));
+    console.log('S8 RSS (' + details.s8DurationMs + ' ms): ' + JSON.stringify(details.rss));
   }
   if (report.suites.startup?.importAudit) {
     const a = report.suites.startup.importAudit;
@@ -138,8 +135,10 @@ if (checkMode) {
       failures.push(`${name}: ${field}=${measured[field]} ${limit.unit} > ${limit.max} ${limit.unit}`);
     }
   }
-  const frame = report.metrics['multi:S1-input-frame'];
-  if (frame?.p99 > 33) failures.push('multi:S1-input-frame: p99=' + frame.p99 + ' ms > 33 ms');
+  if (report.suites['multi-session']) {
+    const {multiSessionFailures} = await import('./bench-multi-session.mjs');
+    failures.push(...multiSessionFailures(report.metrics));
+  }
   const audit = report.suites.startup?.importAudit;
   if (audit && audit.eagerDistSharePct > 5) {
     failures.push(`startup:eagerDistSharePct: ${audit.eagerDistSharePct}% > 5%`);

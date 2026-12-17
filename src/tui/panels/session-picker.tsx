@@ -41,6 +41,12 @@ function trailing(text: string, room: number) {
   return chars.slice(i).join('');
 }
 
+const openingLabel = 'Opening…';
+
+export function presentSessionOpening(plane: TerminalPlane, state: CommandSurface | null, width: number, height: number) {
+  if (state?.kind === 'picker' && state.opening) plane.panelStatus(height - 1, ' '.repeat(panePadding(width)) + openingLabel);
+}
+
 function presentBody(plane: TerminalPlane, width: number, y: number, lines: readonly (readonly OverlaySegment[])[]) {
   plane.present({rows: [], start: 0, height: 0, width, selection: null,
     band: {y, width, height: lines.length, textOnly: true, animate: () => ({lines, sprites: [], busy: false})}});
@@ -201,7 +207,7 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
     visible.push(action);
     footer = next;
   }
-  const message = opening ? 'Opening…' : !ready ? status === 'saving' ? 'Processing…' : 'Loading sessions…' : !context && (error || notice);
+  const message = opening ? openingLabel : !ready ? status === 'saving' ? 'Processing…' : 'Loading sessions…' : !context && (error || notice);
   const parts = footerParts(message || footer, message ? [] : visible, width, y, height, true, frame);
   const empty = browser?.loading || !ready ? 'Loading sessions…' : search.text ? 'No matches. Ctrl+U clears the search.' :
     scope === 'Waiting' ? 'No sessions need input.' : scope === 'Pinned' ? 'No pinned sessions.' : 'No saved sessions here.';

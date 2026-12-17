@@ -336,6 +336,13 @@ export class TerminalPlane {
     return frame.height + (frame.band?.y === frame.height ? frame.band.height : 0);
   }
   get perchEdge(): number | undefined {return this.frame?.perch?.rule?.y;}
+  /** Show a committed panel action before Ink's next throttled footer write. */
+  panelStatus(y: number, text: string) {
+    const band = this.frame?.band;
+    if (!band?.textOnly || !this.active || this.closed || this.outputHeld || y < band.y + band.height) return;
+    const status = clipEncoded(encodeSide([{text, color: palette.muted}], this.clock), band.width);
+    this.write('\x1b[?2026h\x1b7\x1b[' + (y + 1) + ';1H' + reset + rgb(canvasBg(), true) + '\x1b[2K' + status + '\x1b8\x1b[?2026l');
+  }
   noteInput(): void {this.lastInputAt = performance.now(); this.flushInput?.();}
   present(frame: PlaneFrame): void {
     if (frame.streaming) this.lastStreamAt = performance.now();

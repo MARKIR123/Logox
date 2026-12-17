@@ -28,6 +28,7 @@
 | Decide whether an idle actor is certain to wake (cache keep-alive), or whether the owner waits on peers, holds unfinished work or has dispatched work open | `facts.ts:certainToWake()` | `facts.ts:cacheWait()`, `facts.ts:settledForHarvest()`, `facts.ts:waitsOnPeers()`, `facts.ts:holdsUnfinished()`, `facts.ts:hasDispatchedWork()`, `facts.ts:runsTaskModel()`, `facts.ts:openWork()`, `src/app/request.ts` (`keepAlive`), `src/kernel/cache-keepalive.ts:CacheKeeper` |
 | Change how `CraftActor` recruits (confirm page, scope, write) | `management.ts:ActorManagement.craftActor()` | `../tools/orchestration/CraftActorTool/confirm.ts:craftConfirmPage()`, `catalog.ts:ActorCatalog.write()`, `../resources/builtin-skills/logox/workflows/craft-actor.md` |
 | Bulletin board | `bulletin.ts:appendProjectBulletin()` | `../prompts/collaboration/common.ts:BULLETIN` |
+| Drain session jobs on shutdown | `ensemble.ts:EnsembleRuntime.close()` | `src/tools/process.ts:closeBackgroundJobs()` |
 
 ## 3. Common Changes
 ### Add a built-in actor

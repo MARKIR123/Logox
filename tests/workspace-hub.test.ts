@@ -12,7 +12,7 @@ import {getActorScratchpadDir} from '../src/kernel/scratchpad.js';
 import {ProjectHost} from '../src/project-host.js';
 import type {Provider} from '../src/runtime/messages.js';
 import {SessionManager} from '../src/store/sessions.js';
-import {startBackgroundProcess} from '../src/tools/process.js';
+import {listBackgroundJobs, startBackgroundProcess} from '../src/tools/process.js';
 import {finalizingProvider} from './runtime-fixture.js';
 import {waitFor} from './wait-for.js';
 
@@ -225,6 +225,7 @@ test('attention is immediate across hosts, busy work guards mode changes, stop k
   await hub.submit(a, first.id, '/permissions mode creative');
   assert.equal(hub.shared.permissionMode.get(), 'creative');
   await hub.closeSession(b, second.id);
+  assert.deepEqual(listBackgroundJobs(second.id), []);
   await (await lease.acquire(second.id)).release();
   stop();
 });

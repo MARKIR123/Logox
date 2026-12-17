@@ -319,6 +319,7 @@ export interface BackgroundJob {
   readonly child: ChildProcess;
   /** The wake watch the starting call declared (`Shell` `wake`); undefined for a job without one. */
   watch: WakeWatch | undefined;
+  forgetTimer?: NodeJS.Timeout;
   release?(): void;
   refreshOutput?(): void;
   readLog?(): Promise<string | undefined>;
@@ -546,7 +547,7 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
     job.watch?.end();
     if (log) await log.flush();
     job.exitCode = code; job.endedAt = Date.now();
-    setTimeout(() => {if (backgroundJobs.get(scopeKey(job.sessionId, job.id)) === job) {backgroundJobs.delete(scopeKey(job.sessionId, job.id)); changed(job.sessionId);}}, backgroundTuning.forgetMs).unref?.();
+    job.forgetTimer = setTimeout(() => {if (backgroundJobs.get(scopeKey(job.sessionId, job.id)) === job) {backgroundJobs.delete(scopeKey(job.sessionId, job.id)); changed(job.sessionId);}}, backgroundTuning.forgetMs).unref?.();
     if (!job.notified) {job.notified = true; emit('exit', job);}
     changed(job.sessionId);
   };
@@ -637,6 +638,18 @@ export function killBackgroundJobs(activityId?: string, sessionId?: string): num
     if (stopJob(job)) count++;
   }
   return count;
+}
+
+/** A closed session has no job reader. Keep its entries until the child and log writer finish. */
+export async function closeBackgroundJobs(sessionId: string): Promise<void> {
+  const jobs = listBackgroundJobs(sessionId);
+  await Promise.all(jobs.map(async job => {
+    stopJob(job);
+    if (await waitForBackgroundJob(job, 10_000) !== 'exit') throw new Error('Background job did not exit: ' + job.id);
+    clearTimeout(job.forgetTimer);
+    backgroundJobs.delete(scopeKey(sessionId, job.id));
+  }));
+  if (jobs.length) changed(sessionId);
 }
 
 /** Assigns surviving file-backed jobs to the operating system when a headless run completes. */
