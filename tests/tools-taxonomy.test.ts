@@ -84,7 +84,7 @@ test('metadata accepts new category directories and defaults nested tools to def
 });
 
 test('shipped category signpost is available in the built distribution and uses English', () => {
-  const registry = new ToolRegistry();
+  const registry = new ToolRegistry(process.cwd());
   const prompt = registry.formatTieredToolsPrompt('logox');
   assert.match(prompt, /protocol\/: Round lifecycle and working-tree inspection/);
   assert.match(prompt, /orchestration\/: Task dispatch and execution management/);

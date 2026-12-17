@@ -14,7 +14,7 @@ import {ActorCatalog} from './actors/catalog.js';
 import {assertActorProfiles, seedActorProfiles} from './actors/profiles.js';
 import {loadConfig} from './config/config.js';
 import {StatusbarPreferences} from './config/statusbar-preferences.js';
-import {loadUserName} from './config/user-profile.js';
+import {loadUserName, setUserLabel} from './config/user-profile.js';
 import {ProviderRegistry} from './providers/registry.js';
 import {AuthStorage} from './providers/auth.js';
 import {CustomProviderStorage} from './providers/custom-storage.js';
@@ -121,7 +121,7 @@ export class ProjectHost {
       let statusbarIssue: string | undefined;
       // User-wide preferences are read once for the project; each session copies the profile name into its own state.
       const ui = loadUiPreferences(home, config, options.interactive);
-      const profile = loadUserName(home).catch(() => undefined);
+      const profile = loadUserName(home).then(name => {setUserLabel(name); return name;});
       await Promise.all([
         providers.syncCustom(),
         // Both are project files; load them even when the first session starts before a profile exists.

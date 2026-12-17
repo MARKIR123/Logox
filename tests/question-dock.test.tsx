@@ -25,7 +25,7 @@ test('没有活动锚点的提问渲染在底部停靠区，而不是时间线�
   const input = new TerminalInput(), output = new TerminalOutput();
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App stage sessionId={sessionId} store={store}
+    instance = render(<App projectRoot={process.cwd()} stage sessionId={sessionId} store={store}
       onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {store.interactions.close();}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});
   });

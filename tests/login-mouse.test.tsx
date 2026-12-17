@@ -28,7 +28,7 @@ async function fixture() {
   const input = new Input(), output = new TerminalScreen(); output.columns = 80; output.rows = 28;
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App stage store={app.store} sessionId={app.sessionId} authentication={app.authentication}
+    instance = render(<App projectRoot={process.cwd()} stage store={app.store} sessionId={app.sessionId} authentication={app.authentication}
       onSubmit={async () => {}} onCancel={app.cancel} onClose={app.close}/>,
       {stdin: input, stdout: output, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});
   });

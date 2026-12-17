@@ -67,7 +67,7 @@ type BriefCheckTaskLike = Pick<TaskSpec, 'prompt' | 'resumeTask' | 'owns' | 'acc
  * The check runs only for multi-task batches of new tasks (never single-companion dispatches or `resumeTask`)
  * that have ordering dependencies (`after`) or share/overlap workspace paths across tasks.
  */
-export function briefCheckNeeded(tasks: readonly BriefCheckTaskLike[], cwd = process.cwd()): boolean {
+export function briefCheckNeeded(tasks: readonly BriefCheckTaskLike[], cwd: string): boolean {
   const fresh = tasks.filter(task => !task.resumeTask);
   if (fresh.length < 2) return false;
   if (fresh.some(task => (task.after?.length ?? 0) > 0)) return true;

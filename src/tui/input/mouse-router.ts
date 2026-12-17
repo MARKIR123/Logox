@@ -437,7 +437,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
           if (focus === 'plan') setFocus('input');
           const cursor = cursorAt(inputLayout, inputView.start + event.y - inputY, Math.max(0, event.x - promptWidth));
           // A click on an `[Image #N]` attachment opens its preview in the lightbox.
-          const tag = imageTagAt(activeDraft.text, cursor), image = tag === undefined ? undefined : pastedImageFile(pastedImageDir(process.cwd(), sessionId), tag);
+          const tag = imageTagAt(activeDraft.text, cursor), image = tag === undefined ? undefined : pastedImageFile(pastedImageDir(ctx.projectRoot, sessionId), tag);
           if (image) {clearSelection(); try {surfaces?.openImage(image);} catch {/* another surface is open */} return;}
           inputDrag.current = {key: inputKey, anchor: cursor};
           edit(current => ({text: current.text, cursor, anchor: cursor}));

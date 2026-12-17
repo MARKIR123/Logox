@@ -343,12 +343,28 @@ const backgroundJobs = new Map<string, BackgroundJob>();
 const listeners = new Map<string, Set<BackgroundJobListener>>();
 const wakeListeners = new Map<string, Set<BackgroundJobWakeListener>>();
 const waiters = new Map<BackgroundJob, Set<(kind: BackgroundJobEvent['kind']) => void>>();
-const changeListeners = new Set<() => void>();
+const sessionChanges = new Map<string, Set<() => void>>();
+const anyChanges = new Set<() => void>();
 let backgroundCounter = 0;
 
-function changed(): void {for (const listener of [...changeListeners]) try {listener();} catch {}}
-/** Called whenever a job starts, ends or is forgotten (the footer pill and the jobs page refresh). */
-export function onBackgroundJobsChanged(listener: () => void): () => void {changeListeners.add(listener); return () => {changeListeners.delete(listener);};}
+function changed(sessionId: string | undefined): void {
+  const local = sessionId === undefined ? undefined : sessionChanges.get(sessionId);
+  for (const listener of [...local ?? [], ...anyChanges]) try {listener();} catch {}
+}
+/** Footer and jobs page updates only for the owning session. */
+export function onBackgroundJobsChanged(sessionId: string, listener: () => void): () => void {
+  const listeners = sessionChanges.get(sessionId) ?? new Set<() => void>();
+  sessionChanges.set(sessionId, listeners);
+  listeners.add(listener);
+  return () => {
+    if (listeners.delete(listener) && !listeners.size) sessionChanges.delete(sessionId);
+  };
+}
+/** Process-wide lifecycle tracking for workspace eviction. */
+export function onAnyBackgroundJobsChanged(listener: () => void): () => void {
+  anyChanges.add(listener);
+  return () => {anyChanges.delete(listener);};
+}
 /** The runtime's receiver for a session's job events; none registered means no delivery (the session is closing or headless). */
 export function onBackgroundJobEvent(sessionId: string | undefined, listener: BackgroundJobListener): () => void {
   const key = sessionId ?? '';
@@ -482,9 +498,9 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
     unfollow?.(); job.refreshOutput?.();
     job.watch?.end();
     job.exitCode = code; job.endedAt = Date.now();
-    setTimeout(() => {if (backgroundJobs.get(scopeKey(job.sessionId, job.id)) === job) {backgroundJobs.delete(scopeKey(job.sessionId, job.id)); changed();}}, backgroundTuning.forgetMs).unref?.();
+    setTimeout(() => {if (backgroundJobs.get(scopeKey(job.sessionId, job.id)) === job) {backgroundJobs.delete(scopeKey(job.sessionId, job.id)); changed(job.sessionId);}}, backgroundTuning.forgetMs).unref?.();
     if (!job.notified) {job.notified = true; emit('exit', job);}
-    changed();
+    changed(job.sessionId);
   };
   child.once('close', code => finish(code));
   // A grandchild holding the pipes open delays `close`; the process itself has ended.
@@ -502,7 +518,7 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
     if (stallTimer) clearInterval(stallTimer);
     unfollow?.(); job.refreshOutput?.(); job.watch?.stop(); child.unref();
   };
-  changed();
+  changed(job.sessionId);
   return job;
 }
 
@@ -549,7 +565,7 @@ export function takeBackgroundOutput(id: string, sessionId?: string): {job: Back
 function stopJob(job: BackgroundJob): boolean {
   if (job.exitCode !== undefined || job.stopped) return false;
   job.stopped = true; job.suppressed = true; job.watch?.stop(); killTree(job.child);
-  changed();
+  changed(job.sessionId);
   return true;
 }
 
@@ -580,6 +596,6 @@ export function releaseBackgroundJobs(sessionId: string): void {
   for (const job of listBackgroundJobs(sessionId)) if (job.exitCode === undefined && !job.stopped && job.release) {
     job.release();
     backgroundJobs.delete(scopeKey(sessionId, job.id));
-    changed();
+    changed(job.sessionId);
   }
 }

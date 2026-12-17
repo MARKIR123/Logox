@@ -144,7 +144,7 @@ test('App: clicking an expanded image thumbnail opens the lightbox; Esc, the bac
     steps.start(id); steps.finish(id, 'completed', 'Read\n' + readResult(file));
     const input = new Input(), output = new TerminalScreen(), screen = new Screen(output);
     output.columns = 100; output.rows = 40;
-    const instance = renderTerminal(<App stage sessionId="s" store={store} surfaces={surfaces} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
+    const instance = renderTerminal(<App projectRoot={process.cwd()} stage sessionId="s" store={store} surfaces={surfaces} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
       {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, incrementalRendering: true, patchConsole: false, exitOnCtrlC: false});
     const settle = async (ms = 80) => {await delay(ms); await instance.waitUntilRenderFlush();};
     const key = async (text: string) => {input.write(text); await settle();};

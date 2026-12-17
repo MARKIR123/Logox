@@ -35,16 +35,16 @@ export function renderFileCard(context: ToolRenderContext) {
   const step = context.message.step, file = step?.facts?.file;
   renderToolCard(context, {title: cardTitle(context, call), handlesFailure: true, view(result) {
     if (!file) {
-      if (step?.state === 'failed' || step?.state === 'cancelled' || step?.disposition) return failureView(result, step);
+      if (step?.state === 'failed' || step?.state === 'cancelled' || step?.disposition) return failureView(result, step, context.cwd);
       return {summary: [summaryPiece('Save unknown')], fixed: true};
     }
     const view = fileView(file, content);
     if (typeof run === 'string' || step?.facts?.command) {
       const width = context.frame?.innerWidth ?? context.builder.contentWidth;
-      return fileRunView(view, typeof run === 'string' ? run : '', result, step, width);
+      return fileRunView(view, typeof run === 'string' ? run : '', result, step, width, context.cwd);
     }
     if (step?.state === 'failed' || step?.state === 'cancelled' || step?.disposition) {
-      return {...failureView(result, step), ...view, fixed: false, summary: [summaryPiece('Saved · '), ...view.summary ?? []]};
+      return {...failureView(result, step, context.cwd), ...view, fixed: false, summary: [summaryPiece('Saved · '), ...view.summary ?? []]};
     }
     if (!file.stats) return {...view, summary: [summaryPiece('Saved · diff unknown')]};
     return view;
@@ -53,6 +53,6 @@ export function renderFileCard(context: ToolRenderContext) {
 
 export const UI: ToolUI = {
   ...createToolUI(['file_path', 'path']),
-  stageLabel: call => stageText('Writing', callArgs(call).file_path ?? callArgs(call).path),
+  stageLabel: (call, cwd) => stageText('Writing', callArgs(call).file_path ?? callArgs(call).path, undefined, cwd),
   render: renderFileCard,
 };

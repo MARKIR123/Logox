@@ -43,7 +43,7 @@ export function readView(path: string, result: string, messageId: string, facts?
 
 export const UI: ToolUI = {
   ...createToolUI(['file_path', 'path']),
-  stageLabel: call => stageText('Reading', callArgs(call).file_path ?? callArgs(call).path),
+  stageLabel: (call, cwd) => stageText('Reading', callArgs(call).file_path ?? callArgs(call).path, undefined, cwd),
   render(context) {
     const call = context.call ?? messageToolCall(context.message);
     if (!call) return;

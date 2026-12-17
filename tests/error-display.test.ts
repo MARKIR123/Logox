@@ -434,7 +434,7 @@ test('round footer shows total work time (including companions) and finish time 
     const rStore = new RuntimeStore();
     const deliveries = new DeliveryQueue('rs', journal);
     const ensemble = new DynamicEnsemble('rs', rStore, journal, async () => {}, {concurrency: 'actor', deliveries, member: o => actors.find(o), handoff: async () => {}});
-    const actorServices = new ActorServices({sessionId: 'rs', catalog: actors, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
+    const actorServices = new ActorServices({projectDir: dir, sessionId: 'rs', catalog: actors, config, journal, deliveries, registry: new ProviderRegistry(config, {}),
       resources: new Resources(dir, {home: dir, boundary: dir}), getSnapshot: () => rStore.getSnapshot(), getActiveTask: () => undefined,
       canReceiveMessage: () => true, requireIdle() {}, enqueue: (o, p, s, or) => ensemble.dispatch(o, p, s, or),
       pauseBatch: () => {}, resumeBatch: () => {}});

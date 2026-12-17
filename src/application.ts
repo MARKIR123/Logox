@@ -71,7 +71,6 @@ import type {EvalRunnerFactory, WorkbenchEvals} from './commands/workbench-evals
 import {workbenchFrame} from './commands/workbench.js';
 import {StatusbarPreferences} from './config/statusbar-preferences.js';
 import {ToolRegistry} from './tools/registry.js';
-import {applyTheme} from './tui/appearance/theme.js';
 import type {CommandContext} from './commands.js';
 import {createModelSelection} from './commands/model-selection.js';
 import {createProvidersPage} from './commands/providers-page.js';
@@ -148,7 +147,6 @@ export interface SessionApplicationOptions extends ApplicationOptions {
 export async function createSessionApplication(options: SessionApplicationOptions) {
   const {cwd, config, registry, preferences, permissions, tools, usage, extensions, actors} = options;
   const interactive = options.interactive !== false;
-  if (config?.theme) applyTheme(config.theme);
   const stateDir = join(options.dataDir, 'state'), session = options.sessionId;
   const initialSelection = registry.selection();
   const commands = new AbortController();
@@ -189,8 +187,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   const directorReports = new Map<string, string>();
   const homeDir = options.resourceOptions?.home ?? homedir();
   // The preferred name is application-owned; the timeline label is synced from it (renderers read the live label).
-  setUserLabel(undefined);
-  const profileReady = (options.profile ?? loadUserName(homeDir)).then(name => {state.userName = name; setUserLabel(name);});
+  const profileReady = (options.profile ?? loadUserName(homeDir)).then(name => {state.userName = name;});
   const toolRegistry = new ToolRegistry(cwd, homeDir, undefined, () => config.tools.script);
   let statusbarLoadError: string | undefined;
   // Read persisted `events.json` in parallel with startup I/O, but defer replaying it into `store` until `replaySession()`
@@ -566,7 +563,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     /** The mailbox rows of the pending list (held reports, passive informs) and the early release behind `Send now` / `Send all`. */
     mailbox: {items: ownerId => mailboxItems(deliveries.snapshot(), ownerId), revision: () => deliveries.revision(), subscribe: listener => deliveries.subscribe(listener),
       send: (ownerId, ids) => actorServices.releaseMailbox(ownerId, ids)} satisfies MailboxSource,
-    sessionId: session, store, ensemble, journal, automaJournalPath: automaJournal(session), tools, plans, permissions, authentication, surfaces, contexts, extensions, resources, actors, taskModels, statusbar,
+    projectRoot: cwd, sessionId: session, store, ensemble, journal, automaJournalPath: automaJournal(session), tools, plans, permissions, authentication, surfaces, contexts, extensions, resources, actors, taskModels, statusbar,
     /** The read notices the footer keeps until dismissed: `notices.postNotice({kind: 'read', tone, parts})` (see `runtime/notices.ts:NoticeBoard`). */
     notices: notices.board,
     /** Anamnesis: `runNow`, `memories`, `forget`, `anamnesisModel`, `setAnamnesisModel`, `settings`, `setAuto` (see `app/anamnesis.ts`). */

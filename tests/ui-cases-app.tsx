@@ -20,7 +20,7 @@ export function CaseApp({initial, picture}: {initial: CaseName; picture: string}
   const [scene, setScene] = useState(() => createUiCase(initial, picture));
   const surfaces = useMemo(() => new CommandSurfaces(() => {}), [scene]);
   useEffect(() => () => scene.store.interactions.close(), [scene]);
-  return <App key={scene.sessionId} stage store={scene.store} sessionId={scene.sessionId} savedView={scene.savedView} surfaces={surfaces}
+  return <App projectRoot={process.cwd()} key={scene.sessionId} stage store={scene.store} sessionId={scene.sessionId} savedView={scene.savedView} surfaces={surfaces}
     onCancel={scene.cancel} onClose={async () => scene.store.interactions.close()}
     onSubmit={async text => {
       const command = text.trim().toLowerCase();

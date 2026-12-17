@@ -66,7 +66,7 @@ test('Ink 与历史恢复共用输出事务，每个可见提交都保留历史�
     }
     const store = new RuntimeStore(), output = new ObservedScreen(), input = new Input();
     const id = store.message('s', 'logox', 'assistant', 'MARKER TOKEN00');
-    const ui = renderTerminal(<App stage store={store} sessionId="s" onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
+    const ui = renderTerminal(<App projectRoot={process.cwd()} stage store={store} sessionId="s" onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
       {stdout: output, stdin: input, stderr: output, alternateScreen: true, interactive: true, incrementalRendering: true,
         maxFps: 100, patchConsole: false, exitOnCtrlC: false});
     try {

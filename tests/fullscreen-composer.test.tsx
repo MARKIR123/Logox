@@ -49,7 +49,7 @@ async function appFixture(options: Partial<AppProps> = {}, columns = 90, rows = 
   output.columns = columns; output.rows = rows;
   const submissions: Submission[] = [], cancelled: string[] = [], cancelCalls: Array<{id: string; options: {recall?: boolean} | undefined}> = [];
   let closed = 0;
-  const props: AppProps = {sessionId: 's', stage: true, getActors: actors,
+  const props: AppProps = {projectRoot: process.cwd(), sessionId: 's', stage: true, getActors: actors,
     getStatus: ownerId => ({ownerId, name: ownerId === 'logox' ? 'Logox' : 'Techne', state: 'running'}),
     ...options, store,
     onSubmit: async (text, source, delivery) => {submissions.push({text, source, delivery}); await options.onSubmit?.(text, source, delivery);},

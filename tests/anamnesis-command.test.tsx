@@ -526,7 +526,7 @@ test('with the real screen: rounded cards, NEW! badge, mouse click opens & marks
     await f.skills.apply([{op: 'create', actor: 'techne', category: 'testing', name: 'run-fast', description: 'Run one test file quickly', body: 'Use node --test.', category_description: 'Running tests'}], 'techne', 'sess-1');
 
     const app = await f.open();
-    await act(async () => {instance = render(<App stage sessionId={app.sessionId} store={app.store} surfaces={app.surfaces}
+    await act(async () => {instance = render(<App projectRoot={process.cwd()} stage sessionId={app.sessionId} store={app.store} surfaces={app.surfaces}
       onSubmit={app.submit} onCancel={() => {}} onClose={async () => {}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});});
     const send = async (value: string) => {await act(async () => {input.write(value); await delay(value === '\x1b' ? 40 : 15);}); await instance.waitUntilRenderFlush();};

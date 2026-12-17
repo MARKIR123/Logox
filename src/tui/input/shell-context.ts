@@ -40,6 +40,7 @@ export interface Gesture {ctrl?: boolean; x: number; y: number; dragged: boolean
 export interface ShellContext {
   // Session, mode and external callbacks.
   store: RuntimeStore;
+  projectRoot: string;
   sessionId: string;
   stage: boolean;
   demoScene: boolean;

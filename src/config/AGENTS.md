@@ -18,6 +18,7 @@
 | Saved model/effort selection | `model-preferences.ts:preferenceSchema` | `model-preferences.ts:StateFile`, `src/store/file-lock.ts:withFileLock()` |
 | Collapse model variants in the picker | `model-grouping.ts:groupModelsForProvider()` | `model-grouping.ts:groupModelFamilies()` |
 | Statusbar modules, styles, palettes | `statusbar-preferences.ts:StatusbarPreferences` | `statusbar-palettes.json`, `~/.logox/statusbar.json` |
+| Theme scope | `config.ts:loadConfig()` ignores project themes | User settings only. Opening a session must not reset the palette or label (`tests/workspace-isolation.test.ts`). |
 | Theme files, `base` chains, user overrides | `theme-presets.ts:loadThemePresets()` | `theme-palette.ts:resolveThemeColors()`, `themes/logox-dark.json` |
 | The `/theme` list (shipped first, then user, unavailable files with their reason) | `theme-presets.ts:themeListing()` | `theme-presets.ts:themeIssues()`, `src/tui/panels/theme-layout.ts:themeLayout` |
 | Contrast ratios and confusable colours of a theme | `theme-legibility.ts:legibilityReport()` | `theme-legibility.ts:contrastRatio()`, `theme-legibility.ts:confusablePairs()` |

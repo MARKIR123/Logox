@@ -67,7 +67,7 @@ test('terminal extensions use installed files only, isolate failures and detect 
   await mkdir(local, {recursive: true});
   await writeFile(join(local, 'project.mjs'), 'throw Error("project")');
   const notice = t.mock.method(f.app.activeSession(), 'systemNotice', () => {});
-  const empty = await loadTerminalExtensions(f.app, home, {});
+  const empty = await loadTerminalExtensions(f.app, home, f.cwd, {});
   assert.deepEqual(empty.application.commandContext().terminalCommands?.map(c => c.name), ['plugins']);
   const before = empty.version();
   assert.equal(notice.mock.callCount(), 0);
@@ -76,7 +76,7 @@ test('terminal extensions use installed files only, isolate failures and detect 
   await writeFile(join(installed, 'ignored.tmp'), 'throw Error("not installed")');
   const file = join(installed, 'example.mjs');
   await writeFile(file, 'export async function activate({env}) {let v; return {restore: async state => {v=state}, snapshot: () => [env.TEST, v]}}');
-  const loaded = await loadTerminalExtensions(f.app, home, {TEST: 'ok'}, {'example.mjs': 42, 'other.mjs': 1});
+  const loaded = await loadTerminalExtensions(f.app, home, f.cwd, {TEST: 'ok'}, {'example.mjs': 42, 'other.mjs': 1});
   assert.equal(notice.mock.callCount(), 1);
   assert.match(notice.mock.calls[0]!.arguments[0]!, /broken.mjs/);
   assert.doesNotMatch(notice.mock.calls[0]!.arguments[0]!, /private details/);
@@ -112,7 +112,7 @@ test('plugin registration is atomic, protects built-ins and closes every cleanup
         api.registerCommand('${name}', cmd);
       }`);
   }
-  const {application: app, snapshot} = await loadTerminalExtensions(f.app, f.cwd, {});
+  const {application: app, snapshot} = await loadTerminalExtensions(f.app, f.cwd, f.cwd, {});
   assert.deepEqual(app.commandContext().terminalCommands?.map(c => c.name), ['plugins', 'echo']);
   assert.equal(notices.filter(n => n === 'rolled back').length, 5);
   await app.submit('/plugins');

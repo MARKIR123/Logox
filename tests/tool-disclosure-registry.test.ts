@@ -13,7 +13,7 @@ test('loading defaults are independent from role and terminal presentation', () 
   const input = {name: 'Inspect', category: 'observability', roles: 'all', terminalVisibility: 'silent'};
   assert.equal(Reflect.get(toolMetadataSchema.parse(input), 'loading'), 'deferred');
   assert.equal(Reflect.get(toolMetadataSchema.parse({...input, category: 'core'}), 'loading'), 'eager');
-  const registry = new ToolRegistry();
+  const registry = new ToolRegistry(process.cwd());
   assert.equal(registry.getMetadata('_FinishRound'), undefined, 'the retired round tool is not registered');
   assert.equal(registry.getTerminalVisibility('_GitStatus'), 'silent');
   assert.ok(registry.getToolsForActor('logox').some(tool => tool.name === 'SendMessage'));
@@ -21,7 +21,7 @@ test('loading defaults are independent from role and terminal presentation', () 
 });
 
 test('the discovery directory lists every eligible deferred name with short descriptions, never schemas', () => {
-  const registry = new ToolRegistry();
+  const registry = new ToolRegistry(process.cwd());
   const resolve = Reflect.get(registry, 'resolveForActor');
   const format = Reflect.get(registry, 'formatDiscoveryCatalog');
   assert.equal(typeof resolve, 'function'); assert.equal(typeof format, 'function');
@@ -37,7 +37,7 @@ test('the discovery directory lists every eligible deferred name with short desc
 });
 
 test('known builtin duplicates cannot bypass eligibility and conflicting extensions are rejected', () => {
-  const registry = new ToolRegistry();
+  const registry = new ToolRegistry(process.cwd());
   const resolve = Reflect.get(registry, 'resolveForActor');
   assert.equal(typeof resolve, 'function');
   const actor = registry.getToolsForActor('logox').find(tool => tool.name === 'Actor')!;
@@ -52,7 +52,7 @@ test('capability changes append deltas without replacing the original discovery 
   const path = '../src/tools/discovery.js';
   const module = await import(path).catch(() => undefined);
   assert.equal(typeof module?.planToolCatalog, 'function');
-  const registry = new ToolRegistry();
+  const registry = new ToolRegistry(process.cwd());
   const pool = registry.resolveForActor('logox');
   const first = module.planToolCatalog(registry, pool, 'anthropic', []);
   assert.match(first.catalog, /Actor:/);
@@ -86,6 +86,6 @@ test('application startup and reload apply tool overrides without global state o
     await app.ensemble.dispatch('logox', 'Inspect the updated catalog.', 'direct', {inputKind: 'human'}).done;
     assert.ok(seen[1]!.tools.some(tool => tool.name === 'Read'));
     assert.ok(!seen[1]!.tools.some(tool => tool.name === 'Write'));
-    assert.ok(new ToolRegistry().getToolsForActor('logox').some(tool => tool.name === 'Write'));
+    assert.ok(new ToolRegistry(process.cwd()).getToolsForActor('logox').some(tool => tool.name === 'Write'));
   } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
 });

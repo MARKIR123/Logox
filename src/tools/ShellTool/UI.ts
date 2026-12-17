@@ -13,7 +13,7 @@ const failureLine = /(error|failed|failure|exception|fatal|denied)|^\s*[✗×]/i
 const locatorLine = /^\s*(?:所在位置|At (?:line|[A-Za-z]:|\S+\.ps1)|\+\s|CategoryInfo|FullyQualifiedErrorId|File "|[~^\s]+$)/i;
 
 /** Shell card view: `$ command`, the output tail (stderr and error-looking lines in the error color), red `Exit N` / `Timed out` on failure, muted `Stopped` on deliberate stop, `No output`. */
-export function shellView(command: string, result: string, step?: Pick<Step, 'state' | 'disposition' | 'denial' | 'facts'>, wake?: string): ToolView {
+export function shellView(command: string, result: string, step?: Pick<Step, 'state' | 'disposition' | 'denial' | 'facts'>, wake?: string, cwd?: string): ToolView {
   const fact = step?.facts?.command;
   const failed = step?.state === 'failed' || step?.state === 'cancelled' || Boolean(step?.disposition);
   const head: ToolLine[] = command.split(/\r?\n/).filter(line => line.trim()).slice(0, 3).map((line, index) =>
@@ -31,9 +31,9 @@ export function shellView(command: string, result: string, step?: Pick<Step, 'st
   }
   // Permission denials, collateral batch skips and validation errors use the shared failure anatomy directly.
   if (fact?.state === 'denied' || fact?.state === 'skipped') {
-    return failureView(result, {...step, disposition: fact.state});
+    return failureView(result, {...step, disposition: fact.state}, cwd);
   }
-  if (fact?.state === 'error' || (!fact && failed)) return failureView(result, step ?? false);
+  if (fact?.state === 'error' || (!fact && failed)) return failureView(result, step ?? false, cwd);
   const output = fact?.indexed ? result : fact?.outputStart === undefined ? '' : result.slice(fact.outputStart).replace(/^\n|\s+$/g, '');
   if (fact?.state === 'timeout') {
     const label = fact.timeoutMs === undefined ? 'Timed out' : 'Timed out after ' + formatTimeoutDuration(fact.timeoutMs);
@@ -62,7 +62,7 @@ export function shellView(command: string, result: string, step?: Pick<Step, 'st
     body: {head, lines, tail: true, empty: 'No output'},
   };
   if (code !== undefined && code !== 0) {
-    const hintRaw = shortenPaths(firstErrorLine).replace(/^(?:Error:\s*)+/i, '').trim();
+    const hintRaw = shortenPaths(firstErrorLine, cwd).replace(/^(?:Error:\s*)+/i, '').trim();
     const hint = hintRaw ? (hintRaw.length > 60 ? clipLine(hintRaw, 59).trimEnd() + '…' : hintRaw) : '';
     return {
       fault: {label: 'Error', tone: 'error', lines: [hint ? `Exit ${code} · ${hint}` : `Exit ${code}`]},
@@ -81,9 +81,9 @@ export function shellView(command: string, result: string, step?: Pick<Step, 'st
 }
 
 /** A saved change and the outcome of its command are independent observations. */
-export function fileRunView(file: ToolView, run: string, result: string, step?: Step, width = Infinity): ToolView {
+export function fileRunView(file: ToolView, run: string, result: string, step?: Step, width = Infinity, cwd?: string): ToolView {
   const fact = step?.facts?.command;
-  const shell = shellView(run, commandText(result, step?.facts), step);
+  const shell = shellView(run, commandText(result, step?.facts), step, undefined, cwd);
   const status = shell.summary?.[0] ?? (fact?.state === 'exited' && fact.exitCode === 0 ? summaryPiece(width < 28 ? 'OK' : 'exit 0') : undefined);
   const lines = (width: number): readonly ToolLine[] => {
     const getLines = (body: ToolView['body']) => typeof body?.lines === 'function' ? body.lines(width) : body?.lines ?? [];
@@ -110,6 +110,6 @@ export const UI: ToolUI = {
     const call = context.call ?? messageToolCall(context.message);
     if (!call) return;
     const args = callArgs(call), command = String(args.command ?? ''), wake = typeof args.wake === 'string' && args.wake.trim() && args.run_in_background ? args.wake.trim() : undefined;
-    renderToolCard(context, {title: cardTitle(context, call), handlesFailure: true, view: result => shellView(command, result, context.message.step, wake)});
+    renderToolCard(context, {title: cardTitle(context, call), handlesFailure: true, view: result => shellView(command, result, context.message.step, wake, context.cwd)});
   },
 };

@@ -40,7 +40,7 @@ async function fixture() {
   const config = await loadConfig(directory, {}, {}, directory, directory);
   const catalog = new ActorCatalog(directory, {home: directory}); await catalog.load();
   const store = new RuntimeStore();
-  const services = new ActorServices({sessionId: 's', catalog, config, journal: new Journal(join(directory, 'journal')),
+  const services = new ActorServices({projectDir: directory, sessionId: 's', catalog, config, journal: new Journal(join(directory, 'journal')),
     registry: new ProviderRegistry(config, {}), resources: new Resources(directory, {home: directory, boundary: directory}),
     requireIdle() {}, enqueue() {throw new Error('Facts must not schedule work');}, getSnapshot: () => store.getSnapshot()});
   const facts = (ctx = context()): string => {
@@ -245,7 +245,7 @@ test('Actor dispatch with title preserves natural prompt without task-book heade
   });
 
   let dispatchedHandle!: import('../src/actors/ensemble.js').TaskHandle;
-  const services = new ActorServices({
+  const services = new ActorServices({projectDir: directory,
     sessionId: 's',
     catalog,
     config,
@@ -253,7 +253,7 @@ test('Actor dispatch with title preserves natural prompt without task-book heade
     registry: new ProviderRegistry(config, {}),
     resources: new Resources(directory, {home: directory, boundary: directory}),
     requireIdle() {},
-   
+
     enqueue: (owner, prompt, source, origin) => {
       dispatchedHandle = ensemble.dispatch(owner as 'techne', prompt, source, origin);
       return dispatchedHandle;

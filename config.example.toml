@@ -49,6 +49,7 @@ mode = "auto" # auto (default), default, or creative; not an OS sandbox.
 readonly_concurrency = 4
 
 # Optional theme overrides.
+# User configuration only. Project files cannot change the theme.
 # [theme]
 # user = "#D77757"
 # accent = "#7DA1DE"

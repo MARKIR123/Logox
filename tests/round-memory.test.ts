@@ -20,7 +20,7 @@ test('folding replaces human logs and Director assignments with exact indexes, n
   const root = await mkdtemp(join(tmpdir(), 'logox-index-projection-'));
   try {
     const journal = new Journal(root);
-    const contexts = new ContextManager({journal, maxOutput: 512, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 1}),
+    const contexts = new ContextManager({cwd: root, journal, maxOutput: 512, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 1}),
       model: () => ({identity: 'fixture', window: 131072}), summarizer: () => {throw new Error('No summary request needed');}});
     for (const [ownerId, inputKind] of [['techne', 'director'], ['logox', 'human']] as const) {
       const identity = {version: 1 as const, sessionId: 's', ownerId, activityId: 'closed'};
@@ -52,7 +52,7 @@ test('injected user messages keep an unfinished activity intact across projectio
     await journal.append({...identity, role: 'user', inputKind: 'director', text: 'Current assignment: investigate only'});
     await journal.append({...identity, role: 'assistant', text: 'Confirmed effect: read app.ts. Blocker: missing fixture. Next: request evidence.\n' + 'In-progress evidence '.repeat(500)});
     await journal.append({...identity, role: 'user', inputKind: 'collaboration', source: 'logox', text: 'Permission revoked: no shell commands'});
-    const contexts = new ContextManager({journal, maxOutput: 512, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0}),
+    const contexts = new ContextManager({cwd: root, journal, maxOutput: 512, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0}),
       model: () => ({identity: 'fixture', window: 131072}), summarizer: () => {throw new Error('No summary request needed');}});
     const {request} = await contexts.prepare(identity, {system: '', tools: []}, new AbortController().signal, true);
     assert.equal(request.messages.length, 3);
@@ -73,7 +73,7 @@ test('a completed round without model memory folds to a [runtime] line that keep
     await journal.finishRecord('s', 'techne', 'closed', 'completed');
     await journal.append({...identity, activityId: 'open', role: 'user', text: 'Continue'});
     const before = await readFile(journal.path('s', 'techne'), 'utf8');
-    const contexts = new ContextManager({journal, maxOutput: 512, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0}),
+    const contexts = new ContextManager({cwd: root, journal, maxOutput: 512, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0}),
       model: () => ({identity: 'fixture', window: 131072}), summarizer: () => {throw new Error('No trustworthy overview available');}});
     const {request} = await contexts.prepare(identity, {system: '', tools: []}, new AbortController().signal, true);
     const text = JSON.stringify(request.messages);
@@ -97,7 +97,7 @@ test('validated legacy sidecars beginning at injected input retain completed sta
     const verify = async () => {
       const restored = new Journal(root);
       assert.equal((await restored.rounds('s', 'techne', await restored.load('s', 'techne'))).length, 1);
-      const contexts = new ContextManager({journal: restored, maxOutput: 512, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0}),
+      const contexts = new ContextManager({cwd: root, journal: restored, maxOutput: 512, policy: contextPolicySchema.parse({keep_recent_rounds: 0, keep_recent_tools: 0}),
         model: () => ({identity: 'fixture', window: 131072}), summarizer: () => {throw new Error('No summary request needed');}});
       const {request} = await contexts.prepare(identity, {system: '', tools: []}, new AbortController().signal, true);
       assert.ok(request.messages.some(message => /^T1\|Legacy done\|.*\|1-4$/.test(message.text)), JSON.stringify(request.messages));

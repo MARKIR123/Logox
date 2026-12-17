@@ -96,7 +96,7 @@ export class MemoryStore {
   readonly projectDir: string;
   readonly userDir: string;
 
-  constructor(projectDir: string = process.cwd(), userDir: string = homedir()) {
+  constructor(projectDir: string, userDir: string = homedir()) {
     this.projectDir = projectDir;
     this.userDir = userDir;
   }

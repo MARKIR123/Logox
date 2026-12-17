@@ -30,7 +30,7 @@ test('正式全屏连续回复：不用 act，同批分片不触发布局更新�
   console.error = (...args: unknown[]) => {errors.push(args.map(String).join(' '));};
   const submissions: string[] = [];
   // 有意不使用 act：正式 CLI 的布局通知和分片在普通事件循环中交错执行。
-  const instance = render(<App stage sessionId="s" store={store} onCancel={() => {}} onClose={async () => {}}
+  const instance = render(<App projectRoot={process.cwd()} stage sessionId="s" store={store} onCancel={() => {}} onClose={async () => {}}
     onSubmit={async text => {
       submissions.push(text);
       store.message('s', 'logox', 'user', text);
@@ -66,7 +66,7 @@ test('正式 Ink 阅读：同批滚轮累加，阅读期间流式追加保留位
   const input = new Input(), output = new Output(), store = new RuntimeStore();
   output.rows = 18;
   const id = store.message('s', 'logox', 'assistant', Array.from({length: 200}, (_, i) => 'ROW-' + String(i).padStart(3, '0')).join('\n'));
-  const instance = render(<App stage sessionId="s" store={store} onCancel={() => {}} onClose={async () => {}} onSubmit={async () => {}}/>,
+  const instance = render(<App projectRoot={process.cwd()} stage sessionId="s" store={store} onCancel={() => {}} onClose={async () => {}} onSubmit={async () => {}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, incrementalRendering: false,
       maxFps: 60, patchConsole: false, exitOnCtrlC: false});
   const ansi = new RegExp(String.fromCharCode(27) + '[[][0-?]*[ -/]*[@-~]', 'g');

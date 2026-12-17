@@ -291,7 +291,7 @@ test('WebSearch and built-in tool JSON schemas emit no non-portable Unicode \\p{
   assert.deepEqual(parsed.allowed_domains, ['example.com', 'xn--bcher-kva.example']);
   assert.deepEqual(parsed.blocked_domains, ['sub.test.org']);
   assert.throws(() => webSearchSchema.parse({query: 'test', allowed_domains: ['https://example.com/path']}));
-  for (const tool of new ToolRegistry().getToolsForActor('logox')) {
+  for (const tool of new ToolRegistry(process.cwd()).getToolsForActor('logox')) {
     assert.doesNotMatch(JSON.stringify(tool.parameters), /\\p\{/, tool.name + ' schema must not emit \\p{} regex escapes');
   }
 });

@@ -253,7 +253,7 @@ class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;}
 function mount(store: RuntimeStore, height = 24, width = 80) {
   const input = new Input(), output = new TerminalScreen();
   output.columns = width; output.rows = height;
-  const instance = renderTerminal(<App stage sessionId="s" store={store} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
+  const instance = renderTerminal(<App projectRoot={process.cwd()} stage sessionId="s" store={store} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, incrementalRendering: true, patchConsole: false, exitOnCtrlC: false});
   const settle = async (ms = 80) => {await delay(ms); await instance.waitUntilRenderFlush();};
   const key = async (text: string) => {input.write(text); await settle();};

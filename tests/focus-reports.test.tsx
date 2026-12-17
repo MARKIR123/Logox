@@ -28,7 +28,7 @@ async function session(run: (h: {write(text: string): Promise<void>; writeParts(
   let closed = false;
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App store={store} sessionId="s" onSubmit={async text => {submissions.push(text);}} onCancel={() => {}}
+    instance = render(<App projectRoot={process.cwd()} store={store} sessionId="s" onSubmit={async text => {submissions.push(text);}} onCancel={() => {}}
       onClose={async () => {closed = true;}}/>, {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true,
       patchConsole: false, exitOnCtrlC: false, maxFps: 100});
   });

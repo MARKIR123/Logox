@@ -79,7 +79,7 @@ export function useKeyboard(ctx: ShellContext): void {
     // Ctrl+V / Alt+V reads the clipboard itself: a screenshot becomes an `[Image #N]` tag that sends the image with the message, copied files
     // insert their paths. (Windows Terminal keeps Ctrl+V for its own paste, so Alt+V is the sure key there.)
     if (editableComposer && input === 'v' && (key.ctrl || key.meta) && !key.shift) {
-      pasteClipboard(pastedImageDir(process.cwd(), sessionId), text => edit(current => insert(current, text)), (text, tone) => flash(text, 2500, tone));
+      pasteClipboard(pastedImageDir(ctx.projectRoot, sessionId), text => edit(current => insert(current, text)), (text, tone) => flash(text, 2500, tone));
       return;
     }
     if (editableComposer && key.ctrl && input === 'x') {

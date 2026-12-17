@@ -1,10 +1,8 @@
-import {existsSync} from 'node:fs';
-import {resolve} from 'node:path';
 import type {SceneSegment} from '../tui/timeline/scene.js';
 import {linkSegments, textLines, type ToolLine, type ToolView} from '../tui/timeline/tool-card.js';
 import {palette} from '../tui/appearance/theme.js';
 import {clipLine} from '../tui/terminal/text.js';
-import {imageSize} from '../tools/ReadTool/image-size.js';
+import type {ReadFact} from '../tools/facts.js';
 import {relativeToCwd, truncateDisplayPath} from '../tools/ui-format.js';
 
 /**
@@ -66,7 +64,7 @@ function consoleView(result: string): {view: ToolView; errors: number} {
 }
 
 /** The row for one browser action. `action` is the tool name without `browser_`; `result` is empty while the call runs. */
-export function browserRow(action: string, args: Record<string, unknown>, result: string, base: string): BrowserRow {
+export function browserRow(action: string, args: Record<string, unknown>, result: string, base: string, cwd?: string, image?: ReadFact): BrowserRow {
   const verb = (word: string): SceneSegment => ({text: word, color: base});
   const object = (value: string): SceneSegment => ({text: value, color: palette.fg});
   const row = (segments: SceneSegment[], view: ToolView = {fixed: true}): BrowserRow => ({segments, title: segments.map(s => s.text).join(''), view});
@@ -112,12 +110,11 @@ export function browserRow(action: string, args: Record<string, unknown>, result
     case 'take_screenshot': {
       const found = /\]\(([^\r\n]+?\.(?:png|jpe?g|webp))\)/i.exec(result)?.[1] ?? /((?:[A-Za-z]:)?[^\s"'()[\]]+\.(?:png|jpe?g|webp))/i.exec(result)?.[1] ?? text(args.filename);
       const path = found ?? '';
-      const full = path ? resolve(process.cwd(), path) : '';
       const clip = args.clip as Record<string, unknown> | undefined;
-      const size = full && !clip ? imageSize(full) : undefined;
+      const size = !clip && image?.kind === 'image' && image.width && image.height ? image : undefined;
       const region = clip ? [verb(' '), object(`${clip.width} × ${clip.height} at (${clip.x}, ${clip.y})`)] : [];
       return row([verb('Screenshot'), ...region, ...(element ? [verb(' of '), object(quote(element))] : []), ...(size ? [verb(' '), object(`${size.width} × ${size.height}`)] : []),
-        ...(path ? [verb(' → '), {text: truncateDisplayPath(existsSync(full) ? relativeToCwd(full) : path, 56), color: palette.path}] : [])]);
+        ...(path ? [verb(' → '), {text: truncateDisplayPath(relativeToCwd(path, cwd), 56), color: palette.path}] : [])]);
     }
     case 'snapshot': {
       const info = page(result);

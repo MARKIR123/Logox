@@ -22,7 +22,7 @@ test('实际会话屏幕中的表格保持内容宽度，代码框线铺满，�
   const input = new Input(), output = new TerminalScreen(), store = new RuntimeStore();
   output.columns = 80; output.rows = 24;
   store.message('s', 'logox', 'assistant', '| 阶段 | 状态 |\n| --- | --- |\n| 基本功能 | 进行中 |\n\n```powershell\nnpm ci --ignore-scripts\nnpm run build\nnpm start\n```');
-  const instance = renderTerminal(<App stage sessionId="s" store={store} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
+  const instance = renderTerminal(<App projectRoot={process.cwd()} stage sessionId="s" store={store} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, incrementalRendering: true, maxFps: 30, patchConsole: false, exitOnCtrlC: false});
   try {
     // A resize can erase the frame even if the new dimensions match the last commit.
@@ -51,7 +51,7 @@ test('独立滚动画布：实际屏幕正确，连续滚动不更新 React，�
   let commits = 0;
   const errors: string[] = [], originalError = console.error;
   console.error = (...args: unknown[]) => {errors.push(args.map(String).join(' '));};
-  const instance = renderTerminal(<Profiler id="app" onRender={() => {commits++;}}><App stage sessionId="s" store={store} surfaces={surfaces}
+  const instance = renderTerminal(<Profiler id="app" onRender={() => {commits++;}}><App projectRoot={process.cwd()} stage sessionId="s" store={store} surfaces={surfaces}
     onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/></Profiler>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, incrementalRendering: true, maxFps: 30, patchConsole: false, exitOnCtrlC: false});
   const settle = async () => {await delay(65); await instance.waitUntilRenderFlush();};
@@ -123,7 +123,7 @@ test('异步 stdout 的 Ink 与画布写出顺序一致，屏幕阅读器保留 
     const input = new Input(), output = new AsyncScreen(), store = new RuntimeStore();
     output.columns = 40; output.rows = 12;
     const id = store.message('s', 'logox', 'assistant', Array.from({length: 50}, (_, i) => 'ASYNC-' + i).join('\n'));
-    const instance = renderTerminal(<App stage store={store} sessionId="s" onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
+    const instance = renderTerminal(<App projectRoot={process.cwd()} stage store={store} sessionId="s" onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
       {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, incrementalRendering: true,
         isScreenReaderEnabled: screenReader, maxFps: 100, patchConsole: false, exitOnCtrlC: false});
     const settle = async () => {await delay(50); await instance.waitUntilRenderFlush();};

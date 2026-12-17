@@ -116,6 +116,7 @@ export interface AppProps {
   /** The session's background Shell jobs: the footer shows a `⧗ N jobs` pill while some run (click: the `/jobs` page). */
   shellJobs?: ShellJobsSource;
   registerInterrupt?: (handler: () => void) => () => void;
+  projectRoot: string;
   sessionId: string;
   demoScene?: boolean;
   stage?: boolean;
@@ -154,7 +155,7 @@ const noLoginSnapshot = () => null;
 const noMailboxRevision = () => 0;
 const noStageFacts: StageFacts = {roster: [], actors: {}, events: []};
 
-export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, demoScene = false, stage = false, scenario, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onDraft}: AppProps) {
+export function App({projectRoot, store, savedView, backgroundBusy, backgroundWaiting = 0, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, demoScene = false, stage = false, scenario, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onDraft}: AppProps) {
   const plane = useContext(TerminalPlaneContext);
   setLivePlans(plans); // a Plan card in the timeline reads the plan as it stands now
   const directPlaneStream = Boolean(plane) && stage && !demoScene;
@@ -392,12 +393,13 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     (!stage || stageFoldOpen(snapshot, request.requestId, sceneUi.folds));
 
   const stageControls = useMemo(() => ({
+    projectRoot,
     stopping,
     focusedStop: focus === 'stop' ? focusedStop : '',
     hoveredStop,
     focusedQuestionId: dockQuestion ? request.requestId : '',
     activeShortcutsId: focus === 'question' && approvalExplicit && request?.kind === 'permission' ? request.requestId : '',
-  }), [stopping, focus, focusedStop, hoveredStop, dockQuestion, request, approvalExplicit]);
+  }), [projectRoot, stopping, focus, focusedStop, hoveredStop, dockQuestion, request, approvalExplicit]);
   const liveWindowTasks = useMemo(() => activities.filter(item => item.ownerId === currentView && isWorking(item.status)), [activities, currentView]);
   const selectedSteerTask = selectedActivityId ? activities.find(item => item.activityId === selectedActivityId)
     : liveWindowTasks.length === 1 ? liveWindowTasks[0] : undefined;
@@ -847,14 +849,14 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   // A paste that is exactly one local image file (a file dropped on the terminal) becomes an `[Image #N]` tag that sends the image along; an empty
   // paste (what some terminals send for Ctrl+V when the clipboard holds only an image) reads the clipboard itself.
   usePaste(text => {exitDeadline.current = 0; if (composerExpanded) return; setNotice(''); setComposerBlurred(false); if ((!loginState || loginFolded) && !surface) {
-    const add = (value: string) => edit(current => insert(current, value)), dir = pastedImageDir(process.cwd(), sessionId);
+    const add = (value: string) => edit(current => insert(current, value)), dir = pastedImageDir(projectRoot, sessionId);
     const image = pastedImagePath(text);
     if (image) void stagePastedImage(image, dir).then(add, () => add(text));
     else if (text) add(text);
     else pasteClipboard(dir, add, (message, tone) => flash(message, 2500, tone));
   }});
   const shell: ShellContext = {
-    store, sessionId, stage, demoScene, scenario, snapshot, roles, plane, stdout, onSubmit: submitWithTheater, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
+    store, projectRoot, sessionId, stage, demoScene, scenario, snapshot, roles, plane, stdout, onSubmit: submitWithTheater, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
     activity, pending, request, response, questionPanel, inlineRequest, freeAnswer, scene, setScene, foldActivityId, cardCursor,
     setCardCursor, setSelectedActivityId, setSelectedRequestId, setResponses, expanded, setExpanded, setDetailOffset, detailMax, focus, setFocus,
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,

@@ -38,7 +38,7 @@ async function fixture(items: MailboxItem[], rows = 24, queued: string[] = []) {
   for (const text of queued) store.addPending({sessionId: 's', ownerId: 'logox', windowId: 'logox', text, time: 1});
   output.columns = 120; output.rows = rows;
   let instance!: ReturnType<typeof renderTerminal>;
-  const props: AppProps = {store, sessionId: 's', stage: true, getStatus: () => ({ownerId: 'logox', name: 'Logox', state: 'running'}), mailbox: mock.source,
+  const props: AppProps = {projectRoot: process.cwd(), store, sessionId: 's', stage: true, getStatus: () => ({ownerId: 'logox', name: 'Logox', state: 'running'}), mailbox: mock.source,
     onSubmit: async () => {}, onCancel() {}, onClose: async () => {}, onSendPending: id => {queuedSent.push(id);}};
   const queuedSent: string[] = [];
   await act(async () => {instance = renderTerminal(<App {...props}/>, {stdin: input, stdout: output, stderr: output,

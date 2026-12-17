@@ -23,7 +23,7 @@ async function run(script: (key: (text: string) => Promise<void>, screen: () => 
     arguments: {command: 'npm ci --ignore-scripts'}, reason: 'installs packages', mode: 'auto', suggestion: {tool: 'shell', pattern: 'npm ci', label: 'npm ci *'}, ...extra});
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App {...(stage ? {stage: true} : {})} store={store} sessionId="s" onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>, {
+    instance = render(<App projectRoot={process.cwd()} {...(stage ? {stage: true} : {})} store={store} sessionId="s" onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>, {
       stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});
   });
   const key = async (text: string) => {await act(async () => {input.write(text); await delay(40);}); await act(async () => {await instance.waitUntilRenderFlush();});};
@@ -82,7 +82,7 @@ async function mountStage(setup: (store: RuntimeStore) => void, extra: Partial<A
   setup(store);
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App stage store={store} sessionId="s" getStatus={mockStatus} notices={board} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}} {...extra}/>, {
+    instance = render(<App projectRoot={process.cwd()} stage store={store} sessionId="s" getStatus={mockStatus} notices={board} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}} {...extra}/>, {
       stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});
   });
   const flush = async () => {await act(async () => {await instance.waitUntilRenderFlush();});};

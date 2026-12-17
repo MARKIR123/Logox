@@ -73,7 +73,7 @@ test('动态角色真实 Ink：自定义身份与卡片、独立草稿、切换�
     stage: '完成', detail: '', summary: {title: '已查清调用链', report: '证据位于 src/a.ts:2', source: 'model'}});
   store.message('s', 'scout', 'user', '查调用链', {activityId: 'custom'});
   let instance!: ReturnType<typeof renderTerminal>;
-  await act(async () => {instance = renderTerminal(<App store={store} sessionId="s" stage getActors={() => roles}
+  await act(async () => {instance = renderTerminal(<App projectRoot={process.cwd()} store={store} sessionId="s" stage getActors={() => roles}
     onSubmit={async (text, source) => {submissions.push({text, source});}} onCancel={() => {}} onClose={async () => {}}/>,
   {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false});});
   const key = async (text: string) => {await act(async () => {input.write(text); if (text === '\x1b') await delay(45);}); await instance.waitUntilRenderFlush();};
@@ -107,7 +107,7 @@ test('真实 Ink：新请求重新展开已折叠 Actor 卡片，同一请求刷
       options: [{id: 'yes', label: '转用', description: '仅本次任务'}, {id: 'no', label: '不转用', description: '保留当前结果'}]}]});
   const first = ask('第一个模型候选');
   let instance!: ReturnType<typeof renderTerminal>;
-  await act(async () => {instance = renderTerminal(<App store={store} sessionId="s" stage onSubmit={async () => {}}
+  await act(async () => {instance = renderTerminal(<App projectRoot={process.cwd()} store={store} sessionId="s" stage onSubmit={async () => {}}
     onCancel={() => {}} onClose={async () => {store.interactions.close();}}/>, {
       stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true,
       patchConsole: false, exitOnCtrlC: false, maxFps: 60,

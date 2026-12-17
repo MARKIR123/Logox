@@ -32,7 +32,7 @@ test('mouse dragging on status bar copies selected text via OSC 52', async () =>
   output.columns = 100; output.rows = 24;
 
   let instance!: ReturnType<typeof renderTerminal>;
-  const props: AppProps = {
+  const props: AppProps = {projectRoot: process.cwd(),
     store, sessionId: 's', stage: true,
     getStatus: () => ({ownerId: 'logox', name: 'Logox', state: 'running', model: {provider: 'anthropic', model: 'claude-opus-5'}}),
     onSubmit: async () => {}, onCancel() {}, onClose: async () => {},

@@ -102,7 +102,7 @@ export function createShellJobs(deps: ShellJobDeps): ShellJobs {
   const stopListening = () => {stopExits(); stopWakes();};
   return {
     list: () => listBackgroundJobs(deps.sessionId).map(job => view(job, deps.nameOf)),
-    subscribe: listener => onBackgroundJobsChanged(listener),
+    subscribe: listener => onBackgroundJobsChanged(deps.sessionId, listener),
     stop: id => {
       const job = listBackgroundJobs(deps.sessionId).find(item => item.id === id);
       if (!job || job.exitCode !== undefined || job.stopped) return false;

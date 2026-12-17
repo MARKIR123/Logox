@@ -23,7 +23,7 @@ function noSummary(): never {throw new Error('常规整理不应额外调用模�
 async function fixture(policy: Record<string, unknown> = {}, model = capacity, provider: Provider = {respond: async () => noSummary()}) {
   const directory = await mkdtemp(join(tmpdir(), 'logox-context-'));
   const journal = new Journal(directory), reports: string[] = [];
-  const options = {journal, policy: contextPolicySchema.parse(policy), model: () => model, maxOutput: 16384,
+  const options = {cwd: directory, journal, policy: contextPolicySchema.parse(policy), model: () => model, maxOutput: 16384,
     summarizer: () => ({model, provider}), report: (_identity: unknown, text: string) => {reports.push(text);}};
   return {directory, journal, reports, contexts: new ContextManager(options), options,
     async append(activityId: string, message: ModelMessage) {

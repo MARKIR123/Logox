@@ -31,7 +31,7 @@ function task(store: RuntimeStore, id: string, ownerId = 'techne') {
 function mount(store: RuntimeStore, extra: Partial<React.ComponentProps<typeof App>> = {}) {
   const input = new Input(), output = new TerminalScreen(), stopped: string[] = [];
   let closed = 0;
-  const instance = renderTerminal(<App stage store={store} sessionId="s" onSubmit={async () => {}}
+  const instance = renderTerminal(<App projectRoot={process.cwd()} stage store={store} sessionId="s" onSubmit={async () => {}}
     onCancel={id => stopped.push(id)} onClose={async () => {closed++;}} {...extra}/>, {
     stdin: input, stdout: output, stderr: output, interactive: true, alternateScreen: true,
     patchConsole: false, exitOnCtrlC: false, maxFps: 100,

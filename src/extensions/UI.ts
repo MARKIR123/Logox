@@ -151,10 +151,10 @@ export const UI: ToolUI = {
     const step = message.step;
     const failed = step?.state === 'failed' || step?.state === 'cancelled' || Boolean(step?.disposition);
     const done = step === undefined || step.state === 'completed';
-    const failure = () => failureView(text, step ?? false);
+    const failure = () => failureView(text, step ?? false, context.cwd);
     const browser = browserAction(call);
     if (browser && !list) {
-      const row = browserRow(browser.action, parameters, done ? text : '', open ? palette.fg : palette.muted);
+      const row = browserRow(browser.action, parameters, done ? text : '', open ? palette.fg : palette.muted, context.cwd, step?.facts?.read);
       renderToolCard(context, {title: row.title, titleSegments: row.segments, handlesFailure: true, view: () => failed ? failure() : row.view});
       return;
     }

@@ -101,7 +101,7 @@ test('正式 /model：按供应商标签页呈现，标题带目标角色，Tab 
     provider: {respond: async () => {throw new Error('不应调用模型');}}});
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App stage sessionId={app.sessionId} store={app.store} surfaces={app.surfaces} authentication={app.authentication}
+    instance = render(<App projectRoot={process.cwd()} stage sessionId={app.sessionId} store={app.store} surfaces={app.surfaces} authentication={app.authentication}
       getCommandContext={app.commandContext} onSubmit={app.submit} onCancel={app.cancel} onClose={app.close}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});
   });

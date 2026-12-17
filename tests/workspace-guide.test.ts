@@ -106,7 +106,7 @@ test('an empty project can load the installed workspace guide and run its exampl
   const installed = join(home, '.logox', 'terminal-extensions');
   await mkdir(installed, {recursive: true});
   await writeFile(join(installed, 'session-id.mjs'), blocks[3]!);
-  app = (await loadTerminalExtensions(app, home, {})).application;
+  app = (await loadTerminalExtensions(app, home, cwd, {})).application;
   for (const change of [false, true]) {
     if (change) await app.submit('/new');
     const session = app.activeSession();

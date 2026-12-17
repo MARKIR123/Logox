@@ -11,6 +11,7 @@ import type {ActorServices} from '../actors/services.js';
 import {createCommandTabsFor, type ApplicationCommandContext, type QueryPage} from '../application-commands.js';
 import type {SessionState} from '../app/state.js';
 import type {SessionStatus} from '../app/status.js';
+import {activeTheme} from '../config/theme-palette.js';
 import {kernelPreferenceSchema, themeSchema, type Config} from '../config/config.js';
 import {effortSchema, StateFile} from '../config/model-preferences.js';
 import {settingDefinition, settingDefinitions, settingOptions, settingsPages, saveSettings, type SettingsEnv} from '../config/settings-definitions.js';
@@ -53,9 +54,10 @@ export function loadUiPreferences(homeDir: string, config: Config | undefined, i
   void ui.load().then(saved => {
     if (ui.saved) {
       // Older preferences stored display names; resolve to the file ID.
-      applyThemePreset(resolveTheme(saved.theme)?.name ?? DEFAULT_THEME);
+      const name = resolveTheme(saved.theme)?.name ?? DEFAULT_THEME;
+      if (name !== activeTheme()) applyThemePreset(name);
       if (interactive && process.stdout.isTTY) applyCursorStyle(saved.cursor as CursorStyleName, process.stdout);
-    } else if (!themeCustomizedInToml) applyThemePreset(DEFAULT_THEME);
+    } else if (!themeCustomizedInToml && !activeTheme()) applyThemePreset(DEFAULT_THEME);
   }).catch(() => {});
   return ui;
 }

@@ -173,12 +173,12 @@ function chosen(answer: unknown, question: AskedQuestion): {text: string; note?:
 }
 
 /** A record of the exchange once the picker is done: `Q` per question, the chosen answer bold in the user color; `answered` or `cancelled`. */
-export function questionView(args: Record<string, unknown>, result: string, step?: Step): ToolView {
+export function questionView(args: Record<string, unknown>, result: string, step?: Step, cwd?: string): ToolView {
   let outcome: Record<string, unknown> = {};
   try {const parsed: unknown = JSON.parse(result); if (parsed && typeof parsed === 'object') outcome = parsed as Record<string, unknown>;} catch {}
   const response = outcome.response && typeof outcome.response === 'object' ? outcome.response as Record<string, unknown> : {};
   const answers = response.answers && typeof response.answers === 'object' ? response.answers as Record<string, unknown> : {};
-  if (outcome.status === undefined && result.trim()) return failureView(result, step ?? false);
+  if (outcome.status === undefined && result.trim()) return failureView(result, step ?? false, cwd);
   const answered = outcome.status === 'answered';
   const questions = askedQuestions(args);
   const lines = (width: number): readonly ToolLine[] => questions.flatMap((question, index): ToolLine[] => {
@@ -200,7 +200,7 @@ export const UI: ToolUI = {...base, interaction,
   render(context) {
     const call = context.call ?? messageToolCall(context.message);
     if (!call) return;
-    renderToolCard(context, {title: UI.title(call), handlesFailure: true, view: result => questionView(callArgs(call), result, context.message.step)});
+    renderToolCard(context, {title: UI.title(call), handlesFailure: true, view: result => questionView(callArgs(call), result, context.message.step, context.cwd)});
   },
   title(call) {
   try {

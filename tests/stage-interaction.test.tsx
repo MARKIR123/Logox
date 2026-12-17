@@ -30,7 +30,7 @@ function strip(text: string): string {return text.replace(/\x1b\[[\d;]*m/g, '');
 function mount(store: RuntimeStore, extra: Partial<React.ComponentProps<typeof App>> = {}, height = 24) {
   const input = new Input(), output = new TerminalScreen(), stopped: string[] = [];
   output.columns = 80; output.rows = height; let commits = 0;
-  const instance = renderTerminal(<Profiler id="app" onRender={() => {commits++;}}><App stage sessionId="s" store={store} onSubmit={async () => {}} onCancel={id => stopped.push(id)} onClose={async () => {}} {...extra}/></Profiler>,
+  const instance = renderTerminal(<Profiler id="app" onRender={() => {commits++;}}><App projectRoot={process.cwd()} stage sessionId="s" store={store} onSubmit={async () => {}} onCancel={id => stopped.push(id)} onClose={async () => {}} {...extra}/></Profiler>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, incrementalRendering: true, patchConsole: false, exitOnCtrlC: false});
   const settle = async (ms = 60) => {await delay(ms); await instance.waitUntilRenderFlush();};
   // Resolve once a full observation window passes with no terminal output, so late frames from earlier transitions drain first.

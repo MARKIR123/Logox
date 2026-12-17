@@ -272,7 +272,12 @@ export async function loadConfig(cwd: string, overrides: Record<string, unknown>
       content = await readFile(file, 'utf8');
     }
     catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue; throw error;}
-    try {raw = merge(raw, parse(content, {unsafeKeyBehaviour: 'throw'}));}
+    try {
+      const layer = parse(content, {unsafeKeyBehaviour: 'throw'});
+      // Display preferences belong to the user, never to a project or its ancestors.
+      if (file !== files[0]) delete layer.theme;
+      raw = merge(raw, layer);
+    }
     catch {throw new Error('Invalid config: ' + file + ' (check TOML format and api_key_env)');}
   }
   // Saved provider records (`~/.logox/custom-providers.json`) must load before the saved model selection is validated;

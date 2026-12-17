@@ -75,7 +75,7 @@ function editRun(failure: string) {
   };
   call('c1', 'a\nb\nc', 'a\nB\nc\nd\ne');
   call('c2', 'zzz', 'yyy', failure);
-  return plain(buildStageRows(store.getSnapshot(), 's', 'logox', 160, {}, null));
+  return plain(buildStageRows(store.getSnapshot(), 's', 'logox', 160, {}, null, {}, undefined, {projectRoot: process.cwd()}));
 }
 
 test('a failed Edit in a run says so and labels the counts of the edits that applied', () => {
@@ -92,9 +92,9 @@ test('a failed Edit in a run says so and labels the counts of the edits that app
 
 test('shortenPaths makes workspace paths relative and scratchpad paths scratchpad/<file>', () => {
   const cwd = process.cwd().replaceAll('\\', '/');
-  assert.equal(shortenPaths(`cannot open ${cwd}/src/a.ts: denied`), 'cannot open src/a.ts: denied');
-  assert.equal(shortenPaths('see C:\\Users\\x\\AppData\\Local\\Temp\\logox-scratchpad\\abc\\sess\\techne\\out\\log.txt now'), 'see scratchpad/out/log.txt now');
-  assert.equal(shortenPaths('no paths and/or such'), 'no paths and/or such');
+  assert.equal(shortenPaths(`cannot open ${cwd}/src/a.ts: denied`, cwd), 'cannot open src/a.ts: denied');
+  assert.equal(shortenPaths('see C:\\Users\\x\\AppData\\Local\\Temp\\logox-scratchpad\\abc\\sess\\techne\\out\\log.txt now', cwd), 'see scratchpad/out/log.txt now');
+  assert.equal(shortenPaths('no paths and/or such', cwd), 'no paths and/or such');
 });
 
 test('a Shell failure header shows Exit N and the first meaningful error line, not PowerShell locators', () => {

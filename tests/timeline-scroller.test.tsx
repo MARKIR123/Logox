@@ -130,7 +130,7 @@ function mountApp(store: RuntimeStore, {columns = 100, rows = 24, sessionId = 's
   const input = new Input(), output = new TerminalScreen();
   output.columns = columns; output.rows = rows;
   const instance = renderTerminal(
-    <App stage sessionId={sessionId} store={store} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
+    <App projectRoot={process.cwd()} stage sessionId={sessionId} store={store} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, incrementalRendering: true, patchConsole: false, exitOnCtrlC: false},
   );
   const settle = async (ms = 80) => {await delay(ms); await instance.waitUntilRenderFlush();};

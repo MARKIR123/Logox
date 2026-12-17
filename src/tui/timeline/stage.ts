@@ -56,7 +56,7 @@ import {parseAssignmentForDisplay} from '../../tools/orchestration/ActorTool/bri
 const THOUGHT_MARK = '∴ ';
 interface ThinkingEntry {readonly item: Message; readonly request: ThinkingRequest}
 
-export interface StageControls {readonly stopping?: ReadonlySet<string>; readonly focusedStop?: string; readonly hoveredStop?: string; readonly focusedQuestionId?: string; readonly activeShortcutsId?: string;
+export interface StageControls {readonly projectRoot?: string; readonly stopping?: ReadonlySet<string>; readonly focusedStop?: string; readonly hoveredStop?: string; readonly focusedQuestionId?: string; readonly activeShortcutsId?: string;
   /** Overrides the `Tool output` setting for this build (the /theme sample always shows its tool rows). */
   readonly toolOutput?: 'concise' | 'verbose'}
 
@@ -70,8 +70,8 @@ function isTimelineError(message: Message): boolean {
     (message.systemEventKind === 'command_error' || message.systemEventKind === 'model_error');
 }
 /** The live subtitle of a running card with no temporary state; undefined otherwise. Only a folded card carries it: an open card shows its tool rows, and an actor's own window never summarizes itself. */
-function activityLive(activity: RuntimeSnapshot['activities'][number], activityMessages: readonly Message[] | undefined, override: string | undefined, folded: boolean): LiveStatus | undefined {
-  return folded && activity.status === 'running' && !override ? liveStatus(activityMessages ?? []) : undefined;
+function activityLive(activity: RuntimeSnapshot['activities'][number], activityMessages: readonly Message[] | undefined, override: string | undefined, folded: boolean, cwd?: string): LiveStatus | undefined {
+  return folded && activity.status === 'running' && !override ? liveStatus(activityMessages ?? [], cwd) : undefined;
 }
 function activityStatus(activity: RuntimeSnapshot['activities'][number], pendingPermission = false): string {
   if (pendingPermission && isWorking(activity.status)) return 'Awaiting approval';
@@ -750,13 +750,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const perfStart = perf.active ? performance.now() : 0;
   const viewColor = windowAccent(view, ownerColor(view, roles));
   const builder = createBuilder(width, hovered, roles, viewColor);
-  const pastedImages = pastedImageDir(process.cwd(), sessionId);
+  const {projectRoot} = controls;
+  const pastedImages = projectRoot && pastedImageDir(projectRoot, sessionId);
   const attempts = actorAttempts(snapshot.activities);
   const projection = messageProjection(snapshot, sessionId, view, controls.toolOutput ?? uiSettings().toolOutput);
   const transcriptFor = (id: string) => projection.streamed?.get(id) ?? projection.staged.get(id);
   const {messages, activities, actorsByRoot, tags, anamnesisNotes: notes, harvestCorners, lastMessage, waiting, liveActivities, ungrouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
-  const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(projection.liveCards) + ':' + [...harvestCorners.values()].flat().map(note => note.activityId + note.version).join(',');
+  const rev = (projectRoot ?? '') + ':' + themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(projection.liveCards) + ':' + [...harvestCorners.values()].flat().map(note => note.activityId + note.version).join(',');
   const thinkingDisplay = ui.thinkingDisplay;
   const hasAnyPending = snapshot.interactions.some(request => request.status === 'pending');
   const pending = hasAnyPending ? snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view)) : [];
@@ -840,7 +841,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const cardState = (activity: RuntimeSnapshot['activities'][number], folded: boolean): {override: string | undefined; live: LiveStatus | undefined} => {
     const temporary = temporaryState(activity.ownerId, activity.activityId);
     if (temporary?.clockStart !== undefined && folded && activity.status === 'running') return {override: undefined, live: {activity: temporary.label, clockStart: temporary.clockStart}};
-    return {override: temporary?.label, live: activityLive(activity, transcriptFor(activity.activityId), temporary?.label, folded)};
+    return {override: temporary?.label, live: activityLive(activity, transcriptFor(activity.activityId), temporary?.label, folded, projectRoot)};
   };
   const seen = new Set<string>();
   type Frame = Parameters<typeof insetFrame>[0];
@@ -949,7 +950,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
             expanded: open(faultFoldId(message.id)), bodyExpanded: open(expanderId(faultFoldId(message.id))), frame: inner}),
         });
       } else if (run && run.length > 1) {
-        renderEditRun({builder: chunk, message, ...(frame ? {frame} : {}), open: open(message.id), isOpen: open, accent: rail}, run);
+        renderEditRun({builder: chunk, message, cwd: projectRoot, ...(frame ? {frame} : {}), open: open(message.id), isOpen: open, accent: rail}, run);
       } else if (message.kind === 'tool') {
         const call = messageToolCall(message);
         const ui = getToolUI(call?.name ?? '');
@@ -957,7 +958,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         // It hangs first: the decision came before the result, so it sits above any `⎿ Error` corner of the same row.
         const auto = message.step?.auto;
         if (auto) chunk.leadCorner(inner => pushCornerText(chunk, message.id + '-auto', [auto.decision === 'approved' ? 'Auto-approved' : 'Auto-denied', auto.reason], inner));
-        (ui.render ?? renderDefaultTool)({builder: chunk, message, ...(call ? {call} : {}),
+        (ui.render ?? renderDefaultTool)({builder: chunk, message, cwd: projectRoot, ...(call ? {call} : {}),
           ...(approvals?.length ? {renderApproval: (callId: string, parent: Frame) => {
             for (const request of approvals) if (request.kind === 'permission' && request.scriptCallId === callId) interaction(request, parent, chunk);
           }} : {}),
@@ -979,7 +980,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         // Pasted or dropped images (`[Image #N]`) show as clickable thumbnails under the human message, like an image a tool read.
         if (isUser && message.text.includes('[Image #')) pushToolBody(chunk, message.id + '-images', rail,
           frame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: chunk.contentWidth, surfaceColor: viewColor},
-          {head: inner => pastedImageLines(message.text, pastedImages, message.id, inner), lines: []}, false);
+          {head: inner => pastedImages ? pastedImageLines(message.text, pastedImages, message.id, inner) : [], lines: []}, false);
       }
       rows = chunk.rows;
       if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);

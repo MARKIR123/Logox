@@ -81,7 +81,7 @@ test('live: review page after the last question; click a line to change, Enter o
   ]});
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App stage sessionId={sessionId} store={store} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {store.interactions.close();}}/>,
+    instance = render(<App projectRoot={process.cwd()} stage sessionId={sessionId} store={store} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {store.interactions.close();}}/>,
     {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});
   });
   const send = async (value: string) => {await act(async () => {input.write(value); await delay(15);}); await instance.waitUntilRenderFlush();};

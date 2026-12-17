@@ -24,7 +24,7 @@ export class ToolRegistry {
   private readonly registrations = new Map<string, ResolvedTool>();
   private readonly userOverrides = new Map<string, UserToolConfig>();
   private readonly categories: ReadonlyMap<string, string>;
-  constructor(readonly projectDir = process.cwd(), readonly userHomeDir = homedir(),
+  constructor(readonly projectDir: string, readonly userHomeDir = homedir(),
     toolsDirectory = defaultToolsDirectory(), private readonly script: boolean | (() => boolean) = false) {
     this.categories = readToolCategories(toolsDirectory);
     for (const item of builtinToolRegistrations()) this.register(item.metadata, item.definition);
@@ -138,4 +138,4 @@ export class ToolRegistry {
 }
 
 /** Compatibility for stateless presentation helpers; application assembly owns its own registry. */
-export const defaultToolRegistry = new ToolRegistry();
+export const defaultToolRegistry = new ToolRegistry(defaultToolsDirectory());

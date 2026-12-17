@@ -9,6 +9,7 @@ import type {SendPairing} from './coordination/SendMessageTool/pairing.js';
 
 export type ToolFrame = Parameters<typeof insetFrame>[0];
 export interface ToolRenderContext {
+  cwd?: string | undefined;
   builder: ReturnType<typeof createBuilder>;
   message: Message;
   call?: ToolCall;
@@ -66,7 +67,7 @@ export interface ToolUI {
   layoutKey?(message: Message): string | undefined;
   title(call: ToolCall): string;
   /** The runtime's fallback stage label for the activity line between tool calls (`Reading src/a.ts`). Display only: never written to the timeline, the ledger or any model-facing text. */
-  stageLabel?(call: ToolCall): string | undefined;
+  stageLabel?(call: ToolCall, cwd?: string): string | undefined;
   render?(context: ToolRenderContext): void;
   renderActivity?(context: ActorActivityContext): void;
   readonly interaction?: ToolInteractionAdapter;

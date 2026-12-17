@@ -25,7 +25,7 @@ test('built-in names, validation, batching and model definitions agree on the lo
 });
 
 test('ToolRegistry filters tools for director vs worker vs custom actor', () => {
-  const registry = new ToolRegistry();
+  const registry = new ToolRegistry(process.cwd());
 
   // Director (logox) has access to core, orchestration, and protocol
   const logoxTools = registry.getToolsForActor('logox');
@@ -53,7 +53,7 @@ test('ToolRegistry filters tools for director vs worker vs custom actor', () => 
 });
 
 test('ToolRegistry reports terminalVisibility correctly (silent for _GitStatus)', () => {
-  const registry = new ToolRegistry();
+  const registry = new ToolRegistry(process.cwd());
   assert.equal(registry.getTerminalVisibility('Read'), 'card');
   assert.equal(registry.getTerminalVisibility('Shell'), 'card');
   assert.equal(registry.getTerminalVisibility('_GitStatus'), 'silent');
@@ -88,7 +88,7 @@ test('ToolRegistry loads and applies user overrides from .logox/tools.json', asy
 });
 
 test('ToolRegistry formats all deferred contracts under category descriptions', () => {
-  const registry = new ToolRegistry();
+  const registry = new ToolRegistry(process.cwd());
   const promptSection = registry.formatExplicitPromptSection('logox');
   assert.match(promptSection, /  - protocol\/:/);
   assert.doesNotMatch(promptSection, /    - _FinishRound:/);
@@ -97,7 +97,7 @@ test('ToolRegistry formats all deferred contracts under category descriptions', 
 });
 
 test('ToolRegistry discovery omits eager tools and includes every eligible deferred tool', () => {
-  const registry = new ToolRegistry();
+  const registry = new ToolRegistry(process.cwd());
   const text = registry.formatTieredToolsPrompt('logox');
   assert.match(text, /LoadTools/);
   assert.doesNotMatch(text, /^\s*(?:- )?(Read|Grep|Shell|_FinishRound):/m);

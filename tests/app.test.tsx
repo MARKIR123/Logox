@@ -49,7 +49,7 @@ test('全屏真实 Ink 接线：主草稿在提问期间可编辑，稍后回答
   });
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App store={store} sessionId="s"
+    instance = render(<App projectRoot={process.cwd()} store={store} sessionId="s"
       onSubmit={async text => { submissions.push(text); }}
       onCancel={() => {}} onClose={async () => {store.interactions.close();}}/>, {
       stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true,
@@ -111,7 +111,7 @@ test('npm run demo 场景接线：内联思考/工具卡、三角色卡、内联
   const store = runtime.store;
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App store={store} sessionId="demo" demoScene scenario={runtime.scenario}
+    instance = render(<App projectRoot={process.cwd()} store={store} sessionId="demo" demoScene scenario={runtime.scenario}
       onSubmit={runtime.submit} onCancel={runtime.cancel} onClose={runtime.close}/>, {
       stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true,
       patchConsole: false, exitOnCtrlC: false, maxFps: 100,
@@ -197,7 +197,7 @@ test('多行输入真实 Ink 接线：Shift+Enter、粘贴、五行视口、缩�
   const permission = store.interactions.open({kind: 'permission', sessionId: 's', activityId: 'a', ownerId: 'techne', title: '许可', tool: 'write', arguments: {path: 'a.ts'}, reason: '等待许可'});
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App store={store} sessionId="s" onSubmit={async text => {submissions.push(text);}}
+    instance = render(<App projectRoot={process.cwd()} store={store} sessionId="s" onSubmit={async text => {submissions.push(text);}}
       onCancel={() => {}} onClose={async () => {}}/>, {
       stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true,
       patchConsole: false, exitOnCtrlC: false, maxFps: 100,
@@ -260,7 +260,7 @@ test('真实 Ink 鼠标悬停：全移动报告、纯色变亮与恢复，点击
   const line = () => output.backgroundColors[rowIndex] ?? [];
   try {
     await act(async () => {
-      instance = render(<App store={new RuntimeStore()} sessionId="hover" demoScene onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>, {
+      instance = render(<App projectRoot={process.cwd()} store={new RuntimeStore()} sessionId="hover" demoScene onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>, {
         stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100,
       });
     });
@@ -301,7 +301,7 @@ test('demo 实际请求：Ctrl+X 取消许可后继续提问，自由回答从�
   };
   try {
     await act(async () => {
-      instance = render(<App store={runtime.store} sessionId="answer" demoScene scenario={runtime.scenario}
+      instance = render(<App projectRoot={process.cwd()} store={runtime.store} sessionId="answer" demoScene scenario={runtime.scenario}
         onSubmit={runtime.submit} onCancel={runtime.cancel} onClose={runtime.close}/>, {
         stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true,
         patchConsole: false, exitOnCtrlC: false, maxFps: 100,
@@ -355,7 +355,7 @@ test('真实舞台 Ink 接线：内联许可可稍后回答，草稿保留，拒
   });
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App stage store={runtime.store} sessionId={runtime.sessionId}
+    instance = render(<App projectRoot={process.cwd()} stage store={runtime.store} sessionId={runtime.sessionId}
       onSubmit={runtime.submit} onCancel={runtime.cancel} onClose={runtime.close}/>, {
       stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true,
       patchConsole: false, exitOnCtrlC: false, maxFps: 100,
@@ -409,7 +409,7 @@ test('真实舞台的多问题可逐项选择和自由输入，回答不会覆�
     ]});
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App stage store={store} sessionId="s" onSubmit={async text => {submissions.push(text);}}
+    instance = render(<App projectRoot={process.cwd()} stage store={store} sessionId="s" onSubmit={async text => {submissions.push(text);}}
       onCancel={() => {}} onClose={async () => store.interactions.close()}/>, {
       stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true,
       patchConsole: false, exitOnCtrlC: false, maxFps: 100,
@@ -453,7 +453,7 @@ test('生产提问面板：多选空格切换与提交', {timeout: 8000}, async 
     ]}]});
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App stage store={store} sessionId="s" onSubmit={async () => {}}
+    instance = render(<App projectRoot={process.cwd()} stage store={store} sessionId="s" onSubmit={async () => {}}
       onCancel={() => {}} onClose={async () => store.interactions.close()}/>, {
       stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true,
       patchConsole: false, exitOnCtrlC: false, maxFps: 100,
@@ -485,7 +485,7 @@ test('生产提问面板：密钥只显示遮罩并提交原文', {timeout: 8000
     questions: [{id: 'key', header: '密钥', question: '输入密钥', secret: true}]});
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App stage store={store} sessionId="s" onSubmit={async () => {}}
+    instance = render(<App projectRoot={process.cwd()} stage store={store} sessionId="s" onSubmit={async () => {}}
       onCancel={() => {}} onClose={async () => store.interactions.close()}/>, {
       stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true,
       patchConsole: false, exitOnCtrlC: false, maxFps: 100,
@@ -526,7 +526,7 @@ test('实际 Ink /login：提供商选择、遮罩粘贴、持久保存、取消
   const submissions: string[] = [];
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App store={app.store} sessionId={app.sessionId} stage authentication={app.authentication} getCommandContext={app.commandContext}
+    instance = render(<App projectRoot={process.cwd()} store={app.store} sessionId={app.sessionId} stage authentication={app.authentication} getCommandContext={app.commandContext}
       onSubmit={async text => {submissions.push(text);if (text.startsWith('/login')) await app.submit(text);}}
       onCancel={app.cancel} onClose={app.close}/>, {
       stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true,
@@ -602,7 +602,7 @@ test('正式舞台命令联想：过滤、选择、补齐、执行、参数确�
     title: '写文件', tool: 'write', arguments: {path: 'fixture.txt'}, reason: '待审批'});
   let instance!: ReturnType<typeof render>;
   await act(async () => {
-    instance = render(<App stage sessionId="s" store={store}
+    instance = render(<App projectRoot={process.cwd()} stage sessionId="s" store={store}
       getCommandContext={() => ({providers: ['deepseek', 'antigravity'], loginProviders: ['deepseek'], models: ['fixture', 'qwen-test']})}
       onSubmit={async text => {submissions.push(text);}} onCancel={() => {}} onClose={async () => store.interactions.close()}/>,
       {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, maxFps: 100, patchConsole: false, exitOnCtrlC: false});

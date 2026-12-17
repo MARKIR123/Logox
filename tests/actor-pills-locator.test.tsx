@@ -73,7 +73,7 @@ test('double clicking active actor pill in footer jumps viewport anchor to actor
   }
 
   let instance!: ReturnType<typeof renderTerminal>;
-  const props: AppProps = {
+  const props: AppProps = {projectRoot: process.cwd(),
     store, sessionId: 's', stage: true,
     getActors: () => [{id: 'kalon', name: 'Kalon', title: 'Reviewer', color: '#e8a8dc', symbol: '⠋', cardClosed: '#544359'}],
     onSubmit: async () => {}, onCancel() {}, onClose: async () => {},
@@ -135,7 +135,7 @@ test('actor pill single-click scrolls to card, double-click switches to actor in
   }
 
   let instance!: ReturnType<typeof renderTerminal>;
-  const props: AppProps = {
+  const props: AppProps = {projectRoot: process.cwd(),
     store, sessionId: 's', stage: true,
     getActors: () => [{id: 'kalon', name: 'Kalon', title: 'Reviewer', color: '#e8a8dc', symbol: '✦', cardClosed: '#544359', cardOpen: '#6d5773'}],
     onSubmit: async () => {}, onCancel() {}, onClose: async () => {},
