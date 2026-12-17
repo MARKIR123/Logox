@@ -8,7 +8,7 @@ import {emptyCommandContext, type CommandContext} from '../commands.js';
 import {commandSuggestions, completionQuery} from './commands/completion.js';
 import type {CommandSurfaces} from '../commands/surfaces.js';
 import {Picker} from './panels/picker.js';
-import {SessionPicker} from './panels/session-picker.js';
+import {presentWorkspaceBrowser, SessionPicker} from './panels/session-picker.js';
 import {COMPOSER_EXPAND_LABEL, COMPOSER_EXPAND_PADDING} from './input/fullscreen-editor.js';
 import type {LoginFlow} from '../providers/login.js';
 import type {StageStatus} from '../runtime/stage-status.js';
@@ -859,7 +859,12 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     else pasteClipboard(dir, add, (message, tone) => flash(message, 2500, tone));
   }});
   const shell: ShellContext = {
-    store, projectRoot, sessionId, stage, demoScene, scenario, snapshot, roles, plane, stdout, openWorkspaceBrowser, onSubmit: submitWithTheater, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
+    store, projectRoot, sessionId, stage, demoScene, scenario, snapshot, roles, plane, stdout,
+    openWorkspaceBrowser: openWorkspaceBrowser && (() => {
+      const opened = openWorkspaceBrowser();
+      if (plane && surfaces) presentWorkspaceBrowser(plane, surfaces.getSnapshot(), columns, screenRows, windowColor);
+      return opened;
+    }), onSubmit: submitWithTheater, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
     activity, pending, request, response, questionPanel, inlineRequest, freeAnswer, scene, setScene, foldActivityId, cardCursor,
     setCardCursor, setSelectedActivityId, setSelectedRequestId, setResponses, expanded, setExpanded, setDetailOffset, detailMax, focus, setFocus,
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,
@@ -910,6 +915,7 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
       if (latest.revision === lastRevision) return;
       lastRevision = latest.revision;
       const deps = streamSyncRef.current;
+      if (!deps.timelineHeight) return; // The next visible commit reads the latest stream snapshot.
       const nextRows = buildStageRows(latest, deps.sessionId, deps.currentView, deps.timelineWidth, deps.folds, deps.hoveredFoldId, deps.responses, deps.roles, deps.stageControls);
       const nextView = deps.pushStreamRows(nextRows);
       streamFrame.current = {rows: nextRows, height: deps.timelineHeight, anchor: anchors.current[deps.currentView] ?? null, view: nextView};

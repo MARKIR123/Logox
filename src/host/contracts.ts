@@ -40,6 +40,17 @@ export const needsYouItemSchema = z.strictObject({
 }).readonly();
 export type NeedsYouItem = z.infer<typeof needsYouItemSchema>;
 
+const sessionAddress = {workspaceKey: workspaceKeySchema, sessionId: text};
+export const workspaceHubEventSchema = z.discriminatedUnion('type', [
+  z.strictObject({type: z.literal('snapshot.changed'), revision: count,
+    changedWorkspaces: z.array(workspaceKeySchema).readonly(), needsYouCount: count}),
+  z.strictObject({type: z.literal('session.needs_you'), ...sessionAddress, item: needsYouItemSchema}),
+  z.strictObject({type: z.literal('session.needs_you_resolved'), ...sessionAddress, interactionId: text}),
+  z.strictObject({type: z.literal('session.turn_settled'), ...sessionAddress, busy: z.boolean()}),
+  z.strictObject({type: z.literal('host.evicted'), workspaceKey: workspaceKeySchema, reason: z.enum(['idle', 'lru', 'closed'])}),
+]).readonly();
+export type WorkspaceHubEvent = z.infer<typeof workspaceHubEventSchema>;
+
 export const workspaceHubSnapshotSchema = z.strictObject({
   revision: count, workspaces: z.array(workspaceSummarySchema).readonly(),
   needsYou: z.array(needsYouItemSchema).readonly(), issues: z.array(z.string()).readonly(),

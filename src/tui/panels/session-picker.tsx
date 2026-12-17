@@ -1,4 +1,7 @@
 import {useContext, useEffect, useInsertionEffect, useMemo, useState} from 'react';
+import type {CommandSurface} from '../../runtime/command-surface.js';
+import {themeRevision} from '../../config/theme-palette.js';
+import type {TerminalPlane} from '../terminal/terminal-plane.js';
 import {TerminalPlaneContext} from '../terminal/terminal.js';
 import {Text, useCursor, useInput, usePaste} from 'ink';
 import {palette} from '../appearance/theme.js';
@@ -38,6 +41,29 @@ function trailing(text: string, room: number) {
   return chars.slice(i).join('');
 }
 
+function presentBody(plane: TerminalPlane, width: number, y: number, lines: readonly (readonly OverlaySegment[])[]) {
+  plane.present({rows: [], start: 0, height: 0, width, selection: null,
+    band: {y, width, height: lines.length, textOnly: true, animate: () => ({lines, sprites: [], busy: false})}});
+  plane.flush();
+}
+
+const initialFrames = new WeakMap<object, {width: number; height: number; accent: string; theme: number; layout: ReturnType<typeof sessionLayout>}>();
+
+/** Publish the cold split panes in the key batch. The mounted picker adopts the same rows and hit regions. */
+export function presentWorkspaceBrowser(plane: TerminalPlane, state: CommandSurface | null, width: number, height: number, accent: string) {
+  if (state?.kind !== 'picker' || !state.browser?.loading || state.items.length || resolvePaneTier(width, height) !== 'split') return;
+  const {browser, current} = state;
+  const workspaceIndex = Math.max(0, browser.workspaces.findIndex(row => row.key === browser.selected));
+  const {bodyHeight, bodyY, padding} = planPanelFrame({width, height, docked: true, tabDivider: true,
+    contextFooter: browser.workspaces[workspaceIndex]?.name ?? 'Enter a project directory'});
+  const panes = planSplitPane({columns: width, rows: height, mode: 'dual', focus: 'left'});
+  const layout = sessionLayout({panes, top: bodyY, height: bodyHeight, padding, scope: 'All', list: sessionList([], 'All', ''),
+    index: -1, current, accent, pointer: null, rightLevel: 0, searchLabel: '/ Type to filter…', empty: 'Loading sessions…',
+    canPin: true, browser, workspaceIndex, columns: width});
+  initialFrames.set(browser, {width, height, accent, theme: themeRevision(), layout});
+  presentBody(plane, width, bodyY, layout.rows);
+}
+
 export function SessionPicker({items, current, focus, status = 'ready', error, width, height, y = 0, notice, motion = true,
   browser, opening, onPreview, onPinWorkspace, onAddWorkspace, onStop,
   onSelect, onCancel, onEdit, onDelete, onTogglePin, onRename}: PickerProps) {
@@ -66,7 +92,7 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
   if (ready && session && (cursor.id !== session.id || cursor.index !== index)) setCursor({id: session.id, index});
 
   const left = pane === 'left';
-  const panes = planSplitPane({columns: width, rows: height, mode: 'dual', focus: pane});
+  const panes = useMemo(() => planSplitPane({columns: width, rows: height, mode: 'dual', focus: pane}), [width, height, pane]);
   const rightLevel = usePaneFade(!left, split && motion);
   const padding = panePadding(width), columns = width - padding * 2;
   const selectWorkspace = (i: number) => {
@@ -183,9 +209,16 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
   const room = width - padding - (split ? panes.right!.x0 : padding) - prefix.length - 1;
   const query = trailing((rename?.draft ?? search).text, room);
   const searchLabel = prefix + (query || (typing || rename ? '' : 'Type to filter…'));
-  const layout = sessionLayout({panes, top: y + bodyY, height: bodyHeight, padding, scope, list, index, current,
-    accent, pointer, rightLevel, searchLabel, empty, canPin: !!onTogglePin, browser, workspaceIndex, columns: width,
-    addLabel: adding ? 'Path: ' + trailing(adding.text, (panes.divider?.col ?? width) - 12) : undefined});
+  const theme = themeRevision(), canPin = !!onTogglePin;
+  const layout = useMemo(() => {
+    const initial = browser && initialFrames.get(browser);
+    if (initial && initial.width === width && initial.height === height && initial.accent === accent && initial.theme === theme &&
+        left && !addRow && !adding && !pointer && !rightLevel && scope === 'All' && !typing && !search.text && !items.length) return initial.layout;
+    return sessionLayout({panes, top: y + bodyY, height: bodyHeight, padding, scope, list, index, current,
+      accent, pointer, rightLevel, searchLabel, empty, canPin, browser, workspaceIndex, columns: width,
+      addLabel: adding ? 'Path: ' + trailing(adding.text, (panes.divider?.col ?? width) - 12) : undefined});
+  }, [panes, y, bodyY, bodyHeight, padding, scope, list, index, current, accent, pointer, rightLevel, searchLabel, empty,
+    canPin, browser, workspaceIndex, width, height, adding, left, addRow, typing, search.text, items.length, theme]);
   const hovered = pointer && layout.hits.find(hit => hit.kind === 'pin' && inRegion(pointer, hit.region));
   const pin = ready && !rename && hovered?.kind === 'pin' ? hovered : null;
   const shown = useHoverTooltip(pin ? JSON.stringify([pin.item.id, pin.region.y, pin.region.x0]) : null, motion);
@@ -286,10 +319,7 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
   useInsertionEffect(() => () => plane?.hide(), [plane]);
   useInsertionEffect(() => {
     if (!plane) return;
-    plane.present({rows: [], start: 0, height: 0, width, selection: null,
-      band: {y: layout.bounds.y0, width, height: bodyHeight,
-        animate: () => ({lines: rows, sprites: [], busy: false})}});
-    plane.flush();
+    presentBody(plane, width, layout.bounds.y0, rows);
   });
   return <PanelFrame {...frame} bleed title={split ? 'Resume Session' : left ? 'WORKSPACES' : ''} footer={footer} parts={parts}
     hovered={hitFooter(parts, pointer)} hoverColor={accent}>

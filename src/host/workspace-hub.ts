@@ -6,7 +6,7 @@ import {isOpen} from '../runtime/activity-status.js';
 import {createSessionHubForHost, SessionHubError, type SessionHandle, type SessionHub, type TerminalBindings} from '../session-hub.js';
 import {SessionPins} from '../store/session-pins.js';
 import {onAnyBackgroundJobsChanged} from '../tools/process.js';
-import {WorkspaceHubError, type WorkspaceHubSnapshot, type WorkspaceSessionSummary,
+import {WorkspaceHubError, type WorkspaceHubEvent, type WorkspaceHubSnapshot, type WorkspaceSessionSummary,
   type WorkspaceSummary, type NeedsYouItem} from './contracts.js';
 import {createSharedServices, type SharedServices} from './shared-services.js';
 import {WorkspaceCatalog, type BrowseSessions} from './workspace-catalog.js';
@@ -61,6 +61,8 @@ export class WorkspaceHub {
   private focusOrder = 0;
   private foreground: {key: string; id: string} | undefined;
   private readonly handles = new WeakMap<SessionHandle, WorkspaceSessionHandle>();
+  private readonly eventListeners = new Set<(event: WorkspaceHubEvent) => void>();
+  private busySessions = new Set<SessionApplication>();
   private readonly listeners = new Set<() => void>();
   private readonly unsubscribeJobs: () => void;
   private readonly unsubscribeMode: () => void;
@@ -94,6 +96,15 @@ export class WorkspaceHub {
     this.listeners.add(listener);
     return () => {this.listeners.delete(listener);};
   }
+  subscribeEvents(listener: (event: WorkspaceHubEvent) => void) {
+    this.eventListeners.add(listener);
+    return () => {this.eventListeners.delete(listener);};
+  }
+  private emit(event: WorkspaceHubEvent) {
+    Object.freeze(event);
+    // A disconnected event consumer must not invalidate an activation or a completed close.
+    for (const listener of this.eventListeners) try {listener(event);} catch {}
+  }
   private notify = () => {
     clearTimeout(this.notification);
     this.notification = undefined;
@@ -101,6 +112,7 @@ export class WorkspaceHub {
   };
 
   private publish() {
+    const busySessions = new Set<SessionApplication>(), events: WorkspaceHubEvent[] = [];
     const needsYou: NeedsYouItem[] = [], issues: string[] = [];
     // Hiding a workspace only removes its row. A live session still owns its lease and attention.
     const live = new Map<string, WorkspaceSummary>();
@@ -114,7 +126,12 @@ export class WorkspaceHub {
         backgroundJobs += app.shellJobs.running();
         const state = app.store.getSnapshot();
         const pending = state.interactions.filter(item => item.status === 'pending');
-        if (app.isBusy() || state.pending.length || pending.length || state.activities.some(item => isOpen(item.status))) running++;
+        if (app.isBusy() || state.pending.length || pending.length || state.activities.some(item => isOpen(item.status))) {
+          running++;
+          busySessions.add(app);
+        } else if (this.busySessions.has(app)) {
+          events.push({type: 'session.turn_settled', workspaceKey: key, sessionId: id, busy: false});
+        }
         if (pending.length) waiting++;
         for (const item of pending) needsYou.push(Object.freeze({workspaceKey: key, sessionId: id,
           interactionId: item.requestId, kind: item.kind, summary: item.title.replace(/\s+/g, ' ').trim()}));
@@ -129,11 +146,41 @@ export class WorkspaceHub {
     }).sort(compare);
     const limit = this.hostLimit();
     if (this.active.size + this.opening.size > limit) issues.push('Active workspaces exceed the configured limit of ' + limit + '.');
-    const attention = JSON.stringify(needsYou) !== JSON.stringify(this.snapshot.needsYou);
-    if (!attention && JSON.stringify(workspaces) === JSON.stringify(this.snapshot.workspaces)
-      && JSON.stringify(issues) === JSON.stringify(this.snapshot.issues)) return;
-    this.snapshot = Object.freeze({revision: this.snapshot.revision + 1, workspaces: Object.freeze(workspaces),
+    this.busySessions = busySessions;
+    const previous = this.snapshot;
+    const attention = JSON.stringify(needsYou) !== JSON.stringify(previous.needsYou);
+    const oldRows = new Map(previous.workspaces.map(row => [row.key, row]));
+    const changed = new Set<string>();
+    for (const [i, row] of workspaces.entries()) {
+      const old = oldRows.get(row.key);
+      oldRows.delete(row.key);
+      if (old && (old === row || JSON.stringify(old) === JSON.stringify(row))) workspaces[i] = old;
+      else changed.add(row.key);
+    }
+    for (const key of oldRows.keys()) changed.add(key);
+    if (attention) {
+      const same = (a: NeedsYouItem, b: NeedsYouItem) => a.workspaceKey === b.workspaceKey &&
+        a.sessionId === b.sessionId && a.interactionId === b.interactionId;
+      for (const item of previous.needsYou) if (!needsYou.some(next => same(item, next))) {
+        const {workspaceKey, sessionId, interactionId} = item;
+        changed.add(workspaceKey);
+        events.push({type: 'session.needs_you_resolved', workspaceKey, sessionId, interactionId});
+      }
+      for (const item of needsYou) if (!previous.needsYou.some(old => same(item, old))) {
+        const {workspaceKey, sessionId} = item;
+        changed.add(workspaceKey);
+        events.push({type: 'session.needs_you', workspaceKey, sessionId, item});
+      }
+    }
+    if (!changed.size && !attention && JSON.stringify(issues) === JSON.stringify(previous.issues)) {
+      for (const event of events) this.emit(event);
+      return;
+    }
+    this.snapshot = Object.freeze({revision: previous.revision + 1, workspaces: Object.freeze(workspaces),
       needsYou: Object.freeze(needsYou), issues: Object.freeze(issues)});
+    const revision = this.snapshot.revision;
+    this.emit({type: 'snapshot.changed', revision, changedWorkspaces: Object.freeze([...changed]), needsYouCount: needsYou.length});
+    for (const event of events) this.emit(event);
     if (!this.listeners.size) return;
     if (attention) this.notify();
     else this.notification ??= setTimeout(this.notify, 200).unref();
@@ -205,7 +252,7 @@ export class WorkspaceHub {
       if (!this.evictionBlock(key, active) && (!oldest || active.lastFocusedAt < oldest.lastFocusedAt)) oldest = active;
     }
     // A failed close keeps its reservation and diagnostic. The soft cap must not prevent the new open.
-    if (oldest) await this.closeHost(oldest.entry.key, oldest).catch(() => {});
+    if (oldest) await this.closeHost(oldest.entry.key, oldest, 'lru').catch(() => {});
   }
   private activate(entry: WorkspaceSummary): Promise<ActiveHost> {
     const {key, path} = entry;
@@ -255,7 +302,7 @@ export class WorkspaceHub {
     const active = this.active.get(key);
     if (!active || this.closing || active.closing) return;
     if (this.evictionBlock(key, active)) active.idleSince = Date.now();
-    else if (Date.now() - active.idleSince >= idle) void this.closeHost(key, active).catch(() => {});
+    else if (Date.now() - active.idleSince >= idle) void this.closeHost(key, active, 'idle').catch(() => {});
   }
   canRestart(hasDraft = this.options.hasDraft): boolean {
     if (this.closing || this.operations.size || this.opening.size) return false;
@@ -271,13 +318,15 @@ export class WorkspaceHub {
     if (reason) throw this.busy(key, reason);
     return this.closeHost(key, active);
   }
-  private closeHost(key: string, active: ActiveHost): Promise<void> {
+  private closeHost(key: string, active: ActiveHost, reason: 'idle' | 'lru' | 'closed' = 'closed'): Promise<void> {
     if (active.closing) return active.closing;
     clearInterval(active.timer);
     active.unsubscribe();
     active.closing = Promise.resolve().then(() => active.hub.shutdown()).then(() => {
       this.active.delete(key);
       this.catalog.invalidate(key);
+      this.publish();
+      this.emit({type: 'host.evicted', workspaceKey: key, reason});
     }).catch(error => {
       this.failures.set(key, message(error));
       throw this.hostError(error);
@@ -476,6 +525,7 @@ export class WorkspaceHub {
       clearTimeout(this.notification);
       await Promise.allSettled([...this.opening.values(), ...[...this.operations.values()].flatMap(set => [...set])]);
       const results = await Promise.allSettled([...this.active].map(([key, active]) => this.closeHost(key, active)));
+      this.eventListeners.clear();
       this.unsubscribeMode();
       if (!this.options.shared) await this.shared.close();
       const errors = results.flatMap(r => r.status === 'rejected' ? [r.reason] : []);

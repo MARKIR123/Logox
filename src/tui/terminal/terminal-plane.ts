@@ -40,6 +40,8 @@ export interface PlaneSide {
 export interface PlaneBand {
   readonly y: number; readonly height: number; readonly width: number;
   readonly frameMs?: number;
+  /** Text-only panels replace complete changed lines, with no sprite or cell animation. */
+  readonly textOnly?: boolean;
   readonly animate: (now: number, motion: boolean) => {
     readonly lines: readonly (readonly SideSegment[])[]; readonly sprites: readonly Placed[]; readonly busy: boolean;
   };
@@ -281,6 +283,7 @@ export class TerminalPlane {
   private outputHeld = false;
   private sideBusy = false;
   private bandBusy = false;
+  private panelLines: string[] = [];
   private bandLines: BandCell[][] = [];
   private bandShown: Placed[] = [];
   private perchCells = new Map<string, PaintedCell>();
@@ -373,7 +376,7 @@ export class TerminalPlane {
     if (band && [...text.matchAll(/\x1b\[(\d+);\d+H\x1b\[(?:0?J|[02]?K)/g)].some(match => {
       const y = Number(match[1]) - 1;
       return y < band.y + band.height && (y >= band.y || match[0].endsWith('J'));
-    })) {this.bandLines = []; this.bandShown = [];}
+    })) {this.panelLines = []; this.bandLines = []; this.bandShown = [];}
     // The lightbox just closed: Ink's write has cleared the cells it covered, so the timeline model is stale. Every row is written again.
     if (this.repaintAfterInk) {this.repaintAfterInk = false; this.invalidate();}
     this.flush();
@@ -382,7 +385,7 @@ export class TerminalPlane {
   /** A cleared or repainted screen no longer shows any picture: the next frame draws them again. */
   invalidate(): void {
     this.previous = undefined; this.previousLines = []; this.previousSide = []; this.previousScroller = []; this.previousScrollerOverlay = undefined; this.displayedScrollerHeight = 0; this.shown = []; this.overlayShown = null;
-    this.bandLines = []; this.bandShown = []; this.perchCells.clear(); this.perchSprites = []; this.perchReadyCache = [];
+    this.panelLines = []; this.bandLines = []; this.bandShown = []; this.perchCells.clear(); this.perchSprites = []; this.perchReadyCache = [];
     this.lastPerchRef = undefined; this.lastPerchAt = -Infinity; this.lastPerchBusy = false; this.perchPendingEncode = false;
   }
   /**
@@ -563,6 +566,19 @@ export class TerminalPlane {
   private paintBand(band: PlaneBand, motion: boolean, chunks: string[]): void {
     const live = band.animate(this.clock, motion);
     this.bandBusy = live.busy;
+    if (band.textOnly) {
+      const blank = reset + rgb(canvasBg(), true);
+      const next = live.lines.map((line, i) => {
+        const text = clipEncoded(encodeSide(line, this.clock), band.width);
+        if (this.panelLines[i] !== text) chunks.push('\x1b[' + (band.y + i + 1) + ';1H' + blank + '\x1b[2K' + text);
+        return text;
+      });
+      this.panelLines = next;
+      this.bandLines = [];
+      this.bandShown = [];
+      return;
+    }
+    this.panelLines = [];
     // Only ready pixels cover cells. An encode completion wakes the plane even when the stage is still.
     const shown = this.bandShown;
     const ready = live.sprites.flatMap(spot => {
@@ -832,7 +848,7 @@ export class TerminalPlane {
     const oldBand = previous?.band, band = frame.band;
     if (oldBand && (oldBand.y !== band?.y || oldBand.width !== band.width || oldBand.height !== band.height)) {
       chunks.push(clearBand(oldBand, clearBg));
-      this.bandLines = []; this.bandShown = [];
+      this.panelLines = []; this.bandLines = []; this.bandShown = [];
     }
     if (scrolled) chunks.push(reset + clearBg + `\x1b[1;${scrollHeight}r\x1b[${Math.abs(scrolled)}${scrolled > 0 ? 'S' : 'T'}\x1b[r` + reset);
     const marks = reuseColumns && scrolled && scroller && !scrollerOverlay && !perchSprites.length &&

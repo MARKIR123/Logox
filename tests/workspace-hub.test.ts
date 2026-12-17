@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {loadConfig} from '../src/config/config.js';
 import {workspaceDataDir} from '../src/config/project-data.js';
-import {WorkspaceHubError, workspaceHubSnapshotSchema} from '../src/host/contracts.js';
+import {WorkspaceHubError, workspaceHubSnapshotSchema, workspaceHubEventSchema, type WorkspaceHubEvent} from '../src/host/contracts.js';
 import {createSharedServices} from '../src/host/shared-services.js';
 import {createWorkspaceHub, type WorkspaceHubOptions} from '../src/host/workspace-hub.js';
 import {getActorScratchpadDir} from '../src/kernel/scratchpad.js';
@@ -157,6 +157,34 @@ test('unknown, offline, pathless and failed hosts have distinct codes, and a fai
   assert.equal(summary(bad).host, 'active');
   await hub.shutdown();
   await assert.rejects(hub.createSession(bad), {code: 'HUB_CLOSED'});
+});
+
+test('incremental events are synchronous, JSON-safe, scoped and unsubscribe cleanly', async t => {
+  const {hub, add} = await fixture(t);
+  const a = await add('first'), b = await add('next'), c = await add('last');
+  const {id} = await hub.createSession(a);
+  const events: WorkspaceHubEvent[] = [];
+  const stop = hub.subscribeEvents(event => events.push(event));
+  const app = hub.application(a, id)!;
+  const start = performance.now();
+  const ticket = app.store.interactions.open({kind: 'question', sessionId: id, activityId: 'local',
+    ownerId: 'logox', title: 'Question', questions: [{id: 'q', header: 'Pick', question: 'Ready?'}]});
+  assert.ok(performance.now() - start < 50);
+  assert.ok(events.some(e => e.type === 'session.needs_you' && e.item.interactionId === ticket.requestId && e.workspaceKey === a));
+  assert.ok(events.some(e => e.type === 'snapshot.changed' && e.needsYouCount === 1 && e.changedWorkspaces.join() === a));
+  app.store.interactions.cancel(ticket.requestId, 'Cancelled');
+  assert.ok(events.some(e => e.type === 'session.needs_you_resolved' && e.interactionId === ticket.requestId));
+  assert.equal(events.filter(e => e.type === 'session.turn_settled' && e.sessionId === id && !e.busy).length, 1);
+  await hub.createSession(b);
+  await hub.createSession(c);
+  await hub.closeWorkspace(b);
+  assert.ok(events.some(e => e.type === 'host.evicted' && e.workspaceKey === a && e.reason === 'lru'));
+  assert.ok(events.some(e => e.type === 'host.evicted' && e.workspaceKey === b && e.reason === 'closed'));
+  for (const event of events) assert.deepEqual(workspaceHubEventSchema.parse(JSON.parse(JSON.stringify(event))), event);
+  stop();
+  const before = events.length;
+  await hub.closeWorkspace(c);
+  assert.equal(events.length, before);
 });
 
 test('attention is immediate across hosts, busy work guards mode changes, stop keeps the lease', async t => {

@@ -88,7 +88,7 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
     return inRegion(pointer, target.region);
   }
   const span = (row: number, x = x0, end = x1) => ({y: top + row, x0: x, x1: end});
-  const tone = (color: string, level: number) => lerpColor(dimmed(color), color, level);
+  const tone = (color: string, level: number) => level === 1 ? color : lerpColor(dimmed(color), color, level);
   function paint(row: number, parts: Seg[], left = false) {
     const line = rows[row];
     if (!line) return;
