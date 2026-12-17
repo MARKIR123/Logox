@@ -1,3 +1,4 @@
+import {ChildBudget} from '../host/child-budget.js';
 import type {ActorContext, ActorExecutor} from '../actors/ensemble.js';
 import type {Config} from '../config/config.js';
 import type {ToolCall} from '../runtime/messages.js';
@@ -14,11 +15,11 @@ export class ProjectExtensions {
   readonly mcp: Mcp;
   readonly hooks: Hooks;
   constructor(cwd: string, config: Config, options: ResourceOptions = {}, approve?: ExtensionApproval,
-    diagnose?: (text: string) => void) {
+    diagnose?: (text: string) => void, budget = new ChildBudget()) {
     this.resources = new Resources(cwd, options);
     const servers = {...config.mcp.servers};
     if (config.mcp.playwright && !Object.hasOwn(servers, 'playwright')) servers.playwright = playwrightServer(cwd);
-    this.mcp = new Mcp(cwd, servers, approve);
+    this.mcp = new Mcp(cwd, servers, approve, budget);
     this.hooks = new Hooks(cwd, config.hooks, diagnose, options.home);
   }
   async initialize(): Promise<void> {await Promise.all([this.resources.reload(), this.hooks.initialize()]);}

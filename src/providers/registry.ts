@@ -15,7 +15,7 @@ import type {ThinkingEffort} from '../config/model-preferences.js';
 import {resolveProfile, type ServerModel, type ModelProfile, type ProfileOptions} from './model-profile.js';
 import {AuthStorage} from './auth.js';
 import {CustomProviderStorage, type CustomProviderRecord} from './custom-storage.js';
-import {createHttpTransport} from './transport.js';
+import {createHttpTransport, type HttpTransports} from './transport.js';
 import {nativeSearchKind} from './web-search.js';
 import {refreshOpenAIToken} from './oauth.js';
 import {RequestGate, type RequestGateOptions} from './request-gate.js';
@@ -110,15 +110,15 @@ export class ProviderRegistry {
   constructor(config: Config, private readonly env: NodeJS.ProcessEnv = process.env,
     fetcher?: typeof fetch,
     readonly auth = new AuthStorage(),
-    readonly customStorage = new CustomProviderStorage()) {
+    readonly customStorage = new CustomProviderStorage(), private readonly transports?: HttpTransports) {
     this.config = config;
     this.fetcher = fetcher ?? ((input, init) => {
       if (this.closed) return Promise.reject(new ProviderError('Model network service is closed'));
-      this.transport ??= createHttpTransport(this.env);
+      this.transport ??= transports?.get(this.env) ?? createHttpTransport(this.env);
       return this.transport.fetch(input, init);
     });
   }
-  async close(): Promise<void> {this.closed = true; await this.transport?.close();}
+  async close(): Promise<void> {this.closed = true; if (!this.transports) await this.transport?.close();}
 
   /** Loads the provider store into the config; first writes a `catalog: true` record for every template that already has a credential but no record. */
   async syncCustom(): Promise<void> {

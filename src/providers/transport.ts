@@ -40,11 +40,11 @@ async function findActiveLocalProxy(currentPort: number): Promise<string | null>
   return null;
 }
 
-function loadConfiguredProxy(env: NodeJS.ProcessEnv): string {
+function loadConfiguredProxy(env: NodeJS.ProcessEnv, home: string): string {
   const envProxy = env.https_proxy || env.HTTPS_PROXY || env.http_proxy || env.HTTP_PROXY || env.all_proxy || env.ALL_PROXY;
   if (envProxy) return envProxy;
   const settingsPaths = [
-    join(homedir(), '.logox', 'settings.json'),
+    join(home, '.logox', 'settings.json'),
   ];
   for (const p of settingsPaths) {
     try {
@@ -57,18 +57,53 @@ function loadConfiguredProxy(env: NodeJS.ProcessEnv): string {
   return '';
 }
 
-/** The application owns the connections, shared by model candidates and sessions; never modifies global fetch, dispatcher or environment. */
-export function createHttpTransport(env: NodeJS.ProcessEnv = process.env) {
-  let configured = loadConfiguredProxy(env);
-  let httpProxy = env.http_proxy || env.HTTP_PROXY || configured || '';
-  let httpsProxy = env.https_proxy || env.HTTPS_PROXY || httpProxy;
+function proxyConfig(env: NodeJS.ProcessEnv, home = homedir()) {
+  const configured = loadConfiguredProxy(env, home);
+  const normalize = (value: string) => {
+    if (!value) return '';
+    try {
+      const url = new URL(value);
+      if (url.protocol === 'http:' || url.protocol === 'https:') return url.href;
+    } catch {}
+    throw new ProviderError('[Network] Proxy configuration is invalid; check HTTP_PROXY / HTTPS_PROXY (only HTTP(S) proxies are supported).');
+  };
+  const httpProxy = normalize(env.http_proxy || env.HTTP_PROXY || configured);
+  const httpsProxy = normalize(env.https_proxy || env.HTTPS_PROXY || httpProxy);
+  const noProxy = (env.no_proxy ?? env.NO_PROXY ?? 'localhost,127.0.0.1,::1').split(/[,\s]+/).filter(Boolean).sort().join(',');
+  return {httpProxy, httpsProxy, noProxy};
+}
 
-  function buildDispatcher(undici: UndiciModule, proxyUrl: string): EnvHttpProxyAgent {
+/** Registries borrow one lazy dispatcher per effective proxy policy. */
+export class HttpTransports {
+  private readonly groups = new Map<string, ReturnType<typeof createHttpTransport>>();
+  private closed = false;
+  constructor(private readonly home: string) {}
+  get(env: NodeJS.ProcessEnv) {
+    if (this.closed) throw new ProviderError('Model network service is closed');
+    const config = proxyConfig(env, this.home), key = JSON.stringify(config);
+    let group = this.groups.get(key);
+    if (!group) {
+      group = transport(config);
+      this.groups.set(key, group);
+    }
+    return group;
+  }
+  async close() {
+    this.closed = true;
+    await Promise.all([...this.groups.values()].map(group => group.close()));
+    this.groups.clear();
+  }
+}
+
+export function createHttpTransport(env: NodeJS.ProcessEnv = process.env) {
+  return transport(proxyConfig(env));
+}
+
+function transport({httpProxy, httpsProxy, noProxy}: ReturnType<typeof proxyConfig>) {
+  function buildDispatcher(undici: UndiciModule): EnvHttpProxyAgent {
     const client = (origin: string | URL, options: object) => guarded(new undici.Client(origin, options));
     return guarded(new undici.EnvHttpProxyAgent({
-      httpProxy: proxyUrl,
-      httpsProxy: proxyUrl,
-      noProxy: env.no_proxy ?? env.NO_PROXY ?? 'localhost,127.0.0.1,::1',
+      httpProxy, httpsProxy, noProxy,
       allowH2: false,
       proxyTunnel: true,
       headersTimeout: 0,
@@ -84,21 +119,14 @@ export function createHttpTransport(env: NodeJS.ProcessEnv = process.env) {
     }));
   }
 
-  try {
-    for (const proxy of [httpProxy, httpsProxy]) {
-      if (proxy && !['http:', 'https:'].includes(new URL(proxy).protocol)) throw new Error('unsupported proxy');
-    }
-  } catch (err) {
-    throw new ProviderError('[Network] Proxy configuration is invalid; check HTTP_PROXY / HTTPS_PROXY (only HTTP(S) proxies are supported).');
-  }
-
   let dispatcher: EnvHttpProxyAgent | undefined;
   let closing: Promise<void> | undefined;
 
   async function ensureTransport(): Promise<{request: (input: Parameters<typeof fetch>[0], init?: RequestInit & {dispatcher: Dispatcher}) => Promise<Response>; dispatcher: EnvHttpProxyAgent; undici: UndiciModule}> {
     const undici = await loadUndici();
+    if (closing) throw new ProviderError('Model network service is closed');
     if (!dispatcher) {
-      try {dispatcher = buildDispatcher(undici, httpProxy);}
+      try {dispatcher = buildDispatcher(undici);}
       catch {throw new ProviderError('[Network] Proxy configuration is invalid; check HTTP_PROXY / HTTPS_PROXY (only HTTP(S) proxies are supported).');}
     }
     const request = undici.fetch as unknown as (input: Parameters<typeof fetch>[0], init?: RequestInit & {dispatcher: Dispatcher}) => Promise<Response>;
@@ -118,10 +146,11 @@ export function createHttpTransport(env: NodeJS.ProcessEnv = process.env) {
           try {
             const currentPort = Number(new URL(httpProxy).port) || 0;
             const fallback = await findActiveLocalProxy(currentPort);
-            if (fallback) {
+            if (fallback && !closing && currentDispatcher === dispatcher) {
               httpProxy = fallback;
               httpsProxy = fallback;
-              dispatcher = buildDispatcher(undici, fallback);
+              dispatcher = buildDispatcher(undici);
+              void currentDispatcher.close().catch(() => {});
               return await request(input, {...init, dispatcher});
             }
           } catch {}

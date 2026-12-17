@@ -34,6 +34,18 @@ async function project(t: test.TestContext) {
   return {home, dataDir, state, sessions, dir, options, ledger: join(dir, 'director.jsonl'), cache: join(dir, 'telemetry.json')};
 }
 
+test('telemetry snapshot eviction retains recently used entries', async t => {
+  const {options} = await project(t), jobs = new Set<Promise<unknown>>();
+  const read = (i: number) => readTelemetrySummary({...options, sessionId: 'lru-' + i}, jobs);
+  const first = read(0), second = read(1);
+  for (let i = 2; i < 64; i++) read(i);
+  assert.equal(read(0), first);
+  read(64);
+  assert.equal(read(0), first);
+  assert.notEqual(read(1), second);
+  await Promise.all(jobs);
+});
+
 test('switching KPI windows reuses all cached UTC days without writing the calendar or replacing shards', async t => {
   const {options, dir, ledger, sessions, cache} = await project(t);
   const ms = 86_400_000, today = Math.floor(time / ms);

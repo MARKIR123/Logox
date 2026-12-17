@@ -6,6 +6,7 @@ User services shared by multiple project hosts. The ownership model is described
 ## 2. Start Here
 | If you need to... | Start at | Then check |
 |---|---|---|
+| Limit stdio and browser children | `child-budget.ts:ChildBudget` | `src/extensions/mcp-client.ts:McpClient`, `tests/child-budget.test.ts` |
 | Share services between projects | `shared-services.ts:createSharedServices()` | `src/project-host.ts:ProjectHost.open()` |
 | Initialize user profiles on the first host activation | `shared-services.ts:SharedServices.ensureProfiles()` | Concurrent projects await the same copy before loading their own actor catalogs. |
 | Register, rename or hide a workspace | `workspace-registry.ts:WorkspaceRegistry` | `contracts.ts:workspaceEntrySchema`, `src/config/project-data.ts:workspaceKeyFor()` |
@@ -19,9 +20,9 @@ Create one service set per user home. Pass it to every host as `shared`. Close h
 For terminal sessions, `src/session-hub.ts:TerminalBindings` attaches commands, reload and interaction-only attention to each live writer. Pass the foreground key and draft checks from the adapter. For an open writer, publish focus before scheduling `workspace-hub.ts:WorkspaceHub.rememberFocus()`. Call `workspace-hub.ts:WorkspaceHub.setForeground()` on each focus change to move stream cadence and project Git polling together. Address every session action by workspace key and session id. Subscribe to the hub for counts and pending interactions, and to the selected session handle for streaming data.
 
 ## 4. Hard Boundaries
-- Only creating or opening a session activates a host. Concurrent opens share one activation. Idle eviction and explicit close protect work, drafts and foreground sessions. The configured host count only warns. Eight hosts is a hard limit. See `tests/workspace-hub.test.ts`.
+- Only creating or opening a session activates a host. Concurrent opens share one activation. Idle eviction and explicit close protect work, drafts and foreground sessions. At the configured limit, activation closes the least recently focused eligible host. If none qualifies, the snapshot warns and work continues. Eight hosts is a hard limit. See `tests/workspace-hub.test.ts`.
 - Browsing never opens a host or registers discovered history. Hidden keys and identifiable history folders stay reserved. All writers without an explicit directory use `workspace-registry.ts:resolveWorkspaceDataDir()`. Failed shutdown keeps the host reserved and live sessions reject deletion. Warm previews return cached rows, refresh in the background and notify only on changed results. Local edits invalidate the cache. Only explicit cold edits request a writable manager. See `tests/workspace-registry-catalog.test.ts`.
-- Hosts share credentials, custom providers, user rules, permission mode, UI preferences and the evaluation runner. Provider registries, project and session grants, extensions and journals belong to their project. Closing a host removes its subscriptions. See `tests/shared-services.test.ts`.
+- Hosts share model discovery data (with registry-specific views), actor model defaults, statusbar preferences, HTTP transport groups, credentials, custom providers, user rules, permission mode, UI preferences and the evaluation runner. Provider registries, project and session grants, extensions and journals belong to their project. Closing a host removes its subscriptions. See `tests/shared-services.test.ts`.
 - A session never initializes the palette or user label. See `tests/workspace-isolation.test.ts`.
 
 ## 5. Dependencies

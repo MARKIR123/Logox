@@ -30,6 +30,7 @@ interface ActiveHost {
   hub: SessionHub;
   unsubscribe: () => void;
   idleSince: number;
+  lastFocusedAt: number;
   timer: NodeJS.Timeout;
   closing?: Promise<void>;
 }
@@ -57,6 +58,7 @@ export class WorkspaceHub {
   private readonly operations = new Map<string, Set<Promise<unknown>>>();
   private readonly focusWrites = new Map<string, {host: ProjectHost; id: string | undefined}>();
   private savingFocus: Promise<void> | undefined;
+  private focusOrder = 0;
   private foreground: {key: string; id: string} | undefined;
   private readonly handles = new WeakMap<SessionHandle, WorkspaceSessionHandle>();
   private readonly listeners = new Set<() => void>();
@@ -125,7 +127,7 @@ export class WorkspaceHub {
       if (error) return Object.freeze({...entry, host: 'failed', error});
       return live.get(key) ?? (this.opening.has(key) ? Object.freeze({...entry, host: 'opening'}) : entry);
     }).sort(compare);
-    const limit = this.options.config?.workspace.maxActiveHosts ?? this.active.values().next().value?.host.config.workspace.maxActiveHosts ?? 4;
+    const limit = this.hostLimit();
     if (this.active.size + this.opening.size > limit) issues.push('Active workspaces exceed the configured limit of ' + limit + '.');
     const attention = JSON.stringify(needsYou) !== JSON.stringify(this.snapshot.needsYou);
     if (!attention && JSON.stringify(workspaces) === JSON.stringify(this.snapshot.workspaces)
@@ -193,6 +195,18 @@ export class WorkspaceHub {
     const code = (error as NodeJS.ErrnoException)?.code;
     return new WorkspaceHubError(code === 'ENOENT' || code === 'ENOTDIR' ? 'WORKSPACE_MISSING' : 'HOST_FAILED', message(error), {cause: error});
   }
+  private hostLimit() {
+    return this.options.config?.workspace.maxActiveHosts ?? this.active.values().next().value?.host.config.workspace.maxActiveHosts ?? 4;
+  }
+  private async makeRoom() {
+    if (this.active.size + this.opening.size < this.hostLimit()) return;
+    let oldest: ActiveHost | undefined;
+    for (const [key, active] of this.active) {
+      if (!this.evictionBlock(key, active) && (!oldest || active.lastFocusedAt < oldest.lastFocusedAt)) oldest = active;
+    }
+    // A failed close keeps its reservation and diagnostic. The soft cap must not prevent the new open.
+    if (oldest) await this.closeHost(oldest.entry.key, oldest).catch(() => {});
+  }
   private activate(entry: WorkspaceSummary): Promise<ActiveHost> {
     const {key, path} = entry;
     if (!path) throw new WorkspaceHubError('WORKSPACE_HISTORY_ONLY', 'Unknown project path: ' + key);
@@ -200,7 +214,7 @@ export class WorkspaceHub {
     if (opening) return opening;
     if (this.active.size + this.opening.size >= 8) throw new WorkspaceHubError('HOST_LIMIT', 'Eight workspace hosts are already open');
     this.failures.delete(key);
-    const pending = this.startHost(entry, path).then(active => {
+    const pending = this.makeRoom().then(() => this.startHost(entry, path)).then(active => {
       this.active.set(key, active);
       return active;
     }).catch(error => {
@@ -221,7 +235,7 @@ export class WorkspaceHub {
     const hub = await createSessionHubForHost(host, this.options.terminalBindings?.(key, host));
     const idle = host.config.workspace.idleEvictMs;
     const timer = setInterval(() => this.evictIdle(key, idle), Math.max(1, Math.min(15_000, idle / 4))).unref();
-    const active: ActiveHost = {entry, host, hub, timer, idleSince: Date.now(), unsubscribe: hub.subscribe(() => {
+    const active: ActiveHost = {entry, host, hub, timer, lastFocusedAt: ++this.focusOrder, idleSince: Date.now(), unsubscribe: hub.subscribe(() => {
       active.idleSince = Date.now();
       this.publish();
     })};
@@ -230,7 +244,7 @@ export class WorkspaceHub {
 
   private reason(key: string, active: ActiveHost, hasDraft = this.options.hasDraft) {
     if (active.closing) return 'closing';
-    if (this.operations.has(key)) return 'session operation in progress';
+    if (this.opening.has(key) || this.operations.has(key)) return 'session operation in progress';
     for (const app of active.hub.applications()) if (hasDraft?.(key, app.sessionId)) return 'unsent draft';
     return active.hub.busyReason();
   }
@@ -311,6 +325,7 @@ export class WorkspaceHub {
         if (create || id === undefined) await active.hub.close(handle.id);
         throw this.hostError(error);
       }
+      active.lastFocusedAt = ++this.focusOrder;
       this.catalog.invalidate(key);
       return this.wrap(key, active, handle);
     });
@@ -349,7 +364,12 @@ export class WorkspaceHub {
       this.application(previous.key, previous.id)?.store.setStreamCadence(BACKGROUND_STREAM_MS);
     }
     this.foreground = {key, id};
-    this.active.get(key)?.host.setForeground(true);
+    const active = this.active.get(key);
+    if (active) {
+      active.lastFocusedAt = ++this.focusOrder;
+      active.idleSince = Date.now();
+      active.host.setForeground(true);
+    }
     this.application(key, id)?.store.setStreamCadence(STREAM_COALESCE_MS);
   }
   createSession(key: string, id?: string) {return this.startSession(key, id, true);}

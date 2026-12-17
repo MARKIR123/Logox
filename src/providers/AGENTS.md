@@ -11,6 +11,7 @@
 | Change what is sent to a model or how a stream is parsed | `http.ts:createProvider()` | `http.ts:openaiMessages()`, `http.ts:anthropicMessages()`, `http.ts:responsesInput()` |
 | Classify an HTTP or transport failure | `http.ts:providerFailure()` | `http.ts:isProviderInterruption()`, `http.ts:ProviderError` |
 | Limit concurrent requests or slow down on HTTP 429/529 | `request-gate.ts:RequestGate` | `registry.ts:ProviderRegistry.gateFor()`, `http.ts:isRateLimitFailure()`, `http.ts:parseRetryAfter()` |
+| Share discovery and network resources | `model-pool.ts:ModelPool.forRegistry()`, `transport.ts:HttpTransports` | `src/host/shared-services.ts:createSharedServices()` owns the stores and closes the dispatchers. |
 | Fix connection drops, proxy or TLS | `transport.ts:createHttpTransport()` | `error-format.ts:formatNetworkError()` |
 | Resolve context window or max output | `registry.ts:ProviderRegistry.modelProfile()` | `model-profile.ts:resolveProfile()`, `model-limits.ts:modelLimits()`, `model-table.ts:ModelTable.trusted()`, `registry.ts:ProviderRegistry.capacity()` |
 | Price a model or map a gateway to a catalog | `model-table.ts:tablePrice()` | `src/config/config.ts:catalogSchema`, `scripts/sync-model-table.mjs` (`decodeCatalog`, `UPSTREAM_NAMES`, `KEEP_PROVIDERS`), `model-table.ts:DEFAULT_MIRRORS` (the hidden `antigravity` endpoint's built-in catalogs), `model-table.ts:priceOf` (dated rate cards), [docs/modules/model-table.md](../../docs/modules/model-table.md) |

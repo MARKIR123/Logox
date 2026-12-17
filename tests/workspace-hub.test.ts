@@ -275,6 +275,47 @@ test('idle timeout and explicit close both protect foreground, drafts, pending w
   assert.equal(hub.session(key, session.id), undefined);
 });
 
+test('activation evicts the least recently focused eligible host and releases its session', async t => {
+  const {hub, add, summary} = await fixture(t);
+  const a = await add('a'), b = await add('b'), c = await add('c');
+  const first = await hub.createSession(a), second = await hub.createSession(b);
+  await hub.openSession(a, first.id);
+  await hub.createSession(c);
+  assert.equal(summary(b).host, 'cold');
+  assert.equal(hub.session(b, second.id), undefined);
+  assert.equal(hub.project(b), undefined);
+  assert.equal(summary(a).host, 'active');
+  assert.deepEqual(hub.getSnapshot().issues, []);
+  hub.setForeground(a, first.id);
+  await hub.createSession(b);
+  assert.equal(summary(c).host, 'cold');
+});
+
+test('LRU skips drafts, foreground, questions, working sessions and pending jobs', async t => {
+  let draft = '';
+  const {hub, add, summary} = await fixture(t, {hasDraft: key => key === draft});
+  draft = await add('draft');
+  await hub.createSession(draft);
+  const open = async (name: string) => {
+    const key = await add(name), {id} = await hub.createSession(key);
+    return hub.application(key, id)!;
+  };
+  const front = await add('front');
+  hub.setForeground(front, (await hub.createSession(front)).id);
+  const wait = await open('waiting');
+  wait.store.interactions.open({kind: 'question', sessionId: wait.sessionId, activityId: 'local',
+    ownerId: 'logox', title: 'Question', questions: [{id: 'q', header: 'Pick', question: 'Ready?'}]});
+  t.mock.method(await open('busy'), 'isBusy', () => true);
+  t.mock.method((await open('running')).shellJobs, 'running', () => 1);
+  t.mock.method((await open('undelivered')).shellJobs, 'undelivered', () => 1);
+  const idle = await add('idle');
+  await hub.createSession(idle);
+  await open('another');
+  assert.equal(summary(idle).host, 'cold');
+  assert.equal(hub.getSnapshot().workspaces.filter(w => w.host === 'active').length, 7);
+  assert.ok(hub.getSnapshot().issues.some(issue => issue.includes('limit of 2')));
+});
+
 test('soft capacity warns, opening reservations enforce the hard limit, and a closed slot can be reused', async t => {
   const {hub, add, summary} = await fixture(t);
   const keys: string[] = [];

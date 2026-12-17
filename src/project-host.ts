@@ -16,7 +16,7 @@ import {createSharedServices, type SharedServices} from './host/shared-services.
 import {resolveWorkspaceDataDir} from './host/workspace-registry.js';
 import {samePath} from './config/project-data.js';
 import {loadConfig} from './config/config.js';
-import {StatusbarPreferences} from './config/statusbar-preferences.js';
+import type {StatusbarPreferences} from './config/statusbar-preferences.js';
 import {ProviderRegistry} from './providers/registry.js';
 import {Journal} from './store/journal.js';
 import {SessionManager} from './store/sessions.js';
@@ -71,11 +71,13 @@ export class ProjectHost {
     private readonly ownsExtensions: boolean,
     readonly skillUsage: SkillUsage,
   ) {
+    this.modelPool = shared.modelPool.forRegistry(registry);
     this.foreground = !options.shared;
     this.gitStatus = new GitStatusSource(cwd);
     this.stopGitWatch = statusbar.subscribe(() => this.updateGitPolling());
     this.updateGitPolling();
   }
+  readonly modelPool: SharedServices['modelPool'];
   readonly gitStatus: GitStatusSource;
   private readonly stopGitWatch: () => void;
   private foreground: boolean;
@@ -103,9 +105,9 @@ export class ProjectHost {
     try {
       const config = options.config ?? await loadConfig(cwd, {}, options.env ?? process.env, options.resourceOptions?.home, options.resourceOptions?.boundary, undefined, dataDir);
       shared = options.shared ?? await createSharedServices({...options, home, config});
-      const providers = registry = new ProviderRegistry(config, options.env ?? process.env, options.fetcher, shared.authStorage, shared.customProviders);
+      const providers = registry = new ProviderRegistry(config, options.env ?? process.env, options.fetcher, shared.authStorage, shared.customProviders, shared.transports);
       const journal = new Journal(join(manager.directory, 'sessions'));
-      const actors = new ActorCatalog(cwd, options.resourceOptions?.home ? {home} : {});
+      const actors = new ActorCatalog(cwd, {home}, shared.actorModels);
       const preferences = new StateFile(join(manager.directory, 'model-preferences.json'), preferenceSchema);
       const permissions = engine = new PermissionEngine(cwd, config.permissions.mode, join(dataDir, 'permissions.json'),
         undefined, undefined, {modeStore: shared.permissionMode, userRuleStore: shared.userRules});
@@ -118,7 +120,7 @@ export class ProjectHost {
           context, request.action === 'list' ? 'read' : 'unknown');
       });
       const projectExtensions = extensions = options.extensions ?? new ProjectExtensions(cwd, config, options.resourceOptions, approveExtension,
-        text => host?.noticeSink(text) ?? notices.push(text));
+        text => host?.noticeSink(text) ?? notices.push(text), shared.childBudget);
       const tools = observeTools(new Tools(cwd, undefined, permissions, {home, dataDir}), projectExtensions.hooks);
       const skillUsage = new SkillUsage({home, cwd, dataDir, resources: projectExtensions.resources});
       tools.onSkillRead = (path, context) => skillUsage.read(path, {sessionId: context.sessionId, activityId: context.activityId, actorId: context.ownerId});
@@ -129,13 +131,11 @@ export class ProjectHost {
       tools.skills = {visible: actorId => projectExtensions.resources.skillsFor({actorId}), uses: skills => skillUsage.entriesFor(skills),
         archived: actorId => projectExtensions.resources.archivedFor({actorId}), restore: name => curator.restore(name)};
       projectExtensions.resources.usage = skills => skillUsage.entriesFor(skills);
-      const statusbar = new StatusbarPreferences(options.statusbarPath ?? join(home, '.logox', 'statusbar.json'));
-      let statusbarIssue: string | undefined;
+      const {statusbar, statusbarIssue} = shared;
       await Promise.all([
         providers.syncCustom(),
         shared.ensureProfiles().then(() => actors.load()),
         permissions.load(),
-        statusbar.load().catch(error => {statusbarIssue = error instanceof Error ? error.message : 'Could not read statusbar preferences; using default layout.';}),
         options.extensions ? Promise.resolve() : projectExtensions.initialize(),
       ]);
       host = new ProjectHost(options, factory, cwd, manager, dataDir, config, providers, journal, actors, preferences, permissions, ledger,
@@ -175,7 +175,7 @@ export class ProjectHost {
       registry: this.registry, evals: this.evals, tools: this.tools, preferences: this.preferences, permissions: this.permissions, usage: this.usage,
       extensions: this.extensions, actors: this.actors, sessionCommand: options.sessionCommand, beforeTask: options.beforeTask,
       ...(options.requestReload ? {requestReload: options.requestReload} : {}),
-      isPersistent: options.isPersistent, statusbar: this.statusbar, gitStatus: this.gitStatus, uiPreferences: this.ui, skillUsage: this.skillUsage,
+      isPersistent: options.isPersistent, modelPool: this.modelPool, statusbar: this.statusbar, gitStatus: this.gitStatus, uiPreferences: this.ui, skillUsage: this.skillUsage,
       ...(options.interactive === undefined ? {} : {interactive: options.interactive})});
   }
 

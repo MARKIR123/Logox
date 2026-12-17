@@ -139,6 +139,7 @@ export interface SessionApplicationOptions extends ApplicationOptions {
   isPersistent(): boolean;
   /** Preferences loaded once by the project host and shared by every session. */
   statusbar?: StatusbarPreferences;
+  modelPool?: ModelPool;
   gitStatus: import('./extensions/git-status.js').GitStatusSource;
   uiPreferences: SharedServices['uiPreferences'];
   /** Project skill usage store wired by the host for learned-skill reuse evidence. */
@@ -199,8 +200,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   ]);
   tools.setRegistry(toolRegistry, session);
   tools.setActivityProbe(() => store.getSnapshot().activities, session);
-  const modelPool = new ModelPool(registry, join(homeDir, '.logox', 'models-store.json'));
-  void modelPool.loadCache().catch(() => {});
+  const modelPool = options.modelPool ?? new ModelPool(registry, join(homeDir, '.logox', 'models-store.json'));
   const taskModelLedger = new TaskModelLedger(join(stateDir, 'task-models'));
   const taskModels = new TaskModels({registry, ledger: taskModelLedger,
     defaultModel: owner => actors.modelStorage.get(owner) ?? actors.find(owner)?.defaultModel,
