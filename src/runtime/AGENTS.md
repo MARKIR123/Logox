@@ -169,5 +169,6 @@ The managed terminal calls `src/host/workspace-hub.ts:WorkspaceHub.touchSession(
 - **Used by**: `src/actors/` (activities, deliveries, journal checkpoints), `src/tui/` (snapshots and system messages), `src/application.ts` (store, journal, sessions), `src/context/` (journal ledger ranges), `src/permissions/` (scratchpad path check).
 
 ## 6. Verification & Gaps
+- `team-events.ts:TeamStream` compares projected events from the end, including earlier edits with the same length and tail. Exercise both array reuse and changes in `tests/team-events.test.ts`.
 - Fast run: `node --test dist/tests/runtime-steps.test.js dist/tests/round-delivery.test.js dist/tests/runtime-context-updates.test.js dist/tests/message-delivery.test.js dist/tests/human-input-delivery.test.js dist/tests/system-history*.test.js dist/tests/agent.test.js dist/tests/session*.test.js dist/tests/state-file-lock.test.js dist/tests/replace-file.test.js`
 - Not covered offline: real model compliance with the finalizer contract; multi-process `.lock-v2` contention under heavy write load; very long continuous loops.

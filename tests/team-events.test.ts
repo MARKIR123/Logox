@@ -191,4 +191,10 @@ test('the stream is memoised on the store revision and keeps the same array whil
   const next = stream.get(input());
   assert.notEqual(next, first);
   assert.equal(next.length, first.length + 1);
+  const snapshot = store.getSnapshot();
+  const messages = snapshot.messages.map((m, i) => i === 0 ? {...m, text: 'Draw a heron'} : m);
+  const edited = stream.get({sessionId: 's', snapshot: {...snapshot, revision: snapshot.revision + 1, messages}});
+  assert.deepEqual(edited.at(-1), next.at(-1));
+  assert.equal(edited[0]?.text, 'Draw a heron');
+  assert.notEqual(edited, next, 'same length and last event still allow earlier changes');
 });

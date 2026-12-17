@@ -23,7 +23,7 @@ categories:
 | Trace a core tool call (validate, permission, run) | `index.ts:Tools.execute()` | `index.ts:validateToolCall()`, `src/permissions/guard.ts` |
 | Trace an actor-facing tool (Actor, SendMessage, ListActors...) | `src/actors/services.ts:ActorServices.execute()` | `src/actors/services.ts:serviceTools`, `src/actors/collaboration.ts` |
 | Change which actors see a tool, or how it loads | `metadata.ts:toolMetadataSchema` | `registry.ts:ToolRegistry.resolveForActor()`, `metadata.ts:isToolAllowedForActor()` |
-| Override tool metadata per user or project | `registry.ts:ToolRegistry.reloadUserConfigs()` | `metadata.ts:userToolConfigSchema`, `.logox/tools.json` |
+| Override tool metadata per user or project | `registry.ts:ToolRegistry.reloadUserConfigs()` | `metadata.ts:userToolConfigSchema`, `.logox/tools.json`. Keep `registry.ts:ToolRegistry.getTerminalVisibility()` aligned with the validated overrides. |
 | Change the deferred-tool directory or LoadTools behavior | `registry.ts:ToolRegistry.formatDiscoveryCatalog()` | `discovery.ts:buildToolExposure()`, `discovery.ts:resolveToolLoad()`, `protocol/LoadToolsTool/` |
 | Change session program discovery | `registry.ts:ToolRegistry.projectPrograms()` | `ScriptTool/prompt.ts:programIndex()`, `src/resources/programs.ts:scanPrograms()`, `src/resources/programs.ts:listPrograms()`, `tests/workbench.test.ts` |
 | Change a category description | Frontmatter `categories:` of this file | `taxonomy.ts:readToolCategories()` |

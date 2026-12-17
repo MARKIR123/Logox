@@ -12,6 +12,7 @@
  *  - `report`: a settled companion activity handing back its result (`Delegation.result`), to whoever dispatched it.
  *  - `waiting`: work ordered `after` others (`Delegation.after`), and work waiting for an approval or an answer.
  */
+import {isDeepStrictEqual} from 'node:util';
 import {isQueuedOrPaused} from './activity-status.js';
 import type {Message, RuntimeSnapshot} from './contracts.js';
 import {isDirector, DIRECTOR_ID} from './director-id.js';
@@ -265,7 +266,6 @@ export const involves = (event: TeamEvent, member: string): boolean => event.fro
  */
 export class TeamStream {
   private key = '';
-  private signature = '';
   private events: readonly TeamEvent[] = [];
   /** Counts projections computed; tests assert an unchanged revision computes none. */
   computed = 0;
@@ -278,9 +278,13 @@ export class TeamStream {
     this.key = key;
     this.computed++;
     const next = teamEvents(input);
-    const signature = JSON.stringify(next);
-    if (signature === this.signature) return this.events;
-    this.signature = signature;
+    // Appends and updates to the latest event are common. Earlier posts can also
+    // change in place (e.g. a queued assignment starts), even with the same tail.
+    if (this.computed > 1 && next.length === this.events.length) {
+      let i = next.length - 1;
+      while (i >= 0 && isDeepStrictEqual(this.events[i], next[i])) i--;
+      if (i < 0) return this.events;
+    }
     this.events = next;
     this.changes++;
     return next;

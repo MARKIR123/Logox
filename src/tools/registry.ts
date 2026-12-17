@@ -61,7 +61,12 @@ export class ToolRegistry {
     const metadata = toolMetadataSchema.parse({...base, ...this.userOverrides.get(name)});
     return metadata;
   }
-  getTerminalVisibility(name: string): ToolTerminalVisibility {return this.getMetadata(name)?.terminalVisibility ?? 'card';}
+  getTerminalVisibility(toolName: string): ToolTerminalVisibility {
+    // Both sources were validated at registration/reload. This runs several times per tool in a timeline.
+    const name = this.canonical(toolName);
+    const base = this.registrations.get(name);
+    return base ? this.userOverrides.get(name)?.terminalVisibility ?? base.metadata.terminalVisibility : 'card';
+  }
   resolveForActor(actorId: string, extras: readonly ToolRegistration[] = []): readonly ResolvedTool[] {
     const entries = new Map(this.registrations);
     for (const item of extras) {

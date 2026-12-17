@@ -83,6 +83,10 @@ function activityStatus(activity: RuntimeSnapshot['activities'][number], pending
 // Weak ownership releases old streams/history; keep at most two layouts per message on resize.
 const messageLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
 const toolGroupLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
+const settledActorRows = new WeakMap<ActorActivity, {
+  roles: ActorStyles; key: string; rows: readonly SceneRow[];
+  attempts: readonly ActorActivity[]; transcripts: readonly (readonly Message[] | undefined)[];
+}>();
 const actorCardLayouts = new WeakMap<ActorActivity, Map<string, readonly SceneRow[]>>();
 const roundHeaderLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
 const roundFooterLayouts = new WeakMap<Message, Map<string, readonly SceneRow[]>>();
@@ -93,14 +97,55 @@ const projections = new WeakMap<RuntimeSnapshot, Map<string, StageProjection>>()
 const lastProjections = new Map<string, {snapshot: RuntimeSnapshot; projection: StageProjection}>();
 const MAX_LAST_PROJECTIONS = 16;
 
+interface TailRound {
+  readonly index: number;
+  readonly startRawIdx: number;
+  endRawIdx: number;
+  readonly headerMessageId: string;
+  readonly prompt: string;
+  synopsis?: string;
+  startAt: number;
+  endAt: number;
+  footerDurationMs?: number;
+  finishedAt?: number;
+  stepElapsedMs: number;
+  readonly activityIds: Set<string>;
+}
+interface Round {
+  readonly who: string; readonly id: string; readonly firstMessage: Message; readonly since: number;
+  readonly thinking: Message[]; readonly messages: Message[]; readonly actors: Map<string, RuntimeSnapshot['activities'][number]>;
+}
+
+interface RoundCheckpoint {
+  readonly splitIdx: number;
+  readonly rows: readonly SceneRow[];
+  readonly speaker: ReturnType<ReturnType<typeof speakerBlocks>['checkpoint']>;
+  readonly round: Round;
+  readonly tail: TailRound;
+  readonly lastUserTime: number | undefined;
+}
+
+function copyRound(r: Round): Round {
+  return {...r, messages: r.messages.slice(), thinking: r.thinking.slice(), actors: new Map(r.actors)};
+}
+
+// Collapsed one-line controls reserve their fold mark. Repaint just that row
+// on hover or a live card update. Nested controls still need their parent layout.
+type LocalCard = {message: Message; group?: ToolGroup};
+const localCards = new WeakMap<SceneRow, LocalCard>();
+type LiveState = ReadonlyMap<Message, string>;
+
 interface StagePrefixCheckpoint {
+  readonly prefixLiveCardState: LiveState;
+  readonly prefixHarvestSig: string;
+  readonly localRows: ReadonlyMap<string, number>;
   readonly splitIdx: number;
   readonly rows: readonly SceneRow[];
   readonly seen: ReadonlySet<string>;
   readonly emittedFooters: ReadonlySet<string>;
   readonly notesPlaced: number;
   readonly prefixActivities: ReadonlyMap<string, ActorActivity>;
-  readonly hoverIds: ReadonlySet<string>;
+  readonly layoutHoverIds: ReadonlySet<string>;
   readonly foldIds: ReadonlySet<string>;
   readonly settledRounds: readonly ScrollerRound[];
 }
@@ -118,37 +163,38 @@ interface StageCacheEntry {
   readonly roles: ActorStyles;
   readonly folds: Readonly<Record<string, boolean>>;
   readonly hovered: string | null;
-  readonly hasLive: boolean;
-  readonly pendingCount: number;
+  readonly liveCardState: LiveState;
+  readonly interactionKey: string;
+  readonly continuation?: RoundCheckpoint;
   readonly groupedOutageCount: number;
   readonly notesCount: number;
-  readonly controlsEmpty: boolean;
   readonly rows: readonly SceneRow[];
-  readonly hoverIds: ReadonlySet<string>;
+  readonly layoutHoverIds: ReadonlySet<string>;
   readonly checkpoint?: StagePrefixCheckpoint;
 }
 
 // A checkpoint owns a complete prefix. An active frame only indexes its tail.
 // Never link checkpoints through previous frames.
 function indexRows(rows: readonly SceneRow[], start: number, prefix?: StagePrefixCheckpoint) {
-  const hoverIds = new Set(prefix?.hoverIds), foldIds = new Set(prefix?.foldIds);
+  const layoutHoverIds = new Set(prefix?.layoutHoverIds), foldIds = new Set(prefix?.foldIds);
+  const localRows = new Map(prefix?.localRows);
   for (let i = start; i < rows.length; i++) {
     const row = rows[i]!;
-    if (row.hover) hoverIds.add(row.hover.foldId);
+    const local = row.hover && localCards.has(row) ? row.hover.foldId : undefined;
+    if (local) localRows.set(local, i);
+    else if (row.hover) layoutHoverIds.add(row.hover.foldId);
     if (row.action?.foldId) {
-      hoverIds.add(row.action.foldId);
       foldIds.add(row.action.foldId);
     }
     // Several independent controls can share a single line. Ignore inherited
     // click-only tint and keep the same left-to-right order as the hit list.
     if (row.hits) for (const hit of row.hits) {
       if (hit.clickOnly || hit.action.kind !== 'toggle_fold' || !hit.action.foldId) continue;
-      hoverIds.add(hit.action.foldId);
+      if (hit.action.foldId !== local) layoutHoverIds.add(hit.action.foldId);
       foldIds.add(hit.action.foldId);
     }
-    if (row.tone !== 'spacer') hoverIds.add(row.messageId);
   }
-  return {hoverIds, foldIds};
+  return {layoutHoverIds, foldIds, localRows};
 }
 
 const foldIndices = new WeakMap<readonly SceneRow[], {prefix?: ReadonlySet<string>; tail: ReadonlySet<string>; ordered?: readonly string[]}>();
@@ -156,7 +202,6 @@ const foldIndices = new WeakMap<readonly SceneRow[], {prefix?: ReadonlySet<strin
 export function stageFoldIds(rows: readonly SceneRow[]): readonly string[] {
   let index = foldIndices.get(rows);
   if (!index) {
-    // Pending interactions bypass the stage cache. Index their rows on first navigation.
     index = {tail: indexRows(rows, 0).foldIds};
     foldIndices.set(rows, index);
   }
@@ -168,9 +213,9 @@ export function stageFoldIds(rows: readonly SceneRow[]): readonly string[] {
   return index.ordered;
 }
 
-function hoverUnchanged(prevHovered: string | null, nextHovered: string | null, hoverIds: ReadonlySet<string>, prefix?: ReadonlySet<string>): boolean {
+function hoverUnchanged(prevHovered: string | null, nextHovered: string | null, layoutHoverIds: ReadonlySet<string>, prefix?: ReadonlySet<string>): boolean {
   if (prevHovered === nextHovered) return true;
-  const outside = (id: string | null) => id === null || (!hoverIds.has(id) && !prefix?.has(id));
+  const outside = (id: string | null) => id === null || (!layoutHoverIds.has(id) && !prefix?.has(id));
   return outside(prevHovered) && outside(nextHovered);
 }
 const stageCache = new Map<string, StageCacheEntry[]>();
@@ -188,9 +233,6 @@ function shallowEqualBoolMap(a: Readonly<Record<string, boolean>>, b: Readonly<R
   return true;
 }
 
-function isControlsEmpty(controls: StageControls): boolean {
-  return !controls.focusedStop && !controls.hoveredStop && !controls.focusedQuestionId && !controls.activeShortcutsId && (!controls.stopping || controls.stopping.size === 0);
-}
 
 interface OutageGroupMember {
   readonly activity: ActorActivity;
@@ -317,6 +359,45 @@ function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<
   for (const [activityId, list] of attempts) attemptsByActivity.set(activityId, list.map(item => item.message));
   return {attached, retryNotices, burstNoticesByAttempt, absorbedFailures, attempts: attemptsByActivity};
 }
+function indexGroups(items: ReturnType<typeof groupTimeline>, {groupAt, absorbed, editRuns, editAbsorbed}: {
+  groupAt: Map<string, ToolGroup>; absorbed: Set<string>; editRuns: Map<string, EditRun>; editAbsorbed: Set<string>;
+}) {
+  for (const item of items) {
+    if (item.type === 'group') {
+      const anchor = item.headingMessage ?? item.messages[0]!;
+      groupAt.set(anchor.id, item);
+      for (const member of item.messages) if (member !== anchor) absorbed.add(member.id);
+    } else if (item.type === 'edits') {
+      editRuns.set(item.messages[0]!.id, item);
+      for (const member of item.messages.slice(1)) editAbsorbed.add(member.id);
+    }
+  }
+}
+
+// Tool receipts can regroup their neighbors. Only reuse the other runs if
+// visible prose or a user input separates them, with no actor card crossing.
+function regroupTools(prev: StageProjection, messages: readonly Message[], first: number, last: number, verbose: boolean) {
+  const boundary = (m: Message) => !m.kind && (m.role === 'user' || m.role === 'assistant');
+  let start = first, end = last + 1;
+  while (start > 0 && !boundary(messages[start - 1]!)) start--;
+  while (end < messages.length && !boundary(messages[end]!)) end++;
+  const run = messages.slice(start, end);
+  const actor = (m: Message | undefined) => prev.activities.get(m?.activityId ?? '')?.kind === 'actor';
+  if (actor(messages[start - 1]) || actor(messages[end]) || run.some(actor)) return;
+  const groupAt = new Map(prev.groupAt), absorbed = new Set(prev.absorbed);
+  const editRuns = new Map(prev.editRuns), editAbsorbed = new Set(prev.editAbsorbed);
+  for (const {id} of run) {
+    groupAt.delete(id); absorbed.delete(id);
+    editRuns.delete(id); editAbsorbed.delete(id);
+  }
+  const ended = end < messages.length;
+  const status = prev.activities.get(run.at(-1)?.activityId ?? '')?.status;
+  const live = !ended && status !== undefined && isUnfinished(status);
+  const groups = {groupAt, absorbed, editRuns, editAbsorbed};
+  indexGroups(groupTimeline(run, {live, ended, verbose}), groups);
+  return {groups, start};
+}
+
 function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: string, toolOutput: 'concise' | 'verbose'): StageProjection {
   const sessionMessages = snapshot.messages.filter(message => message.sessionId === sessionId);
   const sessionActivityList = snapshot.activities.filter(item => item.sessionId === sessionId);
@@ -460,24 +541,14 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     const drawnCards = new Set<string>();
     // A run is the tool calls between two pieces of text (`groupTimeline`); the tail run is live while its activity is, finished once a card or the end follows it.
     const flushRun = (ended: boolean) => {
-      const last = run.at(-1);
-      const status = last?.activityId ? activities.get(last.activityId)?.status : undefined;
+      const status = activities.get(run.at(-1)?.activityId ?? '')?.status;
       const live = !ended && status !== undefined && isUnfinished(status);
-      for (const item of groupTimeline(run, {live, ended, verbose: toolOutput === 'verbose'})) {
-        if (item.type === 'group') {
-          const anchor = item.headingMessage ?? item.messages[0]!;
-          groupAt.set(anchor.id, item);
-          for (const member of item.messages) if (member !== anchor) absorbed.add(member.id);
-        } else if (item.type === 'edits') {
-          editRuns.set(item.messages[0]!.id, item);
-          for (const member of item.messages.slice(1)) editAbsorbed.add(member.id);
-        }
-      }
+      indexGroups(groupTimeline(run, {live, ended, verbose: toolOutput === 'verbose'}), {groupAt, absorbed, editRuns, editAbsorbed});
       run = [];
     };
     for (const message of candidates) {
       const activity = message.activityId ? activities.get(message.activityId) : undefined;
-      if (activity?.kind !== 'actor' || !isDirector(view)) { run.push(message); continue; }
+      if (activity?.kind !== 'actor' || !isDirector(view)) {run.push(message); continue;}
       const anchor = attempts.get(activity.activityId)?.[0]?.activityId ?? activity.activityId;
       if (drawnCards.has(anchor)) continue;
       drawnCards.add(anchor);
@@ -596,15 +667,12 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   const liveCards = messages.filter(message => {
     if (message.kind !== 'tool') return false;
     const name = messageToolCall(message)?.name;
-    return name && getToolUI(name).layoutKey;
+    return name && getToolUI(name).layoutKey?.(message);
   });
   return {messages, identity: Symbol(), liveCards, staged, activities, actorsByRoot, tags, anamnesisNotes, harvestCorners, lastMessage, waiting, liveActivities, ungrouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed};
 }
-/**
- * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
- * without crossing the empty/non-empty boundary and activities did not change, reuse tool groups, pairings and retry maps.
- */
-function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProjection}, next: RuntimeSnapshot, sessionId: string, view: string): StageProjection | undefined {
+/** Patch text deltas and tool progress that preserve visibility, pairing and activity state. */
+function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProjection}, next: RuntimeSnapshot, sessionId: string, view: string, verbose: boolean): StageProjection | undefined {
   if (prev.snapshot.activities !== next.activities || prev.snapshot.messages.length !== next.messages.length) return undefined;
   const oldMsgs = prev.snapshot.messages, newMsgs = next.messages;
   if (oldMsgs === newMsgs) return prev.projection;
@@ -617,8 +685,18 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
     if (a === b) continue;
     if (changed.length >= 8) return undefined;
     if (a.id !== b.id || a.sessionId !== b.sessionId || a.ownerId !== b.ownerId || a.role !== b.role || a.kind !== b.kind ||
-        a.activityId !== b.activityId || a.step !== b.step || a.inputKind !== b.inputKind || a.systemPresentation !== b.systemPresentation ||
+        a.activityId !== b.activityId || a.inputKind !== b.inputKind || a.systemPresentation !== b.systemPresentation ||
         a.droppedByAttempt !== b.droppedByAttempt) return undefined;
+    if (a.kind === 'tool') {
+      for (const m of [a, b]) {
+        const name = m.step?.call?.name;
+        if (!name || name.toLowerCase() === 'sendmessage' || getToolUI(name).layoutKey || m.step?.state === 'waiting' ||
+            m.droppedByAttempt || m.notice || !isVisibleToolMessage(m)) return undefined;
+      }
+      changed.push({oldMsg: a, newMsg: b});
+      continue;
+    }
+    if (a.step !== b.step) return undefined;
     if (a.role !== 'assistant' || (a.kind && a.kind !== 'thinking')) return undefined;
     if (Boolean(a.text.trim()) !== Boolean(b.text.trim())) return undefined;
     // A streamed heading can close (or reopen) a tool run without changing the message list.
@@ -630,19 +708,26 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
   if (!relevant.length) return prev.projection;
   // Each list contains the snapshot's original messages at most once. Appends
   // usually touch its tail, so search backward and copy only affected lists.
-  let minChangedIndex = Infinity;
+  let minChangedIndex = Infinity, firstTool = Infinity, lastTool = -1;
   const replaceList = (list: readonly Message[], trackMin = false): readonly Message[] => {
     let copy: Message[] | undefined;
     for (const {oldMsg, newMsg} of relevant) {
       const i = list.lastIndexOf(oldMsg);
       if (i < 0) continue;
       if (trackMin && i < minChangedIndex) minChangedIndex = i;
+      if (trackMin && newMsg.kind === 'tool') {
+        firstTool = Math.min(firstTool, i);
+        lastTool = Math.max(lastTool, i);
+      }
       copy ??= [...list];
       copy[i] = newMsg;
     }
     return copy ?? list;
   };
   const messages = replaceList(prev.projection.messages, true);
+  const updated = lastTool < 0 ? undefined : regroupTools(prev.projection, messages, firstTool, lastTool, verbose);
+  if (lastTool >= 0 && !updated) return undefined;
+  if (updated) minChangedIndex = Math.min(minChangedIndex, updated.start);
   let streamed: Map<string, readonly Message[]> | undefined;
   let thinking: Map<string, ThinkingRequest> | undefined;
   for (const {newMsg} of relevant) {
@@ -650,10 +735,10 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
     if (id) {
       const list = (streamed ?? prev.projection.streamed)?.get(id) ?? prev.projection.staged.get(id);
       if (list) {
-        const updated = replaceList(list);
-        if (updated !== list) {
+        const patched = replaceList(list);
+        if (patched !== list) {
           streamed ??= new Map(prev.projection.streamed);
-          streamed.set(id, updated);
+          streamed.set(id, patched);
         }
       }
     }
@@ -667,6 +752,7 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
   }
   return {
     ...prev.projection,
+    ...updated?.groups,
     messages,
     identity: Symbol(),
     ...(streamed && {streamed}),
@@ -681,7 +767,7 @@ function messageProjection(snapshot: RuntimeSnapshot, sessionId: string, view: s
   let projection = views.get(key);
   if (!projection) {
     const prev = lastProjections.get(key);
-    projection = (prev && patchProjection(prev, snapshot, sessionId, view)) ?? projectMessages(snapshot, sessionId, view, toolOutput);
+    projection = (prev && patchProjection(prev, snapshot, sessionId, view, toolOutput === 'verbose')) ?? projectMessages(snapshot, sessionId, view, toolOutput);
     views.set(key, projection);
     if (lastProjections.size >= MAX_LAST_PROJECTIONS && !lastProjections.has(key)) {
       lastProjections.delete(lastProjections.keys().next().value!);
@@ -729,18 +815,56 @@ export function stageFoldOpen(snapshot: RuntimeSnapshot, id: string, folds: Read
     || uiSettings().thinkingDisplay !== 'folded' && isThinkingId(snapshot, id);
 }
 
-/** What the live tool cards of the visible messages draw from (a Plan card: the plan as it stands now). Part of the cache key of every row, so a card refreshes exactly when that state changes; empty when no card is live (a short hash, since it joins every key). */
-function liveCardState(liveCards: readonly Message[]): string {
-  let state = '';
-  for (const message of liveCards) {
+function liveCardState(projection: StageProjection, splitIdx = Infinity): LiveState {
+  const state = new Map<Message, string>();
+  for (const message of projection.liveCards) {
+    if (splitIdx !== Infinity && projection.messages.indexOf(message) >= splitIdx) continue;
     const name = messageToolCall(message)?.name;
-    const key = name ? getToolUI(name).layoutKey?.(message) : undefined;
-    if (key) state += message.id + '|' + key + '|';
+    if (name) state.set(message, getToolUI(name).layoutKey?.(message) ?? '');
   }
-  if (!state) return '';
-  let hash = 2166136261;
-  for (let i = 0; i < state.length; i++) hash = Math.imul(hash ^ state.charCodeAt(i), 16777619);
-  return (hash >>> 0).toString(36) + state.length.toString(36);
+  return state;
+}
+
+function harvestSignature(projection: StageProjection, ids: ReadonlyMap<string, ActorActivity>): string {
+  let sig = '';
+  for (const [id, notes] of projection.harvestCorners) {
+    if (ids.has(id)) for (const note of notes) sig += id + ':' + note.activityId + ':' + note.version + '|';
+  }
+  return sig;
+}
+
+// Pairing is projected afresh on a structural change. A later reply may move
+// an incoming message under an earlier ask without replacing the ask itself.
+function sameMessages(a: StageProjection, b: StageProjection, start: number, end: number): boolean {
+  if (a.messages.length < end) return false;
+  if (a === b) return true;
+  if (a.patchedFrom?.base === b.identity) return a.patchedFrom.minChangedIndex >= end;
+  for (let i = start; i < end; i++) {
+    const message = a.messages[i]!;
+    if (message !== b.messages[i]) return false;
+    const id = message.id;
+    if (message.role === 'user' && a.underAsk.has(id) !== b.underAsk.has(id)) return false;
+    if (message.step?.call?.name.toLowerCase() !== 'sendmessage') continue;
+    const x = a.pairs.get(id), y = b.pairs.get(id);
+    if (x !== y && (!x || !y || x.answered !== y.answered || x.ended !== y.ended || x.withdrawn !== y.withdrawn ||
+        x.question !== y.question || x.answer !== y.answer || x.reply?.from !== y.reply?.from || x.reply?.incomingId !== y.reply?.incomingId)) return false;
+  }
+  return true;
+}
+
+function samePrefix(cp: StagePrefixCheckpoint, entry: StageCacheEntry, projection: StageProjection, snapshot: RuntimeSnapshot): boolean {
+  const prev = entry.projection;
+  if (!sameMessages(projection, prev, 0, cp.splitIdx)) return false;
+  if (prev === projection || projection.patchedFrom?.base === prev.identity) return true;
+  for (let n = 0; n < cp.notesPlaced; n++) {
+    if (projection.anamnesisNotes[n] !== prev.anamnesisNotes[n]) return false;
+  }
+  const attempts = actorAttempts(snapshot.activities), previous = actorAttempts(entry.snapshot.activities);
+  for (const [id, act] of cp.prefixActivities) {
+    if (projection.activities.get(id) !== act || attempts.get(id)?.at(-1) !== previous.get(id)?.at(-1) ||
+        projection.actorsByRoot.get(id)?.length !== prev.actorsByRoot.get(id)?.length) return false;
+  }
+  return harvestSignature(projection, cp.prefixActivities) === cp.prefixHarvestSig;
 }
 /** Uses the demo's row builder but reads only real messages and activities. */
 export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, view: string, width: number,
@@ -757,61 +881,48 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const transcriptFor = (id: string) => projection.streamed?.get(id) ?? projection.staged.get(id);
   const {messages, activities, actorsByRoot, tags, anamnesisNotes: notes, harvestCorners, lastMessage, waiting, liveActivities, ungrouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
-  const rev = (projectRoot ?? '') + ':' + themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(projection.liveCards) + ':' + [...harvestCorners.values()].flat().map(note => note.activityId + note.version).join(',');
+  const rev = (projectRoot ?? '') + ':' + themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput);
+  const liveKeys = liveCardState(projection);
   const thinkingDisplay = ui.thinkingDisplay;
   const hasAnyPending = snapshot.interactions.some(request => request.status === 'pending');
   const pending = hasAnyPending ? snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view)) : [];
-  const controlsEmpty = isControlsEmpty(controls);
+  const interactionKey = JSON.stringify([controls.focusedQuestionId, controls.activeShortcutsId,
+    pending.map(request => responses[request.requestId])]);
+  const cacheable = !controls.focusedStop && !controls.hoveredStop && !controls.stopping?.size &&
+    (pending.length > 0 || !controls.focusedQuestionId && !controls.activeShortcutsId);
   const stageCacheKey = sessionId + '\0' + view;
   const cachedEntries = stageCache.get(stageCacheKey);
   let activeCheckpoint: StagePrefixCheckpoint | undefined;
-  if (cachedEntries) {
-    if (pending.length === 0 && controlsEmpty) {
-      for (let i = cachedEntries.length - 1; i >= 0; i--) {
-        const entry = cachedEntries[i]!;
-        // Only the direct stream's just-delivered frame can satisfy a live render.
-        // Ordinary live builds still refresh clocks, and all layout checks apply to both.
-        if ((!entry.hasLive || entry.rows === streamedRows) && entry.snapshot === snapshot && entry.width === width && entry.rev === rev &&
-            entry.thinkingDisplay === thinkingDisplay && entry.roles === roles &&
-            hoverUnchanged(entry.hovered, hovered, entry.hoverIds, entry.checkpoint?.hoverIds) &&
-            entry.pendingCount === 0 && entry.controlsEmpty && shallowEqualBoolMap(entry.folds, folds)) {
-          if (perf.active) perf.recordRender('stage_rows', performance.now() - perfStart, {messages: snapshot.messages.length, rows: entry.rows.length, reusedStream: entry.hasLive});
-          return entry.rows;
-        }
+  let continuation: RoundCheckpoint | undefined;
+  const repaint = new Set<string>();
+  if (cachedEntries && cacheable) {
+    const entry = cachedEntries.find(item => item.width === width);
+    if (entry && entry.rev === rev && entry.thinkingDisplay === thinkingDisplay && entry.roles === roles && shallowEqualBoolMap(entry.folds, folds)) {
+      const cp = entry.checkpoint;
+      const sameHover = hoverUnchanged(entry.hovered, hovered, entry.layoutHoverIds, cp?.layoutHoverIds);
+      if (cp && entry.hovered !== hovered) {
+        for (const id of [entry.hovered, hovered]) if (id && cp.localRows.has(id)) repaint.add(id);
       }
-      if (groupedOutages.length === 0) {
-        for (let i = cachedEntries.length - 1; i >= 0; i--) {
-          const entry = cachedEntries[i]!;
-          const cp = entry.checkpoint;
-          if (!cp || cp.splitIdx <= 0 || entry.width !== width || entry.rev !== rev ||
-              entry.thinkingDisplay !== thinkingDisplay || entry.roles !== roles ||
-              !hoverUnchanged(entry.hovered, hovered, cp.hoverIds) ||
-              entry.pendingCount !== 0 || entry.groupedOutageCount !== 0 || entry.notesCount !== notes.length ||
-              !entry.controlsEmpty || !shallowEqualBoolMap(entry.folds, folds)) continue;
-          if (projection.patchedFrom?.base === entry.projection.identity && projection.patchedFrom.minChangedIndex >= cp.splitIdx) {
-            activeCheckpoint = cp;
-            break;
-          }
-          if (messages.length >= cp.splitIdx && (pairs === entry.projection.pairs || (pairs.size === 0 && entry.projection.pairs.size === 0))) {
-            let ok = true;
-            for (let m = 0; m < cp.splitIdx; m++) {
-              if (messages[m] !== entry.projection.messages[m]) {ok = false; break;}
-            }
-            if (ok) {
-              for (let n = 0; n < cp.notesPlaced; n++) {
-                if (notes[n] !== entry.projection.anamnesisNotes[n]) {ok = false; break;}
-              }
-            }
-            if (ok) {
-              for (const [aid, act] of cp.prefixActivities) {
-                if (activities.get(aid) !== act || attempts.get(aid)?.at(-1) !== actorAttempts(entry.snapshot.activities).get(aid)?.at(-1)) {ok = false; break;}
-                const curRoot = actorsByRoot.get(aid), prevRoot = entry.projection.actorsByRoot.get(aid);
-                if ((curRoot?.length ?? 0) !== (prevRoot?.length ?? 0)) {ok = false; break;}
-              }
-            }
-            if (ok) {activeCheckpoint = cp; break;}
+      const sameLive = liveKeys.size === entry.liveCardState.size && [...liveKeys].every(([m, key]) => entry.liveCardState.get(m) === key);
+      if (entry.snapshot === snapshot && entry.interactionKey === interactionKey && sameLive && sameHover && !repaint.size) {
+        if (perf.active) perf.recordRender('stage_rows', performance.now() - perfStart, {messages: snapshot.messages.length, rows: entry.rows.length, reusedStream: entry.rows === streamedRows});
+        return entry.rows;
+      }
+      if (!groupedOutages.length && !entry.groupedOutageCount && entry.notesCount === notes.length) {
+        if (cp && hoverUnchanged(entry.hovered, hovered, cp.layoutHoverIds) &&
+            !pending.some(request => cp.prefixActivities.has(request.activityId) || cp.foldIds.has(request.requestId)) &&
+            samePrefix(cp, entry, projection, snapshot)) {
+          activeCheckpoint = cp;
+          for (const [message, key] of cp.prefixLiveCardState) {
+            if (liveKeys.get(message) === key) continue;
+            if (!cp.localRows.has(message.id)) {activeCheckpoint = undefined; break;}
+            repaint.add(message.id);
           }
         }
+        const saved = entry.continuation;
+        if (saved && activeCheckpoint === cp && !pending.length && sameHover && sameLive &&
+            (projection === entry.projection || projection.patchedFrom?.base === entry.projection.identity) &&
+            sameMessages(projection, entry.projection, cp?.splitIdx ?? 0, saved.splitIdx)) continuation = saved;
       }
     }
   }
@@ -925,7 +1036,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const pairKey = pair ? `${pair.answered ? 1 : 0}:${pair.ended ? 1 : 0}:${pair.withdrawn ? 1 : 0}:${pair.question ?? ''}:${pair.answer ?? ''}:${replyKey}` : '';
     const stopKey = stoppable ? `${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}` : '';
     const synOpen = message.role === 'assistant' && open(synopsisId);
-    const key = `${rev}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === message.id ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}|${hovered !== null && isCopyTargetFor(hovered, message.id) ? hovered : ''}`;
+    const key = `${rev}|${liveKeys.get(message) ?? ''}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === message.id ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}|${hovered !== null && isCopyTargetFor(hovered, message.id) ? hovered : ''}`;
     let layouts = messageLayouts.get(message);
     if (!layouts) {layouts = new Map(); messageLayouts.set(message, layouts);}
     const approvals = message.step?.script && pendingPermissions.filter(item =>
@@ -986,23 +1097,46 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
       if (!approvals?.length) layouts.set(key, rows);
     }
+    if (!frame && rows.length === 1 && message.kind === 'tool' && !isCardOpen && rows[0]!.hover?.foldId === message.id) {
+      localCards.set(rows[0]!, {message});
+    }
     for (const row of rows) builder.rows.push(row);
   };
   const activeStop = (activityId: string) => ({disabled: controls.stopping?.has(activityId) ?? false,
     focused: controls.focusedStop === activityId, hovered: controls.hoveredStop === activityId});
-  interface TailRound {
-    readonly index: number;
-    readonly startRawIdx: number;
-    endRawIdx: number;
-    readonly headerMessageId: string;
-    readonly prompt: string;
-    synopsis?: string;
-    startAt: number;
-    endAt: number;
-    footerDurationMs?: number;
-    finishedAt?: number;
-    stepElapsedMs: number;
-    readonly activityIds: Set<string>;
+  const closedGroup = (message: Message, group: ToolGroup, rail: string) => {
+    const anchorMsg = group.headingMessage ?? group.messages[0]!;
+    const key = `${rev}|${width}|${viewColor}|${rail}|${hovered === group.id ? 1 : 0}|${group.id}|${group.sig ?? ''}|${group.messages.length}|${group.messages.at(-1)?.id ?? ''}|${group.elapsedMs}|${group.targets.join(',')}|${group.live ? 1 : 0}`;
+    let layouts = toolGroupLayouts.get(anchorMsg);
+    if (!layouts) {layouts = new Map(); toolGroupLayouts.set(anchorMsg, layouts);}
+    let rows = layouts.get(key);
+    if (!rows) {
+      const chunk = createBuilder(width, hovered, roles, viewColor);
+      pushToolGroupCard(chunk, group, {ownerId: message.ownerId, verbs: roles[message.ownerId]?.activityVerbs, open: false, railColor: rail,
+        renderChild: (child, inner) => body(child, inner)});
+      rows = chunk.rows;
+      if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
+      layouts.set(key, rows);
+    }
+    if (rows.length === 1 && rows[0]!.hover?.foldId === group.id) localCards.set(rows[0]!, {message, group});
+    for (const row of rows) builder.rows.push(row);
+  };
+
+  if (activeCheckpoint && repaint.size) {
+    const cp = activeCheckpoint;
+    const rows = cp.rows.slice();
+    for (const id of repaint) {
+      const index = cp.localRows.get(id)!;
+      const {message, group} = localCards.get(rows[index]!)!;
+      if (group) closedGroup(message, group, resolveRailColor(viewColor, 'surface', false));
+      else body(message);
+      const row = builder.rows[0];
+      const valid = builder.rows.length === 1 && row?.hover?.foldId === id && localCards.has(row);
+      builder.rows.length = 0;
+      if (!valid || !row) {activeCheckpoint = undefined; continuation = undefined; break;}
+      rows[index] = row;
+    }
+    if (activeCheckpoint) activeCheckpoint = {...cp, rows, prefixLiveCardState: liveCardState(projection, cp.splitIdx)};
   }
   const settledRounds = activeCheckpoint?.settledRounds ?? [];
   const tailRounds: TailRound[] = [];
@@ -1139,10 +1273,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
   };
   // --- Speaker rounds: one header per speaker turn, with the thinking of the round folded into one row under it. ---
-  interface Round {
-    readonly who: string; readonly id: string; readonly firstMessage: Message; readonly since: number;
-    readonly thinking: Message[]; readonly messages: Message[]; readonly actors: Map<string, RuntimeSnapshot['activities'][number]>;
-  }
   const stage = speakerBlocks(builder, {roles});
   let round: Round | null = null;
   let lastUserTime: number | undefined;
@@ -1554,7 +1684,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       status: statuses[activity.status] ?? activity.status, bodyLines: [activity.detail], suggestedTitle: activity.suggestedTitle,
       open: isCardOpen, railColor: viewColor, ...(isFailed ? {toneColor: palette.error} : {})});
   };
-  let hasLive = liveActivities.length > 0 || pending.length > 0;
   let prefixSettled = true;
   let latestBoundary: {
     readonly splitIdx: number;
@@ -1565,19 +1694,52 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     readonly tailRoundsCount: number;
   } | undefined;
   const startIdx = activeCheckpoint?.splitIdx ?? 0;
-  for (let msgIndex = startIdx; msgIndex < messages.length; msgIndex++) {
+  // A round has no final header until its last message. Keep the pre-header
+  // rows and speaker state separate from the fully settled user turns.
+  if (continuation) {
+    for (const row of continuation.rows) builder.rows.push(row);
+    stage.resume(continuation.speaker);
+    round = copyRound(continuation.round);
+    activeTailRound = {...continuation.tail, activityIds: new Set(continuation.tail.activityIds)};
+    tailRounds.push(activeTailRound);
+    lastUserTime = continuation.lastUserTime;
+    prefixSettled = false;
+  }
+  let nextContinuation = continuation;
+  // Keep an unfinished step in the suffix even when assistant text follows it.
+  let saveAt = messages.length - 1;
+  while (saveAt > startIdx && messages[saveAt - 1]!.step?.state === 'running') saveAt--;
+  const saveRound = (current: Round | null, tail: TailRound | undefined) => {
+    const offset = latestBoundary?.rowsLen ?? 0;
+    if (!current || !tail || tail.startRawIdx < offset || current.actors.size ||
+        tailRounds.length !== (latestBoundary?.tailRoundsCount ?? 0) + 1 ||
+        seen.size !== (latestBoundary?.seenSize ?? 0) || notesPlaced !== (latestBoundary?.notesPlaced ?? activeCheckpoint?.notesPlaced ?? 0) ||
+        current.messages.some(m => m.step?.state === 'running' || m.step?.state === 'waiting' || retryBurstAt.has(m.id))) return;
+    const speaker = stage.checkpoint();
+    if (!speaker.opening || speaker.opening.at < offset) return;
+    speaker.opening.at -= offset;
+    nextContinuation = {
+      splitIdx: saveAt, speaker, rows: builder.rows.slice(offset), round: copyRound(current), lastUserTime,
+      tail: {...tail, activityIds: new Set(tail.activityIds), startRawIdx: tail.startRawIdx - offset, endRawIdx: tail.endRawIdx - offset},
+    };
+  };
+  for (let msgIndex = continuation?.splitIdx ?? startIdx; msgIndex < messages.length; msgIndex++) {
     const message = messages[msgIndex]!;
-    if (message.step?.state === 'running') {hasLive = true; prefixSettled = false;}
+    const settledBefore = prefixSettled;
+    if (msgIndex === saveAt && !continuation && !pending.length && cacheable && !groupedOutages.length &&
+        (message.role === 'assistant' || message.kind === 'tool') && msgIndex > startIdx + 1) saveRound(round, activeTailRound);
+    if (message.step?.state === 'running' || message.step?.state === 'waiting') prefixSettled = false;
     const burstHere = retryBurstAt.get(message.id);
     if (burstHere && !burstHere.hasLater) {
       const bAct = activities.get(burstHere.activityId);
-      if (bAct && !isFinished(bAct.status)) {hasLive = true; prefixSettled = false;}
+      if (bAct && !isFinished(bAct.status)) prefixSettled = false;
     }
     while (notesPlaced < notes.length && message.time !== undefined && notes[notesPlaced]!.createdAt !== undefined && notes[notesPlaced]!.createdAt! <= message.time) placeNote(notes[notesPlaced++]!);
     const chain = message.activityId ? attempts.get(message.activityId) : undefined;
     const activity = (isDirector(view) ? chain?.at(-1) : undefined) ?? (message.activityId ? activities.get(message.activityId) : undefined);
     const anchor = chain?.[0]?.activityId ?? activity?.activityId;
-    if (activity && !isFinished(activity.status)) prefixSettled = false;
+    if (activity && !isFinished(activity.status) || pending.some(request =>
+        request.activityId === message.activityId || request.requestId === message.id || request.activityId === anchor)) prefixSettled = false;
     const actor = activity?.kind === 'actor';
     if (isDirector(view) && actor && anchor && (seen.has(anchor) || activeCheckpoint?.seen.has(anchor))) continue;
     const source = message.role === 'user' ? inputKind(message) : undefined;
@@ -1608,20 +1770,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         if (group.headingMessage) drawHeading(group.headingMessage, undefined, true);
         const groupOpen = groupExpanded(group);
         if (!group.running && !groupOpen) {
-          const anchorMsg = group.headingMessage ?? group.messages[0]!;
-          const key = `${rev}|${width}|${viewColor}|${rail}|${hovered === group.id ? 1 : 0}|${group.id}|${group.sig ?? ''}|${group.messages.length}|${group.messages.at(-1)?.id ?? ''}|${group.elapsedMs}|${group.targets.join(',')}|${group.live ? 1 : 0}`;
-          let layouts = toolGroupLayouts.get(anchorMsg);
-          if (!layouts) {layouts = new Map(); toolGroupLayouts.set(anchorMsg, layouts);}
-          let rows = layouts.get(key);
-          if (!rows) {
-            const chunk = createBuilder(width, hovered, roles, viewColor);
-            pushToolGroupCard(chunk, group, {ownerId: message.ownerId, verbs: roles[message.ownerId]?.activityVerbs, open: false, railColor: rail,
-              renderChild: (child, inner) => body(child, inner)});
-            rows = chunk.rows;
-            if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
-            layouts.set(key, rows);
-          }
-          for (const row of rows) builder.rows.push(row);
+          closedGroup(message, group, rail);
         } else {
           pushToolGroupCard(builder, group, {ownerId: message.ownerId, verbs: roles[message.ownerId]?.activityVerbs, open: groupOpen, railColor: rail,
             renderChild: (child, inner) => body(child, inner), isOpen: open, renderEdits: (edits, inner) => body(edits[0]!, inner, edits)});
@@ -1649,10 +1798,25 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           const prefix = (roles[note.harvest!.ownerId]?.name ?? note.harvest!.ownerId) + ': ';
           return {id: note.activityId, kind: note.harvest!.kind, stage: note.stage.startsWith(prefix) ? note.stage.slice(prefix.length) : note.stage, detail: note.detail};
         });
-        const primaryDetail = {...actorDetails(primary, isOpenCard), ...(corners.length ? {anamnesis: corners} : {})};
-        const cornerSig = corners.map(note => note.id + (open(faultFoldId(note.id)) ? 'o' : '') + (open(expanderId(faultFoldId(note.id))) ? 'm' : '') +
+        const cornerSig = corners.map((note, i) => note.id + ':' + harvested[i]!.version + (open(faultFoldId(note.id)) ? 'o' : '') + (open(expanderId(faultFoldId(note.id))) ? 'm' : '') +
           (hovered === faultFoldId(note.id) || hovered === expanderId(faultFoldId(note.id)) ? 'h' : '')).join(',');
         const anyHoveredInside = hovered === anchor;
+        const history = chain ?? [primary];
+        const settledKey = isFinished(primary.status) && !isOpenCard && !requests.has(primary.activityId) && !controls.hoveredStop &&
+          !controls.focusedStop && !controls.stopping?.size && !hovered && !Object.keys(folds).length
+          ? [rev, width, viewColor, anchor, tags.get(anchor), cornerSig].join('|') : undefined;
+        if (settledKey) {
+          const cached = settledActorRows.get(primary);
+          if (cached?.roles === roles && cached.key === settledKey && cached.attempts.length === history.length &&
+              history.every((item, i) => {
+                const list = transcriptFor(item.activityId), old = cached.transcripts[i];
+                return item === cached.attempts[i] && (list === old || list?.length === old?.length && list?.every((m, j) => m === old?.[j]));
+              })) {
+            for (const row of cached.rows) builder.rows.push(row);
+            return;
+          }
+        }
+        const primaryDetail = {...actorDetails(primary, isOpenCard), ...(corners.length ? {anamnesis: corners} : {})};
         if (!isOpenCard && !requests.has(primary.activityId)) {
           const role = roles[primary.ownerId];
           const stop = primaryDetail.stop;
@@ -1669,6 +1833,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
             if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
             layouts.set(key, rows);
           }
+          if (settledKey) settledActorRows.set(primary, {roles, key: settledKey, rows, attempts: history,
+            transcripts: history.map(item => transcriptFor(item.activityId))});
           for (const row of rows) builder.rows.push(row);
         } else {
           getToolUI('Actor').renderActivity?.(primaryDetail);
@@ -1688,7 +1854,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const steered = source === 'human' && message.source === 'steered';
       if (!steered) {
         flushRound();
-        if (prefixSettled && msgIndex > startIdx && pending.length === 0 && groupedOutages.length === 0 && controlsEmpty) {
+        if (settledBefore && msgIndex > startIdx && groupedOutages.length === 0 && cacheable) {
           latestBoundary = {
             splitIdx: msgIndex,
             rowsLen: builder.rows.length,
@@ -1838,12 +2004,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         emittedFooters: new Set([...(activeCheckpoint?.emittedFooters ?? []), ...[...emittedFooters].slice(0, latestBoundary.emittedFootersSize)]),
         notesPlaced: latestBoundary.notesPlaced,
         prefixActivities,
+        prefixLiveCardState: liveCardState(projection, latestBoundary.splitIdx),
+        prefixHarvestSig: harvestSignature(projection, prefixActivities),
         ...indexRows(cpRows, activeCheckpoint?.rows.length ?? 0, activeCheckpoint),
         settledRounds: cpRounds,
       };
     }
   }
-  if (pending.length === 0 && controlsEmpty) {
+  if (cacheable) {
     let entries = stageCache.get(stageCacheKey);
     if (!entries) {
       if (stageCache.size >= MAX_STAGE_CACHE_KEYS) stageCache.delete(stageCache.keys().next().value!);
@@ -1853,13 +2021,15 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const existingIdx = entries.findIndex(item => item.width === width);
     if (existingIdx >= 0) entries.splice(existingIdx, 1);
     else if (entries.length >= MAX_STAGE_CACHE_ENTRIES) entries.shift();
-    const {hoverIds, foldIds} = indexRows(result, nextCheckpoint?.rows.length ?? 0);
+    const {layoutHoverIds, foldIds, localRows} = indexRows(result, nextCheckpoint?.rows.length ?? 0);
+    for (const id of localRows.keys()) layoutHoverIds.add(id);
     foldIndices.set(result, {tail: foldIds, ...(nextCheckpoint && {prefix: nextCheckpoint.foldIds})});
     entries.push({
       snapshot, projection, width, rev, thinkingDisplay, roles,
-      folds: {...folds}, hovered, hasLive, pendingCount: pending.length,
+      folds: {...folds}, hovered, interactionKey, liveCardState: liveKeys,
+      ...(nextContinuation && {continuation: nextContinuation}),
       groupedOutageCount: groupedOutages.length, notesCount: notes.length,
-      controlsEmpty, rows: result, hoverIds, ...(nextCheckpoint ? {checkpoint: nextCheckpoint} : {}),
+      rows: result, layoutHoverIds, ...(nextCheckpoint ? {checkpoint: nextCheckpoint} : {}),
     });
   }
   if (perf.active) perf.recordRender('stage_rows', performance.now() - perfStart, {messages: snapshot.messages.length, rows: result.length});
