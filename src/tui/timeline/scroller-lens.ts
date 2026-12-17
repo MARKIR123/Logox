@@ -79,7 +79,7 @@ export function restingLayout(index: ScrollerIndex, height: number, currentRound
   if (height <= 0 || totalRows <= 0 || rounds.length === 0) {
     return {nodes: new Map(), merged: false, roundToRow: []};
   }
-  const cacheKey = `${height}:${currentRound}`;
+  const cacheKey = `${height}:${currentRound}:${index.revision ?? 0}`;
   let byKey = restingLayoutCache.get(index);
   const hit = byKey?.get(cacheKey);
   if (hit) return hit;

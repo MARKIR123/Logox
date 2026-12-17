@@ -6,6 +6,7 @@ import type {Message} from '../../runtime/contracts.js';
 import type {CommandSurface} from '../../runtime/command-surface.js';
 import type {StatusbarSnapshot} from '../../config/statusbar-preferences.js';
 import type {PlaneBand, PlanePerch, PlaneScroller, PlaneSide, TerminalPlane} from '../terminal/terminal-plane.js';
+import {rowAt, RowDocument, sliceRows, type RowSource} from './row-document.js';
 import {decorateRow} from './row-presentation.js';
 import type {ScrollerIndex} from './scroller-geometry.js';
 import type {ScrollerHoverState} from './scroller-lens.js';
@@ -16,7 +17,7 @@ import {timelineView, type OverlaidView} from './timeline-overlay.js';
 
 export interface ReadingInput {
   plane: TerminalPlane | null;
-  messageRows: readonly Row[];
+  messageRows: RowSource;
   timelineHeight: number;
   anchors: MutableRefObject<Record<string, Anchor | null>>;
   currentView: string;
@@ -49,7 +50,7 @@ export interface ReadingInput {
   /** Live pointer hover + magnifier lens state on the scroller (ref so hover moves repaint the plane with zero React commits). */
   scrollerHoverRef?: MutableRefObject<ScrollerHoverState>;
   /** O(rounds) scroller index resolver for the current rows. */
-  scrollerIndex?: (rows: readonly Row[]) => ScrollerIndex;
+  scrollerIndex?: (rows: RowSource) => ScrollerIndex;
   /** The window colour: the scroller takes it. */
   windowColor?: string | undefined;
 }
@@ -58,12 +59,12 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
   hoveredFoldIdRef, view, updateJump, baselines, selection, setAnchor, side, band, perch, welcomeRows, planOverlay = false, focused = false,
   scrollerWidth = 0, scrollerHeight = timelineHeight, scrollerHoverRef, scrollerIndex, windowColor}: ReadingInput) {
   const [, refreshReading] = useState(0);
-  const rowsRef = useRef<readonly Row[]>(messageRows);
+  const rowsRef = useRef<RowSource>(messageRows);
   rowsRef.current = messageRows;
   const renderedAnchor = anchors.current[currentView];
   const covered = () => composerExpanded || planOverlay || surface?.kind === 'page' || surface?.kind === 'settings' || surface?.kind === 'ensemble' || surface?.kind === 'anamnesis' || surface?.kind === 'notices' || surface?.kind === 'theme' || surface?.kind === 'result' || surface?.kind === 'image' || welcome && !welcomeRows;
   const welcomePlane = welcomeRows ? {rows: welcomeRows, selection: null, side: undefined, scroller: undefined} : {};
-  const makeScroller = (rows: readonly Row[], start: number): PlaneScroller | undefined => {
+  const makeScroller = (rows: RowSource, start: number): PlaneScroller | undefined => {
     const effectiveHeight = Math.max(0, Math.min(timelineHeight, scrollerHeight));
     if (scrollerWidth <= 0 || effectiveHeight <= 0 || welcomeRows || !scrollerIndex) return undefined;
     const hover = scrollerHoverRef?.current ?? {hovered: false, y: null};
@@ -105,7 +106,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
   } | null>(null);
   // React and direct text updates share the same last paint. Manual scroll
   // and pointer events still force a transfer, even between React commits.
-  const transfer = (rows: readonly Row[], current: ReadingInput['view'], range: ReadingInput['selection'], source: 'commit' | 'stream' | 'manual') => {
+  const transfer = (rows: RowSource, current: ReadingInput['view'], range: ReadingInput['selection'], source: 'commit' | 'stream' | 'manual') => {
     if (!plane) {
       lastPresentedRef.current = null;
       if (source !== 'commit') refreshReading(value => value + 1);
@@ -140,6 +141,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     if (isCovered) plane.hide();
     else plane.present({
       ...current,
+      ...(rows instanceof RowDocument && {totalRows: rows.length}),
       width,
       height: timelineHeight,
       selection: range,
@@ -154,14 +156,14 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
       ...welcomePlane,
     });
   };
-  const presentRows = (rows: readonly Row[], streaming = false) => {
+  const presentRows = (rows: RowSource, streaming = false) => {
     const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView, windowColor);
     updateJump?.(current.overlay.unseen);
     transfer(rows, current, selectionInViewport(selectionRange(rows, contentSelection.current), current.start), streaming ? 'stream' : 'manual');
     return current;
   };
   const presentReading = () => {presentRows(rowsRef.current);};
-  const pushStreamRows = (nextRows: readonly Row[]) => {
+  const pushStreamRows = (nextRows: RowSource) => {
     rowsRef.current = nextRows;
     return presentRows(nextRows, true);
   };
@@ -180,11 +182,9 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     const firstY = Math.max(0, start.y);
     const lastY = Math.min(rows.length - 1, end.y);
     if (firstY > lastY) return '';
-    const decoratedRows = [...rows];
-    for (let y = firstY; y <= lastY; y++) {
-      decoratedRows[y] = decorateRow(rows[y]!, plane?.time ?? Date.now(), layout?.motion ?? true);
-    }
-    return extractSelection(decoratedRows, range);
+    const decoratedRows = sliceRows(rows, firstY, lastY - firstY + 1).map(row =>
+      decorateRow(row, plane?.time ?? Date.now(), layout?.motion ?? true));
+    return extractSelection(decoratedRows, selectionInViewport(range, firstY));
   };
   const readingRows = () => {
     if (plane && plane.rows.length) return plane.rows;
@@ -192,13 +192,13 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
   };
   const scroll = (amount: number, height = timelineHeight) => {
     const rows = rowsRef.current;
-    const maxStart = Math.max(0, rows.length - height);
     const current = viewport(rows, height, anchors.current[currentView] ?? null);
+    const maxStart = Math.max(0, rows.length - height);
     const start = Math.max(0, Math.min(maxStart, current.start + amount));
     if (start === current.start && !(amount > 0 && start === maxStart && anchors.current[currentView] !== null)) return;
     let readableIndex = start;
-    while (readableIndex < start + height && rows[readableIndex]?.noSelect) readableIndex++;
-    const readable = rows[readableIndex];
+    while (readableIndex < start + height && rowAt(rows, readableIndex)?.noSelect) readableIndex++;
+    const readable = rowAt(rows, readableIndex);
     setAnchor(start >= maxStart ? null : readable ? {messageId: readable.messageId, line: readable.line,
       screenOffset: readableIndex - start,
       ...(readable.sourceStart !== undefined ? {sourceOffset: readable.sourceStart} : {})} : {messageId: '__top__', line: start});

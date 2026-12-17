@@ -25,7 +25,8 @@ import {inboxStatus, pendingEntries, pendingHitAt, pendingLayout, reportSummary,
 import type {MailboxSource} from '../runtime/mailbox.js';
 import {CommandMenu, commandMenuLayout} from './commands/command-menu.js';
 import type {PortfolioActivities} from '../demo/portfolio.js';
-import {buildStageRows, stageFoldOpen, stageScrollerIndex} from './timeline/stage.js';
+import {RowDocument, type RowSource} from './timeline/row-document.js';
+import {buildStageDocument, stageFoldOpen, stageScrollerIndex} from './timeline/stage.js';
 import {setLivePlans} from './timeline/live-plan.js';
 import {scrollerIndexFromRows, scrollerReserveWidth, type ScrollerIndex, type ScrollerRound} from './timeline/scroller-geometry.js';
 import type {ScrollerHoverState} from './timeline/scroller-lens.js';
@@ -226,6 +227,7 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
   const scene = useMemo(() => scenario ? projectPortfolioScene(sceneUi, snapshot, sessionId, scenario) : {...initialDemoSceneState, ...sceneUi}, [sceneUi, snapshot, sessionId, scenario]);
   const [customDraft, setCustomDraft] = useState<Draft>(emptyDraft);
   const [editingCustom, setEditingCustom] = useState(false);
+  const selectedFold = useRef<string | undefined>(undefined);
   const [cardCursor, setCardCursor] = useState(4); // defaults to main-techne
 
   const [activeWindow, setActiveWindow] = useState(savedView?.activeWindow ?? DIRECTOR_ID);
@@ -262,8 +264,8 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
   const scrollerVisibleMapRef = useRef(new Map<string, boolean>());
   const scrollerHoverRef = useRef<ScrollerHoverState>({hovered: false, y: null});
   const scrollerDragRef = useRef<{startY: number; onThumb: boolean; thumbOffset: number; dragged: boolean; targetRound?: ScrollerRound} | null>(null);
-  const scrollerIndex = useCallback((rows: readonly Row[]): ScrollerIndex =>
-    stageScrollerIndex(rows as readonly SceneRow[]) ?? scrollerIndexFromRows(rows), []);
+  const scrollerIndex = useCallback((rows: RowSource): ScrollerIndex =>
+    rows instanceof RowDocument ? stageScrollerIndex(rows)! : stageScrollerIndex(rows) ?? scrollerIndexFromRows(rows), []);
   const [hoveredPill, setHoveredPill] = useState<string | null>(null);
   const [hoveredStageActor, setHoveredStageActor] = useState<StageHover | null>(null);
   const [splashPointer, setSplashPointer] = useState<{readonly x: number; readonly y: number} | null>(null);
@@ -560,8 +562,10 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
   useEffect(() => {setHoveredStageActor(null);}, [theater.top, theater.full, theaterGraphics, theaterSize, paneWidth, currentView, sessionId]);
   // Hand the last direct paint to the next React commit only. A later stream
   // can replace it between render and commit, so clear only the frame we saw.
+  const stageDocument = useRef<RowDocument | undefined>(undefined);
   const streamFrame = useRef<{
-    rows: readonly SceneRow[];
+    rows: RowDocument;
+    revision: number;
     view: ReturnType<typeof timelineView>;
     anchor: Anchor | null;
     height: number;
@@ -575,9 +579,16 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     if (browsingSessions) return {messageRows: [], scrollerReserve: 0, contentWidth: paneWidth};
     const canShow = !welcome && timelineHeight >= 3 && scrollerHeight >= 3 && paneWidth >= 20;
     const key = sessionId + '\0' + currentView;
-    const buildAt = (w: number): readonly Row[] => {
+    const buildAt = (w: number): RowSource => {
       if (demoScene) return buildDemoSceneRows(scene, w, hoveredFoldId);
-      if (stage) return buildStageRows(liveSnapshot, sessionId, currentView, w, sceneUi.folds, hoveredFoldId, responses, roles, stageControls, delivered?.rows);
+      if (stage) {
+        const doc = buildStageDocument(liveSnapshot, sessionId, currentView, w, sceneUi.folds, hoveredFoldId,
+          responses, roles, stageControls, stageDocument.current, delivered?.rows);
+        stageDocument.current = doc;
+        // Near the overflow threshold, measure enough content to decide the gutter.
+        if (doc.blocks.length <= timelineHeight + 1) doc.materializeWindow(doc.length, 0, timelineHeight + 1);
+        return doc;
+      }
       return timelineRows(visibleMessages, w);
     };
     if (!canShow) {
@@ -603,7 +614,9 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
   }, [browsingSessions, themeVersion, demoScene, stage, responses, liveSnapshot, sessionId, currentView, sceneUi.folds, scene, visibleMessages, paneWidth, timelineHeight, scrollerHeight, welcome, hoveredFoldId, roles, stageControls]);
   const foldActivityId = (id: string | undefined) => {
     if (!id) return '';
-    const target = (messageRows as readonly SceneRow[]).find(row => row.action?.kind === 'actor_summary' && row.action.foldId === id)?.action?.value;
+    const block = messageRows instanceof RowDocument ? messageRows.blockFor(id) : undefined;
+    const candidates = messageRows instanceof RowDocument ? block === undefined ? [] : messageRows.blockRows(block) : messageRows;
+    const target = (candidates as readonly SceneRow[]).find(row => row.action?.kind === 'actor_summary' && row.action.foldId === id)?.action?.value;
     if (target) return target;
     id = activityLookupId(id);
     const direct = activities.find(item => item.activityId === id);
@@ -635,13 +648,14 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
   }, [welcomeUnderPerch, timelineWelcome, splash, welcomeLines, paneWidth, timelineHeight, themeVersion]);
   // The sidebar's lines for this frame: a column of the plane beside the timeline when docked, the overlay's lines otherwise.
   const sidebarPanel = planSidebar.render(planSidebar.overlay ? screenRows : readingHeight);
+  const layoutRevision = messageRows instanceof RowDocument ? messageRows.revision : 0;
   const view = useMemo(() => {
     // The stage validates the window and width. Keep the streamed count with its
     // viewport unless the reader has moved since that frame was presented.
     if (browsingSessions) return overlayView({rows: [], height: 0, width: timelineWidth, anchor: null});
-    if (delivered?.rows === messageRows && delivered.height === timelineHeight && delivered.anchor === anchor) return delivered.view;
+    if (delivered?.rows === messageRows && delivered.revision === layoutRevision && delivered.height === timelineHeight && delivered.anchor === anchor) return delivered.view;
     return timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView, windowColor);
-  }, [browsingSessions, messageRows, timelineHeight, timelineWidth, anchor, currentView, windowColor]);
+  }, [browsingSessions, messageRows, layoutRevision, timelineHeight, timelineWidth, anchor, currentView, windowColor]);
   const [jump] = useState(ruleInset);
   const jumpRuleWidth = planSidebar.docked ? paneWidth : width;
   const perchX = theater.perchArea?.x;
@@ -901,7 +915,7 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
       return opened;
     }), onSubmit: submitWithTheater, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
     activity, pending, request, response, questionPanel, inlineRequest, freeAnswer, scene, setScene, foldActivityId, cardCursor,
-    setCardCursor, setSelectedActivityId, setSelectedRequestId, setResponses, expanded, setExpanded, setDetailOffset, detailMax, focus, setFocus,
+    selectedFold, setCardCursor, setSelectedActivityId, setSelectedRequestId, setResponses, expanded, setExpanded, setDetailOffset, detailMax, focus, setFocus,
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,
     interrupt, exitDeadline, notice, setNotice, flash, changeResponse, choosePermission, commitAnswer, focusRequest, deferApproval, approvalExplicit, setApprovalExplicit, actorNameOf, confirmScenePermission,
     confirmSceneStyle, draft, latestDrafts, activeDraft, editableComposer, edit, setDraft, historyFor, inputLayout, inputView, inputColumns, inputKey, inputY, jumpPill: jump.read,
@@ -952,9 +966,10 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
       lastRevision = latest.revision;
       const deps = streamSyncRef.current;
       if (deps.timelineHeight <= 0) return; // The next visible commit reads the latest stream snapshot.
-      const nextRows = buildStageRows(latest, deps.sessionId, deps.currentView, deps.timelineWidth, deps.folds, deps.hoveredFoldId, deps.responses, deps.roles, deps.stageControls);
+      const nextRows = buildStageDocument(latest, deps.sessionId, deps.currentView, deps.timelineWidth, deps.folds, deps.hoveredFoldId, deps.responses, deps.roles, deps.stageControls, stageDocument.current);
+      stageDocument.current = nextRows;
       const nextView = deps.pushStreamRows(nextRows);
-      streamFrame.current = {rows: nextRows, height: deps.timelineHeight, anchor: anchors.current[deps.currentView] ?? null, view: nextView};
+      streamFrame.current = {rows: nextRows, revision: nextRows.revision, height: deps.timelineHeight, anchor: anchors.current[deps.currentView] ?? null, view: nextView};
       if (shellRef.current) {
         shellRef.current = {...shellRef.current, messageRows: nextRows, view: nextView};
       }

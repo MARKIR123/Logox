@@ -77,7 +77,12 @@ export interface PlaneScroller {
     readonly overlay?: ScrollerOverlay | undefined;
   };
 }
-export interface PlaneFrame {readonly rows: readonly Row[]; readonly start: number; readonly width: number; readonly height: number; readonly selection: SelectionRange | null; readonly motion?: boolean; readonly hoveredFoldId?: string | null; readonly side?: PlaneSide | undefined; readonly scroller?: PlaneScroller | undefined; readonly band?: PlaneBand | undefined; readonly perch?: PlanePerch | undefined; /** The timeline is the focused region: its quiet rails ease up to the speaker colour (and back); a terminal that lost focus counts as unfocused. */ readonly focus?: boolean; /** True when this frame carries a streaming text update (throttles non-essential theater ticks). */ readonly streaming?: boolean}
+export interface PlaneFrame {
+  /** Just the visible slice. The absolute start and total can change as estimates are corrected. */
+  readonly rows: readonly Row[];
+  readonly start: number;
+  readonly totalRows?: number;
+  readonly width: number; readonly height: number; readonly selection: SelectionRange | null; readonly motion?: boolean; readonly hoveredFoldId?: string | null; readonly side?: PlaneSide | undefined; readonly scroller?: PlaneScroller | undefined; readonly band?: PlaneBand | undefined; readonly perch?: PlanePerch | undefined; /** The timeline is the focused region: its quiet rails ease up to the speaker colour (and back); a terminal that lost focus counts as unfocused. */ readonly focus?: boolean; /** True when this frame carries a streaming text update (throttles non-essential theater ticks). */ readonly streaming?: boolean}
 export interface PlaneMetrics {readonly renderTime: number; readonly scrolled: number; readonly paintedRows: number}
 const reset = '\x1b[0m';
 function rgb(color: string | undefined, background = false): string {
@@ -655,7 +660,16 @@ export class TerminalPlane {
     const sameBase = Boolean(previous && previous.width === frame.width && previous.height === frame.height && previous.side?.x === side?.x && previous.side?.width === side?.width && previous.scroller?.x === scroller?.x && previous.scroller?.width === scroller?.width);
     let shifted = this.previousLines, scrolled = 0, reuseColumns = false;
     let scrollHeight = frame.height;
-    const delta = previous ? frame.start - previous.start : 0;
+    let delta = previous ? frame.start - previous.start : 0;
+    // Measuring preceding blocks changes absolute offsets without moving the
+    // same number of cells. Use an overlapping row for the physical scroll hint.
+    // The normal pixel comparison below still verifies the proposed shift.
+    if (previous && sameBase && !frame.streaming && frame.totalRows !== undefined && previous.totalRows !== frame.totalRows) {
+      const middle = Math.floor(frame.rows.length / 2);
+      const row = frame.rows[middle];
+      const before = row ? previous.rows.indexOf(row) : -1;
+      if (before >= 0) delta = before - middle;
+    }
     if (sameBase && delta && Math.abs(delta) < frame.height) {
       // A growing last line often wraps before its old text is complete. Scroll
       // the unchanged body and let the normal row diff repair the edited lines.

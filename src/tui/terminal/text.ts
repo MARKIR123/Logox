@@ -24,7 +24,8 @@ export function displayWidth(text: string): number {
 }
 
 function measuredWidth(text: string): number {
-  if (text.length > 64) return stringWidth(text);
+  // Bound retained strings, but include ordinary full-width status and timeline lines.
+  if (text.length > 256) return stringWidth(text);
   const cached = widthCache.get(text);
   if (cached !== undefined) return cached;
   const width = stringWidth(text);

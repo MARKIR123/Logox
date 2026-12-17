@@ -1,6 +1,7 @@
 // The bundle of `App` state, refs and closures that the keyboard, mouse and click routers read. `App` builds one object per
 // render (just before the routers run) from values it already owns; nothing here is state of its own, so a router reads exactly
 // what the original inline handler closed over. Refs are the same objects `App` holds, never copies.
+import type {RowSource} from '../timeline/row-document.js';
 import type {Dispatch, MutableRefObject, SetStateAction} from 'react';
 import type {RuntimeStore} from '../../runtime/store.js';
 import type {Activity, Interaction, RuntimeSnapshot} from '../../runtime/contracts.js';
@@ -68,6 +69,7 @@ export interface ShellContext {
   scene: DemoSceneState;
   setScene: Setter<DemoSceneUi>;
   foldActivityId(id: string | undefined): string;
+  selectedFold: MutableRefObject<string | undefined>;
   cardCursor: number;
   setCardCursor: Setter<number>;
   setSelectedActivityId: Setter<string>;
@@ -172,7 +174,7 @@ export interface ShellContext {
   setHoveredStageActor: Setter<StageHover | null>;
   activityHeight: number;
   questionHeight: number;
-  messageRows: readonly Row[];
+  messageRows: RowSource;
   view: ReturnType<typeof viewport>;
   selection: ReturnType<typeof selectionInViewport>;
   anchors: Ref<Record<string, Anchor | null>>;
@@ -227,7 +229,7 @@ export interface ShellContext {
   scrollerHeight: number;
   scrollerHoverRef: Ref<ScrollerHoverState>;
   scrollerDragRef: Ref<{startY: number; onThumb: boolean; thumbOffset: number; dragged: boolean; targetRound?: ScrollerRound} | null>;
-  scrollerIndex(rows: readonly Row[]): ScrollerIndex;
+  scrollerIndex(rows: RowSource): ScrollerIndex;
   /** Scrolls the timeline to an actor's latest card (an actor pill click, a sidebar owner name). */
   locateActor(ownerId: string): void;
 }

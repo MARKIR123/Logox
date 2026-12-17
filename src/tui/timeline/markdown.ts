@@ -232,7 +232,8 @@ interface MarkdownCacheEntry {
   readonly blocks: readonly CachedBlock[];
   readonly rows: readonly MarkdownLine[];
 }
-const MARKDOWN_CACHE_LIMIT = 12;
+// Two overscanned windows can be live across a sidebar or terminal width change.
+const MARKDOWN_CACHE_LIMIT = 32;
 const markdownCache: MarkdownCacheEntry[] = [];
 
 function findMarkdownPrefix(source: string, width: number, copy: boolean): MarkdownCacheEntry | undefined {

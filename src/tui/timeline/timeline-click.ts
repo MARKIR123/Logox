@@ -7,7 +7,7 @@ import type {ShellContext} from '../input/shell-context.js';
 import {runNoticeAction} from '../input/notice-actions.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
 import type {SceneAction, SceneRow} from './scene.js';
-import {stageFoldIds, stageFoldOpen} from './stage.js';
+import {stageFoldOpen} from './stage.js';
 import {previewState, retryImage} from '../terminal/image-source.js';
 import {pastedImageFile} from '../../context/images.js';
 import {copyToClipboard} from '../terminal/clipboard.js';
@@ -26,7 +26,7 @@ export function applyTitle(ctx: Pick<ShellContext, 'surfaces' | 'flash'>, runId:
 
 export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: SceneRow | undefined, event: SgrMouseEvent): void {
   const {actorNameOf, choosePermission, commitAnswer, confirmScenePermission, confirmSceneStyle, demoScene, foldActivityId,
-      foldTimerRef, lastClickRef, pending, request, scene, setCardCursor, setEditingCustom, setFocus, setResponses, setScene,
+      foldTimerRef, lastClickRef, pending, request, scene, setEditingCustom, setFocus, setResponses, setScene,
       setSelectedActivityId, setSelectedRequestId, snapshot, stage, stopActor, switchView} = ctx;
   // The composer rule and sticky header: back to the latest output, or to the top of the user message pinned above the viewport.
   if (act.kind === 'jump_bottom') {ctx.setAnchor(null); return;}
@@ -39,8 +39,8 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
   }
   if (!clickedRow) return;
   if (stage && act.foldId && act.kind !== 'stop_actor') {
-    const index = stageFoldIds(ctx.messageRows as readonly SceneRow[]).indexOf(act.foldId);
-    if (index >= 0) setCardCursor(index);
+    // Remember the stable control id. A mouse click must never enumerate offscreen cards.
+    ctx.selectedFold.current = act.foldId;
     setSelectedActivityId(foldActivityId(act.foldId));
   }
   if (act.kind === 'stop_actor' && act.foldId) {stopActor(act.foldId); return;}

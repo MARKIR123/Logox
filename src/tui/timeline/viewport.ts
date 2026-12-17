@@ -1,3 +1,4 @@
+import {RowDocument, type RowSource} from './row-document.js';
 import wrapAnsi from 'wrap-ansi';
 import type {Message} from '../../runtime/contracts.js';
 import {isTimelineMessage} from '../../runtime/system-events.js';
@@ -108,8 +109,40 @@ export function timelineRows(messages: readonly Message[], width: number): reado
   });
 }
 
-export function viewport(rows: readonly Row[], height: number, anchor: Anchor | null): {rows: readonly Row[]; start: number; following: boolean} {
+export function viewport(rows: RowSource, height: number, anchor: Anchor | null): {rows: readonly Row[]; start: number; following: boolean} {
   height = Math.max(0, height);
+  if (rows instanceof RowDocument) {
+    const hit = anchor && rows.blockFor(anchor.messageId);
+    let start: number;
+    if (anchor && anchor.messageId === '__top__') {
+      start = Math.max(0, Math.min(rows.length - height, anchor.line));
+    } else if (anchor && hit != null) {
+      const local = rows.blockRows(hit);
+      const offset = viewport(local, 0, {...anchor, screenOffset: 0}).start;
+      start = Math.max(0, rows.bit.prefixSum(hit) + offset - (anchor.screenOffset ?? 0));
+    } else {
+      rows.materializeWindow(rows.length, 0, height + 80);
+      start = Math.max(0, rows.length - height);
+    }
+    if (anchor && (hit != null || anchor.messageId === '__top__')) {
+      start += rows.materializeWindow(start, height);
+      if (start + height >= rows.length) {
+        rows.materializeWindow(rows.length, 0, height + 80);
+        start = Math.max(0, rows.length - height);
+      }
+    }
+    // A distant sticky header can also correct the offsets above the window.
+    const {blockIndex, offsetInBlock} = rows.bit.blockAtRow(start);
+    const turn = rows.preceding(blockIndex, 'turn');
+    if (turn !== undefined && turn < blockIndex) {
+      rows.blockRows(turn);
+      if (turn + 1 < blockIndex) rows.blockRows(turn + 1);
+      const speaker = rows.preceding(blockIndex, 'speaker');
+      if (speaker !== undefined && speaker > turn) rows.blockRows(speaker);
+      start = rows.bit.prefixSum(blockIndex) + offsetInBlock;
+    }
+    return {rows: rows.sliceRows(start, height), start, following: !anchor};
+  }
   const maxStart = Math.max(0, rows.length - height);
   let start = maxStart;
   if (anchor) {

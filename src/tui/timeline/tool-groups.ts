@@ -19,7 +19,7 @@ export interface ToolGroup {
   readonly counts: Readonly<Partial<Record<ToolGroupCategory, number>>>;
   readonly targets: readonly string[];
   /** Calls on a memory folder (`memoryKind`), counted apart from `counts`: distinct memory files recalled (Read) and written (Write/Edit), and searches (Grep/Glob). */
-  readonly memory?: MemoryCounts;
+  readonly memory?: MemoryCounts | undefined;
   readonly elapsedMs: number;
   readonly running: boolean;
   readonly active?: {readonly label: string; readonly elapsedMs: number};
@@ -87,6 +87,19 @@ export function browserAction(call: ToolCall): {readonly action: string; readonl
   return {action: tool.replace(/^.*browser_/i, '').replace(/^mcp__.*?__/, '').toLowerCase(), args: call.name.toLowerCase() === 'mcp' ? inner : args};
 }
 
+// Repeated short commands in restored tool runs share the same pure classification.
+const commands = new Map<string, ToolGroupCategory>();
+function commandCategory(command: string): ToolGroupCategory {
+  const known = commands.get(command);
+  if (known) return known;
+  const category = classifyShellCommand(command);
+  if (command.length <= 256) {
+    if (commands.size >= 128) commands.clear();
+    commands.set(command, category);
+  }
+  return category;
+}
+
 const categoryCache = new WeakMap<Message, ToolGroupCategory | null>();
 export function categorizeToolMessage(message: Message): ToolGroupCategory | undefined {
   if (message.kind !== 'tool') return undefined;
@@ -94,18 +107,17 @@ export function categorizeToolMessage(message: Message): ToolGroupCategory | und
   if (cached !== undefined) return cached ?? undefined;
   const call = messageToolCall(message);
   if (!call) {categoryCache.set(message, null); return undefined;}
-  const args = parseArgs(call.arguments);
   let result: ToolGroupCategory | undefined;
   switch (call.name.toLowerCase()) {
     case 'read': result = 'read'; break;
     case 'grep':
     case 'glob': result = 'search'; break;
     case 'shell': {
-      const command = text(args.command);
-      result = command === undefined ? 'command' : classifyShellCommand(command);
+      const command = text(parseArgs(call.arguments).command);
+      result = command === undefined ? 'command' : commandCategory(command);
       break;
     }
-    default: result = browseTool(call.name, args) ? 'browse' : undefined;
+    default: result = browseTool(call.name, parseArgs(call.arguments)) ? 'browse' : undefined;
   }
   categoryCache.set(message, result ?? null);
   return result;
@@ -430,7 +442,27 @@ export function summarizeRun(messages: readonly Message[]): RunSummary {
   return {calls, files: [...files.values()], browser, shots: imageReads || screenshotActions, failed, denied};
 }
 
+// Grouping needs boundaries and identities. Counts, targets and nested rows
+// belong to the card and can wait until a settled group enters the viewport.
 function runGroup(messages: readonly Message[], live: boolean, headingMessage?: Message): ToolGroup {
+  if (live || messages.some(m => m.step?.state === 'running')) return describeRun(messages, live, headingMessage);
+  let details: ToolGroup | undefined;
+  const read = () => details ??= describeRun(messages, live, headingMessage);
+  const heading = headingMessage && summaryHeading(headingMessage)?.title;
+  return {
+    type: 'group', kind: 'run', id: toolRunFoldId(messages[0]!.id), messages, live, running: false,
+    ...(heading && headingMessage ? {heading, headingMessage} : {}),
+    get counts() {return read().counts;},
+    get targets() {return read().targets;},
+    get memory() {return read().memory;},
+    get elapsedMs() {return read().elapsedMs;},
+    get summary() {return read().summary!;},
+    get sig() {return read().sig!;},
+    get items() {return read().items!;},
+  };
+}
+
+function describeRun(messages: readonly Message[], live: boolean, headingMessage?: Message): ToolGroup {
   const summary = summarizeRun(messages);
   const heading = headingMessage && summaryHeading(headingMessage)?.title;
   const base = buildGroup(messages, Date.now(), 'run');

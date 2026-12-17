@@ -2,7 +2,10 @@ import {recordEdit} from '../src/tools/WriteTool/record.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
-import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {viewport} from '../src/tui/timeline/viewport.js';
+import {overlayView} from '../src/tui/timeline/timeline-overlay.js';
+import type {RowDocument} from '../src/tui/timeline/row-document.js';
+import {buildStageDocument, buildStageRows, stageScrollerIndex} from '../src/tui/timeline/stage.js';
 import {presentedSegments} from '../src/tui/timeline/row-presentation.js';
 import {encodeRow} from '../src/tui/terminal/terminal-plane.js';
 import {applyThemePreset, loadThemePresets} from '../src/config/theme-presets.js';
@@ -112,6 +115,88 @@ function renderEncoded(store: RuntimeStore, sessionId: string, width: number, fo
     encoded: rows.map((row, index) => encodeRow(row, index, null, width, hovered !== null && (row as SceneRow).hover?.foldId === hovered)),
   };
 }
+
+test('windowed layouts match eager cells, folds, selection, round geometry, streaming and theme changes', () => {
+  const {store, sessionId, editMsgId, compId} = buildFixtureStore('document-equivalence');
+  const tool = (name: string, args: object, text: string) => {
+    const call = {id: name, name, arguments: JSON.stringify(args)};
+    return store.message(sessionId, 'logox', 'notice', text, {activityId: 'dir-2', kind: 'tool',
+      step: {title: name, call, callId: name, state: 'completed', elapsedMs: 40}});
+  };
+  const planId = tool('Plan', {op: 'create', title: 'Review'}, 'Plan p1 "Review" [active] 0/1 accepted\n  1 Review [ready] techne');
+  const sendId = tool('SendMessage', {type: 'ask', to: 'techne', message: 'Review the changes'}, 'Sent');
+  store.message(sessionId, 'logox', 'notice', 'Saved changes', {activityId: 'dir-2'});
+  const last = store.message(sessionId, 'logox', 'assistant', 'Reviewing the changes', {activityId: 'dir-2'});
+  let doc: RowDocument | undefined;
+  function compare(width: number, expanded: boolean) {
+    const folds = {[editMsgId]: expanded, [compId]: expanded, [planId]: expanded, [sendId]: expanded};
+    const snapshot = store.getSnapshot();
+    const full = buildStageRows(snapshot, sessionId, 'logox', width, folds, null);
+    doc = buildStageDocument(snapshot, sessionId, 'logox', width, folds, null, undefined, undefined, undefined, doc);
+    const encode = (rows: readonly SceneRow[]) => rows.map((row, i) => encodeRow(row, i, null, width, false));
+    const bottom = viewport(doc, 9, null);
+    assert.deepEqual(encode(bottom.rows), encode(full.slice(-9)));
+    for (const start of [0, Math.floor(full.length / 2), full.length - 9]) {
+      const anchor = {messageId: '__top__', line: start};
+      const actual = overlayView({rows: doc, height: 9, width, anchor});
+      const expected = overlayView({rows: full, height: 9, width, anchor});
+      assert.deepEqual(encode(actual.rows), encode(expected.rows));
+      assert.deepEqual(encode(doc.sliceRows(start, 9)), encode(full.slice(start, start + 9)));
+    }
+    const measured = doc.sliceRows(0, Infinity);
+    assert.deepEqual(measured.map(row => row.messageId), full.map(row => row.messageId));
+    assert.deepEqual(encode(measured), encode(full));
+    const selection = {anchor: contentPoint(full, 1, 5), focus: contentPoint(full, full.length - 1, 10)};
+    assert.deepEqual(selectionRange(doc, selection), selectionRange(full, selection));
+    assert.equal(stageScrollerIndex(doc)?.totalRows, full.length);
+    assert.deepEqual(JSON.parse(JSON.stringify(stageScrollerIndex(doc)?.rounds)), JSON.parse(JSON.stringify(stageScrollerIndex(full)?.rounds)));
+    return doc;
+  }
+  try {
+    applyThemePreset('logox-dark');
+    compare(140, false);
+    compare(80, true);
+    compare(40, true);
+    applyThemePreset('tokyo-night');
+    const before = compare(40, true);
+    const first = before.rowAt(0);
+    store.appendMessage(last, ' **finished**');
+    store.flush();
+    const after = compare(40, true);
+    assert.equal(before, after);
+    assert.equal(after.rowAt(0), first);
+  } finally {
+    applyThemePreset('logox-dark');
+  }
+});
+
+test('a distant anchored window keeps the same text through resize without laying out intervening history', () => {
+  const store = new RuntimeStore(), session = 'windowed-history';
+  const ids: string[] = [];
+  store.batch(() => {
+    for (let i = 0; i < 2500; i++) {
+      store.message(session, 'logox', 'user', 'Review ' + i, {inputKind: 'human'});
+      ids.push(store.message(session, 'logox', 'assistant', 'Result ' + i + '\n\n' + 'Wrapped 中文 text '.repeat(9)));
+    }
+  });
+  const snapshot = store.getSnapshot();
+  const doc = buildStageDocument(snapshot, session, 'logox', 100, {}, null);
+  assert.equal(doc.materializedCount, 0);
+  const bottom = viewport(doc, 25, null);
+  assert.equal(bottom.rows.at(-1)?.messageId, ids.at(-1));
+  assert.ok(doc.materializedCount <= 108);
+  const anchor = {messageId: ids[1200]!, line: 0, sourceOffset: 0};
+  for (const width of [100, 48, 140]) {
+    const resized = buildStageDocument(snapshot, session, 'logox', width, {}, null, undefined, undefined, undefined, doc);
+    assert.equal(resized, doc);
+    const view = viewport(doc, 25, anchor);
+    assert.equal(view.rows[0]?.text, 'Result 1200');
+    assert.equal(view.rows.length, 25);
+    assert.equal(viewport(doc, 25, anchor).start, view.start);
+    assert.ok(doc.materializedCount <= 300);
+    assert.equal(doc.blocks[doc.blockByMessageId.get(ids[300]!)!]!.measuredHeight, undefined);
+  }
+});
 
 test('multi-width golden equivalence: cold, warm, theme-switch, and streamed renders produce byte-identical frames', () => {
   applyThemePreset('logox-dark');

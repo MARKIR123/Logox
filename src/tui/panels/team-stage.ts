@@ -236,8 +236,7 @@ interface Edge {readonly from: string; readonly to: string; readonly style: Styl
 interface Slot {readonly actor: StageActor; readonly row: number; readonly index: number; readonly x: number; readonly ccx: number}
 const isActorId = (id: string) => id !== DIRECTOR_ID && id !== 'user' && id !== 'automa';
 
-function layout(snapshot: StageSnapshot, width: number, label: StageLabeler, need: Reserve): StagePlan {
-  const canvas = new Canvas(width);
+function stageGeometry(snapshot: StageSnapshot, width: number, need: Reserve) {
   const lw = Math.max(9, Math.min(LOGOX_CARD, width - (width % 2 === 0 ? 1 : 0)));
   const lx = Math.floor((width - lw) / 2), cx = lx + Math.floor(lw / 2);
   const cards = cardsFor(snapshot.actors, width, cx);
@@ -248,14 +247,6 @@ function layout(snapshot: StageSnapshot, width: number, label: StageLabeler, nee
   const height = (compact ? 3 : 4) + (workersRow ? 1 : 0) + (nextRow ? 1 : 0);
   const channels = Math.max(need.channels, snapshot.peers ? CHANNELS : 0);
   const yL = user ? 2 : 0, yS = yL + LOGOX_ROWS, yB = yS + 1;
-  const trunkX = width - 1;
-  const current = snapshot.current;
-
-  const slots = new Map<string, Slot>();
-  cards.rows.forEach((list, row) => list.forEach((actor, index) => {
-    const x = cards.x0 + index * (cards.cw + GAP);
-    slots.set(actor.id, {actor, row, index, x, ccx: x + Math.floor(cards.cw / 2)});
-  }));
   const busY: number[] = [], dropY: number[] = [], top: number[] = [], bottom: number[] = [];
   cards.rows.forEach((_, row) => {
     busY[row] = row === 0 ? yB : bottom[row - 1]! + channels + 1;
@@ -264,6 +255,22 @@ function layout(snapshot: StageSnapshot, width: number, label: StageLabeler, nee
     bottom[row] = top[row]! + height - 1;
   });
   const endY = cards.rows.length ? bottom[cards.rows.length - 1]! + channels + 1 : yL + LOGOX_ROWS;
+
+  return {lw, lx, cx, cards, user, workersRow, compact, nextRow, height, channels, yL, yS, busY, dropY, top, bottom, endY};
+}
+
+function layout(snapshot: StageSnapshot, width: number, label: StageLabeler, need: Reserve): StagePlan {
+  const canvas = new Canvas(width);
+  const {lw, lx, cx, cards, user, workersRow, compact, nextRow, height, channels, yL, yS, busY, dropY, top, bottom, endY} =
+    stageGeometry(snapshot, width, need);
+  const trunkX = width - 1;
+  const current = snapshot.current;
+
+  const slots = new Map<string, Slot>();
+  cards.rows.forEach((list, row) => list.forEach((actor, index) => {
+    const x = cards.x0 + index * (cards.cw + GAP);
+    slots.set(actor.id, {actor, row, index, x, ccx: x + Math.floor(cards.cw / 2)});
+  }));
 
   // Who is lit: the sender and the receivers of the current event.
   const lit = new Set<string>(current ? [current.from, ...current.to] : []);
@@ -456,9 +463,13 @@ function layout(snapshot: StageSnapshot, width: number, label: StageLabeler, nee
 }
 
 /** The rows the stage needs for the tallest of its acts (`finals` holds the end state of each, `need` what they reserve), so it never moves; 0 when `width` is too small for a stage. */
-export function stageHeight(finals: readonly StageSnapshot[], need: Reserve, width: number, label: StageLabeler): number {
+export function stageHeight(finals: readonly StageSnapshot[], need: Reserve, width: number, _label: StageLabeler): number {
   if (width < 20) return 0;
-  return Math.max(layout(finals[0] ?? EMPTY_SNAPSHOT, width, label, need).height, ...finals.map(final => layout(final, width, label, need).height));
+  let tallest = 0;
+  for (const final of finals.length ? finals : [EMPTY_SNAPSHOT]) {
+    tallest = Math.max(tallest, stageGeometry(final, width, need).endY);
+  }
+  return tallest;
 }
 const EMPTY_SNAPSHOT: StageSnapshot = {index: -1, actors: [], hasUser: false, edges: [], waits: [], recent: [], peers: false};
 

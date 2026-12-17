@@ -1,5 +1,5 @@
 // Rendering benchmarks:
-// - One frame cost for timeline of 50 / 500 / 5000 rows (cold buildStageRows + plane paint, and warm frame)
+// - One frame cost for timeline of 50 / 500 / 5000 rows (cold stage document + viewport and plane paint, and warm frame)
 // - Cost per streamed token delta (on 500-row and 5000-row timelines)
 // - Scroll by wheel / page (on 5000-row timeline)
 // - Resize (on 5000-row timeline)
@@ -9,7 +9,8 @@ import {performance} from 'node:perf_hooks';
 import {setTimeout as delay} from 'node:timers/promises';
 import {createElement, Profiler} from 'react';
 import {RuntimeStore} from '../../dist/src/runtime/store.js';
-import {buildStageRows} from '../../dist/src/tui/timeline/stage.js';
+import {viewport} from '../../dist/src/tui/timeline/viewport.js';
+import {buildStageDocument, buildStageRows} from '../../dist/src/tui/timeline/stage.js';
 import {TerminalPlane} from '../../dist/src/tui/terminal/terminal-plane.js';
 import {renderTerminal} from '../../dist/src/tui/terminal/terminal.js';
 import {App} from '../../dist/src/tui/app.js';
@@ -51,22 +52,22 @@ function measureStageFrame(targetRows, iterations = 7) {
     const snap = store.getSnapshot();
     const width = COLS - 3;
 
-    // Cold buildStageRows (fresh store messages, never cached at `width`)
+    // Cold production stage, including visible layout and overscan (fresh store messages, never cached at `width`)
     // For i === 0, populateTimelineStore called buildStageRows at width, so test at width - 1 for cold
     const coldWidth = i === 0 ? width - 1 : width;
     const t0 = performance.now();
-    const rows = buildStageRows(snap, sessionId, 'logox', coldWidth, {}, null);
+    const document = buildStageDocument(snap, sessionId, 'logox', coldWidth, {}, null);
+    const {rows, start} = viewport(document, ROWS - 6, null);
     const t1 = performance.now();
     coldSamples.push(t1 - t0);
-    actualRows = rows.length;
+    actualRows = document.length;
 
     // Paint one viewport frame through TerminalPlane
     const plane = new TerminalPlane(() => {});
     plane.afterInkWrite('\x1b[?1049h');
-    const start = Math.max(0, rows.length - (ROWS - 6));
     const tp0 = performance.now();
     plane.present({
-      rows: rows.slice(start, start + ROWS - 6),
+      rows,
       start,
       width: coldWidth,
       height: ROWS - 6,
@@ -77,9 +78,11 @@ function measureStageFrame(targetRows, iterations = 7) {
     paintSamples.push(performance.now() - tp0);
     plane.dispose();
 
-    // Warm buildStageRows (same snapshot, same width, hover toggle)
+    // Warm stage and viewport (same snapshot, same width, hover toggle)
     const tw0 = performance.now();
-    buildStageRows(snap, sessionId, 'logox', coldWidth, {}, i % 2 === 0 ? 'nonexistent' : null);
+    const warm = buildStageDocument(snap, sessionId, 'logox', coldWidth, {}, i % 2 === 0 ? 'nonexistent' : null,
+      undefined, undefined, undefined, document);
+    viewport(warm, ROWS - 6, null);
     warmSamples.push(performance.now() - tw0);
     void info;
   }

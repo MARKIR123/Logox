@@ -1,6 +1,7 @@
 // The mouse router: wheel scrolling, hover tracking, footer/pill/widget clicks, composer caret and drag, pending-row controls,
 // timeline text selection with edge auto-scroll, and the press/release gesture that becomes a timeline click. One handler is
 // built per render from the `ShellContext` and installed in `App`'s `mouseHandlerRef`.
+import {rowAt} from '../timeline/row-document.js';
 import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import type {ActorId} from '../../actors/ensemble.js';
 import {findLatestActorRowIndex} from '../timeline/actor-location.js';
@@ -32,7 +33,7 @@ export function locateActor(ctx: ShellContext, ownerId: string): boolean {
   if (!isDirector(currentView)) switchView(DIRECTOR_ID);
   const targetIndex = findLatestActorRowIndex(messageRows, ownerId);
   if (targetIndex < 0) return false;
-  const targetRow = messageRows[targetIndex]!;
+  const targetRow = rowAt(messageRows, targetIndex)!;
   setAnchor({
     messageId: targetRow.messageId,
     line: targetRow.line,

@@ -36,7 +36,7 @@ import {lerpColor} from './hover-fade.js';
 import {SELECT_BLANK, SELECT_LEAD} from '../appearance/selection.js';
 import {meterBarSegments} from '../components/meter-bar.js';
 import {CONTENT_X, DOUBLE_CLICK_MS, sideLine, toneColor} from './sidebar-frame.js';
-import {segmenter as graphemes} from '../terminal/text.js';
+import {clipEllipsis, segmenter as graphemes} from '../terminal/text.js';
 import {FEED_MIN, STAGE_FULL_MIN, STRIP_MIN, buildStage, controlsRow, nextSpeed, pulseAt, reserveFor, scrubPosition, stageHeight, stripRow, type ControlsRow, type Reserve, type StageBox, type StageCell,
   type StageLabeler, type StagePlan, type StageRow} from './team-stage.js';
 
@@ -148,13 +148,7 @@ function body(event: TeamEvent, width: number): TeamRow | undefined {
 }
 /** `text` cut to at most `width` cells with a closing `…`, spaces kept as they are (unlike `fit`, which collapses them); a wide character is never split. */
 function clip(text: string, width: number): string {
-  if (stringWidth(text) <= width) return text;
-  let out = '';
-  for (const {segment} of graphemes.segment(text)) {
-    if (stringWidth(out + segment) > width - 1) break;
-    out += segment;
-  }
-  return out.trimEnd() + '…';
+  return clipEllipsis(text, width, {collapse: false});
 }
 
 export function buildTeamLayout(all: readonly TeamEvent[], options: TeamOptions): TeamLayout {
@@ -162,12 +156,20 @@ export function buildTeamLayout(all: readonly TeamEvent[], options: TeamOptions)
   const {width, filter, label} = options;
   const events = filter === undefined ? all : all.filter(event => involves(event, filter));
   const rows: TeamRow[] = [], boxes: TeamBox[] = [], byId = new Map<string, number>();
+  // A wait is one row and every other event is two. Scrolling and hit
+  // geometry therefore need no text layout for offscreen posts.
+  const add = (draw: () => TeamRow) => {
+    let row: TeamRow | undefined;
+    Object.defineProperty(rows, rows.length, {enumerable: true, get: () => row ??= draw()});
+  };
   for (const event of events) {
-    const head = header(event, width, label), lines = body(event, width);
+    let head: ReturnType<typeof header> | undefined;
+    const heading = () => head ??= header(event, width, label);
+    const hasBody = event.kind !== 'waiting';
     byId.set(event.id, boxes.length);
-    boxes.push({id: event.id, y0: rows.length, y1: rows.length + (lines ? 1 : 0), names: head.names});
-    rows.push(head.row);
-    if (lines) rows.push(lines);
+    boxes.push({id: event.id, y0: rows.length, y1: rows.length + Number(hasBody), get names() {return heading().names;}});
+    add(() => heading().row);
+    if (hasBody) add(() => body(event, width)!);
   }
   const acts = options.acts && options.acts.events === all ? options.acts : actModel(options.acts?.graph, all);
   return {rows, boxes, ids: events.map(event => event.id), byId, events, all, acts, firstAt: all[0]?.at ?? 0, members: teamMembers(all), filter, width};

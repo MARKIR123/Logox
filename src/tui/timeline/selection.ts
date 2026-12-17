@@ -1,3 +1,4 @@
+import {rowAt, RowDocument, type RowSource} from './row-document.js';
 import {displayWidth as stringWidth, segmenter as graphemes} from '../terminal/text.js';
 import {type Row, type SelectionRange} from './viewport.js';
 
@@ -39,9 +40,9 @@ export function cells(row: Row): readonly ContentCell[] {
   return result;
 }
 
-export function contentPoint(rows: readonly Row[], index: number, x: number): ContentPoint {
+export function contentPoint(rows: RowSource, index: number, x: number): ContentPoint {
   const clampedIndex = Math.max(0, Math.min(rows.length - 1, index));
-  const row = rows[clampedIndex];
+  const row = rowAt(rows, clampedIndex);
   if (!row) return {key: '', offset: 0, messageId: '', line: 0, x, rowIndex: clampedIndex};
   const column = Math.max(0, x - railColumns(row)), mapped = cells(row);
   const cell = mapped.find(cell => column >= cell.column && column < cell.column + cell.width) ??
@@ -49,8 +50,16 @@ export function contentPoint(rows: readonly Row[], index: number, x: number): Co
   return {key: cell?.key ?? row.messageId + ':empty:' + row.line, offset: cell?.offset ?? 0, messageId: row.messageId, line: row.line, x, rowIndex: clampedIndex};
 }
 
-function locate(rows: readonly Row[], point: ContentPoint): {x: number; y: number} {
+function locate(rows: RowSource, point: ContentPoint): {x: number; y: number} {
   if (!rows.length || !point.key) return {x: point.x, y: 0};
+
+  if (rows instanceof RowDocument) {
+    const block = rows.blockFor(point.messageId);
+    if (block === undefined) return {x: point.x, y: Math.min(point.rowIndex ?? 0, rows.length - 1)};
+    const start = rows.bit.prefixSum(block);
+    const local = locate(rows.blockRows(block), {...point, rowIndex: (point.rowIndex ?? -1) - start});
+    return {x: local.x, y: local.y + start};
+  }
 
   // Empty / spacer line fast path: no cell will ever match :empty:
   if (point.key.includes(':empty:')) {
@@ -102,7 +111,7 @@ function locate(rows: readonly Row[], point: ContentPoint): {x: number; y: numbe
   return {x: point.x, y: Math.max(0, y)};
 }
 
-export function selectionRange(rows: readonly Row[], selection: ContentSelection | null): SelectionRange | null {
+export function selectionRange(rows: RowSource, selection: ContentSelection | null): SelectionRange | null {
   return selection ? {anchor: locate(rows, selection.anchor), focus: locate(rows, selection.focus)} : null;
 }
 export function selectionInViewport(selection: SelectionRange | null, start: number): SelectionRange | null {

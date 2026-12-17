@@ -11,6 +11,9 @@ interface Surface {
   roles: ActorStyles;
   frame?: FrameWrap;
   breakout?: boolean;
+  /** A windowed surface records these draws in speaker order. */
+  defer?: (id: string, draw: (target: RowBuilder) => void, estimate?: number, flags?: {speaker: boolean}) => void;
+  cardGap?: (previous: number) => boolean;
 }
 
 type Draw = () => void;
@@ -34,6 +37,11 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
   const start = rows.length;
   let speaker: string | null = null;
   let opening: {at: number; afterInput: boolean; spoken: boolean} | undefined;
+
+  function emit(id: string, draw: (target: RowBuilder) => void, speaker = false) {
+    if (surface.defer) surface.defer(id, draw, 1, {speaker});
+    else draw(builder);
+  }
 
   function begin(who: string) {
     if (!frame) builder.pushBlank();
@@ -60,6 +68,7 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
   function gap(card: boolean) {
     const last = rows.at(-1);
     if (!last || last.tone === 'spacer' || opening?.at === rows.length) return;
+    if (card && surface.cardGap?.(rows.length - 1)) return;
     if (!card || last.bg || !last.action) builder.pushBlank(builder.surfaceColor);
   }
 
@@ -76,10 +85,10 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
     receipt?: (body: string) => ReportReceipt | undefined;
   }) {
     const {rail, noticeFrame, open, receipt} = options;
-    const notice = (id: string, label: string, text: string) => place(() => pushNoticeRow(builder, {
-      id, label, text, rail, frame: noticeFrame, shell: message.notice?.kind === 'shell', tone: isFailureNotice(label) ? 'error' : undefined,
+    const notice = (id: string, label: string, text: string) => place(() => emit(id, target => pushNoticeRow(target, {
+      id, label, text, rail: surface.defer ? target.surfaceColor : rail, frame: noticeFrame, shell: message.notice?.kind === 'shell', tone: isFailureNotice(label) ? 'error' : undefined,
       expanded: open?.(noticeFoldId(id)) ?? false, bodyExpanded: open?.(expanderId(id)) ?? false,
-    }));
+    })));
     if (message.notice) {
       return notice(message.id, message.notice.label, message.notice.kind === 'automa' ? parsePeerEnvelope(message.text).body : message.text);
     }
@@ -90,11 +99,11 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
         notice(id, label, peer.body);
         continue;
       }
-      incoming(() => pushPeerMessage(builder, {
+      incoming(() => emit(id, target => pushPeerMessage(target, {
         ...surface, id, from, to: peer.report ? undefined : peer.broadcast ? 'all' : message.ownerId, tags: peerTags(peer, interrupt),
         summary: peer.summary, body: peer.body, expanded: open?.(expanderId(id)) ?? false,
         ...(peer.report && receipt ? {report: receipt(peer.body)} : {}),
-      }));
+      })));
     }
   }
 
@@ -102,7 +111,7 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
     const before = rows.length;
     if (speaker !== who) {
       separate();
-      pushSpeakerHeader(builder, {...surface, id: speakerHeaderId(id), who});
+      emit(speakerHeaderId(id), target => pushSpeakerHeader(target, {...surface, id: speakerHeaderId(id), who}), true);
     } else if (spacing) gap(spacing === 'card');
     const body = rows.length;
     draw();

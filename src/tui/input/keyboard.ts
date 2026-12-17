@@ -1,6 +1,7 @@
 // The keyboard router: one `useInput` subscription that maps every key to the composer, command menu, question and approval
 // drafts, card focus, window switching, scrolling, steering and the two-level Esc stop. It reads `App` state through the
 // per-render `ShellContext` and calls back into `App`'s setters; the branch order below is the original priority order.
+import {RowDocument} from '../timeline/row-document.js';
 import {demoActorFoldId, demoQuestionFoldId, demoSampleFoldIds, isFoldRow} from '../timeline/fold-id.js';
 import {perf} from '../../runtime/perf.js';
 import {useInput} from 'ink';
@@ -15,7 +16,7 @@ import {reduceResponse} from '../interactions/response-draft.js';
 import {completionQuery} from '../commands/completion.js';
 import {copyToClipboard, pasteClipboard} from '../terminal/clipboard.js';
 import type {SceneRow} from '../timeline/scene.js';
-import {stageFoldIds, stageFoldOpen} from '../timeline/stage.js';
+import {stageFoldAt, stageFoldOpen} from '../timeline/stage.js';
 import {imagePathAt} from '../timeline/image-thumb.js';
 import {activateImage, applyTitle} from '../timeline/timeline-click.js';
 import {draftSelection, emptyDraft, erase, insert, move, moveToLineEdge, moveVertical, moveWord, navigateDraft, removeDraftSelection, selectedText} from './editor.js';
@@ -122,7 +123,10 @@ export function useKeyboard(ctx: ShellContext): void {
         return;
       }
       if (stage) {
-        const stops = [...new Set(messageRows.flatMap(row => (row as SceneRow).controls?.filter(item => !item.disabled).flatMap(item => item.action.foldId ? [item.action.foldId] : []) ?? []))];
+        const liveRows = messageRows instanceof RowDocument
+          ? messageRows.blocks.flatMap((block, index) => block.live ? messageRows.blockRows(index) : [])
+          : messageRows;
+        const stops = [...new Set(liveRows.flatMap(row => (row as SceneRow).controls?.filter(item => !item.disabled).flatMap(item => item.action.foldId ? [item.action.foldId] : []) ?? []))];
         const targets = ['input', ...pending.map(item => 'question:' + item.requestId), ...stops.map(id => 'stop:' + id), ...(pending.length || stops.length ? [] : ['timeline']), ...(planSidebar.docked ? ['plan'] : [])];
         const current = focus === 'stop' ? 'stop:' + focusedStop : focus === 'question' ? 'question:' + request?.requestId : focus === 'plan' ? 'plan' : composerBlurred ? 'timeline' : 'input';
         const selected = targets[(Math.max(0, targets.indexOf(current)) + targets.length + (key.shift ? -1 : 1)) % targets.length]!;
@@ -174,15 +178,15 @@ export function useKeyboard(ctx: ShellContext): void {
       return;
     }
     if (stage && key.ctrl && (input === 'n' || input === 'o')) {
-      const foldIds = stageFoldIds(messageRows as readonly SceneRow[]);
+      const id = stageFoldAt(messageRows, ctx.selectedFold.current, cardCursor, input === 'n');
       if (input === 'n') {
         setComposerBlurred(true);
-        const index = foldIds.length ? (cardCursor + 1) % foldIds.length : 0;
-        setCardCursor(index); setSelectedActivityId(foldActivityId(foldIds[index]));
+        ctx.selectedFold.current = id;
+        setSelectedActivityId(foldActivityId(id));
       } else {
-        const id = foldIds[cardCursor % Math.max(1, foldIds.length)];
         if (!id) return;
-        const rows = messageRows as readonly SceneRow[];
+        const block = messageRows instanceof RowDocument ? messageRows.blockFor(id) : undefined;
+        const rows = messageRows instanceof RowDocument ? block === undefined ? [] : messageRows.blockRows(block) : messageRows as readonly SceneRow[];
         const image = imagePathAt(rows, id);
         const action = rows.find(row => row.action?.foldId === id)?.action;
         if (image) activateImage(ctx, image);
@@ -401,8 +405,7 @@ export function useKeyboard(ctx: ShellContext): void {
         return;
       }
       if (stage && key.ctrl) {
-        const foldIds = stageFoldIds(messageRows as readonly SceneRow[]);
-        const targetId = foldActivityId(foldIds[cardCursor % Math.max(1, foldIds.length)]);
+        const targetId = foldActivityId(stageFoldAt(messageRows, ctx.selectedFold.current, cardCursor));
         const selected = activities.find(item => item.activityId === targetId);
         if (selected && Object.hasOwn(roles, selected.ownerId) && !isDirector(selected.ownerId)) switchView(selected.ownerId as ActorId);
         return;

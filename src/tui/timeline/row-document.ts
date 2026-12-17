@@ -1,3 +1,4 @@
+import type {Row} from './viewport.js';
 import type {SceneRow} from './scene.js';
 
 /** Zero-based blocks, half-open row intervals. Slot zero of the tree is unused. */
@@ -85,6 +86,7 @@ export class FenwickTree {
   /** Binary lifting skips empty blocks. The end position is (length, 0). */
   blockAtRow(rowY: number) {
     let index = 0, offset = Math.max(0, rowY);
+    if (!this.size) return {blockIndex: 0, offsetInBlock: 0};
     for (let step = 1 << (31 - Math.clz32(this.size)); step > 0; step >>>= 1) {
       const next = index + step;
       if (next <= this.size && this.tree[next]! <= offset) {
@@ -102,6 +104,8 @@ export interface TimelineBlock {
   readonly roundIndex: number;
   readonly turnStart?: boolean;
   readonly foldHead?: boolean;
+  readonly speaker?: boolean;
+  readonly live?: boolean;
   readonly foldId?: string;
   readonly estimatedHeight: number;
   measuredHeight?: number;
@@ -117,6 +121,12 @@ export class RowDocument {
   private readonly last = new Map<string, number>();
   private readonly previous = new Map<number, number>();
   private readonly turns: number[] = [];
+  private readonly speakers: number[] = [];
+  private readonly aliases = new Map<string, number>();
+  private readonly aliasKeys = new Map<number, string[]>();
+  revision = 0;
+  /** Earliest block whose content grew since the reader followed the end. */
+  changedFrom = Infinity;
   private readonly cache = new Map<number, readonly SceneRow[]>();
   readonly bit: FenwickTree;
   get blocks(): readonly TimelineBlock[] {return this.items;}
@@ -140,6 +150,7 @@ export class RowDocument {
     else this.previous.set(i, prior);
     this.last.set(block.messageId, i);
     if (block.turnStart) this.turns.push(i);
+    if (block.speaker) this.speakers.push(i);
     return block.measuredHeight ?? block.estimatedHeight;
   }
 
@@ -148,7 +159,8 @@ export class RowDocument {
     this.bit.truncate(from);
     while (this.items.length > from) {
       const {messageId, turnStart} = this.items.pop()!;
-      this.cache.delete(this.items.length);
+      this.invalidate(this.items.length);
+      if (this.speakers.at(-1) === this.items.length) this.speakers.pop();
       if (turnStart) this.turns.pop();
       const prior = this.previous.get(this.items.length);
       if (prior === undefined) {
@@ -165,7 +177,43 @@ export class RowDocument {
     }
   }
 
-  clearMaterialized() {this.cache.clear();}
+  invalidate(index: number, contentChanged = false) {
+    if (contentChanged) this.changedFrom = Math.min(index, this.changedFrom);
+    this.cache.delete(index);
+    for (const key of this.aliasKeys.get(index) ?? []) this.aliases.delete(key);
+    this.aliasKeys.delete(index);
+    this.revision++;
+  }
+
+  clearMaterialized() {
+    this.cache.clear();
+    this.revision++;
+  }
+
+  /** Nested controls keep their originating block even after LRU eviction. */
+  blockFor(id: string) {return this.first.get(id) ?? this.aliases.get(id);}
+
+  /** Carry nested anchor locations across a fold or structural publication, never the old rows. */
+  inheritAnchors(previous: RowDocument) {
+    this.changedFrom = previous.changedFrom;
+    for (const [oldIndex, keys] of previous.aliasKeys) {
+      const index = this.first.get(previous.items[oldIndex]!.messageId);
+      if (index === undefined) continue;
+      this.aliasKeys.set(index, keys.slice());
+      for (const key of keys) this.aliases.set(key, index);
+    }
+  }
+
+  preceding(index: number, kind: 'turn' | 'speaker') {
+    const list = kind === 'turn' ? this.turns : this.speakers;
+    let lo = 0, hi = list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (list[mid]! <= index) lo = mid + 1;
+      else hi = mid;
+    }
+    return list[lo - 1];
+  }
 
   rescaleForWidth(nextWidth: number) {
     nextWidth = Math.max(1, nextWidth);
@@ -183,7 +231,23 @@ export class RowDocument {
       rows = block.materialize(this.width);
       block.measuredHeight = rows.length;
       block.measuredWidth = this.width;
-      this.bit.setHeight(i, rows.length);
+      if (rows.length !== this.bit.heightAt(i)) {
+        this.bit.setHeight(i, rows.length);
+        this.revision++;
+      }
+      const register = (id?: string) => {
+        if (!id || id === block.messageId || this.aliases.has(id)) return;
+        this.aliases.set(id, i);
+        let keys = this.aliasKeys.get(i);
+        if (!keys) this.aliasKeys.set(i, keys = []);
+        keys.push(id);
+      };
+      for (const row of rows) {
+        if (row.tone !== 'spacer') register(row.messageId);
+        register(row.hover?.foldId);
+        register(row.action?.foldId);
+        for (const hit of row.hits ?? []) register(hit.action.foldId);
+      }
       if (this.cache.size >= MAX_MATERIALIZED_BLOCKS) this.cache.delete(this.cache.keys().next().value!);
     }
     this.cache.set(i, rows);
@@ -207,7 +271,9 @@ export class RowDocument {
 
   rowAt(y: number): SceneRow | undefined {
     if (y < 0 || y >= this.length) return undefined;
-    return this.sliceRows(y, 1)[0];
+    const {blockIndex, offsetInBlock} = this.bit.blockAtRow(y);
+    const row = this.blockRows(blockIndex)[offsetInBlock];
+    return row ? positioned(row, y) : undefined;
   }
 
   sliceRows(startRow: number, count: number): readonly SceneRow[] {
@@ -215,8 +281,28 @@ export class RowDocument {
     const {blockIndex, offsetInBlock} = this.bit.blockAtRow(startRow);
     for (let i = blockIndex; i < this.items.length && result.length < count; i++) {
       const rows = this.blockRows(i);
-      for (let j = i === blockIndex ? offsetInBlock : 0; j < rows.length && result.length < count; j++) result.push(rows[j]!);
+      for (let j = i === blockIndex ? offsetInBlock : 0; j < rows.length && result.length < count; j++) result.push(positioned(rows[j]!, startRow + result.length));
     }
     return result;
   }
+
+  /** Explicit navigation can search for arbitrary controls, including nested tools. */
+  findIndex(predicate: (row: SceneRow) => unknown) {
+    for (let i = 0; i < this.items.length; i++) {
+      const offset = this.blockRows(i).findIndex(predicate);
+      if (offset >= 0) return this.bit.prefixSum(i) + offset;
+    }
+    return -1;
+  }
 }
+
+// Builder-generated spacer ids follow the final timeline position, including after reflow.
+function positioned(row: SceneRow, y: number) {
+  return row.tone === 'spacer' && /^spacer-\d+$/.test(row.messageId) && row.messageId !== 'spacer-' + y
+    ? {...row, messageId: 'spacer-' + y} : row;
+}
+
+export type RowSource = readonly Row[] | RowDocument;
+export const rowAt = (rows: RowSource, y: number) => rows instanceof RowDocument ? rows.rowAt(y) : rows[y];
+export const sliceRows = (rows: RowSource, start: number, count: number) =>
+  rows instanceof RowDocument ? rows.sliceRows(start, count) : rows.slice(start, start + count);

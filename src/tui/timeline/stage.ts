@@ -1,3 +1,4 @@
+import {RowDocument, type TimelineBlock} from './row-document.js';
 import {expanderId, faultFoldId, healedNoticeFoldId, imageFoldId, interactionOptionId, isCopyTargetFor, isJobFoldFor, jobFoldId,
   noticeFoldId, outageGroupFoldId, replyFoldId, resultId, synopsisFoldId, intentHeadingId, turnHeaderId} from './fold-id.js';
 import {actorAttempts, isFinished, isOpen, isQueuedOrPaused, isUnfinished, isUnsuccessful, isWorking} from '../../runtime/activity-status.js';
@@ -103,6 +104,7 @@ interface TailRound {
   readonly headerMessageId: string;
   readonly prompt: string;
   synopsis?: string;
+  synopsisSources?: Message[];
   startAt: number;
   endAt: number;
   footerDurationMs?: number;
@@ -148,9 +150,9 @@ interface StagePrefixCheckpoint {
   readonly foldIds: ReadonlySet<string>;
   readonly settledRounds: readonly ScrollerRound[];
 }
-const scrollerIndices = new WeakMap<readonly SceneRow[], ScrollerIndex>();
+const scrollerIndices = new WeakMap<readonly SceneRow[] | RowDocument, ScrollerIndex>();
 /** Returns the O(rounds) scroller index built alongside `buildStageRows()` for `rows`, if available. */
-export function stageScrollerIndex(rows: readonly SceneRow[]): ScrollerIndex | undefined {
+export function stageScrollerIndex(rows: readonly SceneRow[] | RowDocument): ScrollerIndex | undefined {
   return scrollerIndices.get(rows);
 }
 interface StageCacheEntry {
@@ -212,6 +214,39 @@ export function stageFoldIds(rows: readonly SceneRow[]): readonly string[] {
     index.ordered = ids;
   }
   return index.ordered;
+}
+
+/** Walk only as far as the next control. Nested cards use the same order as full layouts. */
+export function stageFoldAt(rows: readonly SceneRow[] | RowDocument, selected: string | undefined, cursor: number, next = false): string | undefined {
+  if (!(rows instanceof RowDocument)) {
+    const ids = stageFoldIds(rows);
+    const index = selected ? ids.indexOf(selected) : -1;
+    return ids[((index < 0 ? cursor : index) + Number(next)) % ids.length];
+  }
+  const start = selected ? rows.blockFor(selected) : undefined;
+  if (start !== undefined && selected) {
+    const ids = stageFoldIds(rows.blockRows(start));
+    const local = ids.indexOf(selected);
+    if (local >= 0) {
+      if (!next) return selected;
+      if (ids[local + 1]) return ids[local + 1];
+      for (let i = start + 1; i < rows.blocks.length; i++) {
+        const id = stageFoldIds(rows.blockRows(i))[0];
+        if (id) return id;
+      }
+      cursor = 0;
+      next = false;
+    }
+  }
+  const target = cursor + Number(next);
+  const ids = new Set<string>();
+  for (let i = 0; i < rows.blocks.length; i++) {
+    for (const id of stageFoldIds(rows.blockRows(i))) {
+      ids.add(id);
+      if (ids.size > target) return id;
+    }
+  }
+  return [...ids][target % ids.size];
 }
 
 function hoverUnchanged(prevHovered: string | null, nextHovered: string | null, layoutHoverIds: ReadonlySet<string>, prefix?: ReadonlySet<string>): boolean {
@@ -302,6 +337,11 @@ interface StageProjection {
  * separate `failure()` card. Unpaired live notices stay visible as their own lines.
  */
 function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<string, RuntimeSnapshot['activities'][number]>, view: string) {
+  const attached = new Set<string>(), retryNotices = new Map<string, RetryNoticeMessage>(), burstNoticesByAttempt = new Map<string, RetryNoticeMessage[]>(), absorbedFailures = new Set<string>();
+  const attemptsByActivity = new Map<string, Message[]>();
+  if (!messages.some(message => message.step?.interrupted || isRetryNotice(message))) {
+    return {attached, retryNotices, burstNoticesByAttempt, absorbedFailures, attempts: attemptsByActivity};
+  }
   const attempts = new Map<string, {message: Message; index: number}[]>();
   const notices = new Map<string, {message: RetryNoticeMessage; index: number}[]>();
   const lastNonRetryIndex = new Map<string, number>();
@@ -321,7 +361,6 @@ function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<
       list.push({message, index}); attempts.set(message.activityId, list);
     }
   }
-  const attached = new Set<string>(), retryNotices = new Map<string, RetryNoticeMessage>(), burstNoticesByAttempt = new Map<string, RetryNoticeMessage[]>(), absorbedFailures = new Set<string>();
   const activityIds = new Set([...attempts.keys(), ...notices.keys()]);
   for (const activityId of activityIds) {
     const list = attempts.get(activityId) ?? [];
@@ -356,7 +395,6 @@ function retryAttachments(messages: readonly Message[], activities: ReadonlyMap<
       absorbedFailures.add(activityId);
     }
   }
-  const attemptsByActivity = new Map<string, Message[]>();
   for (const [activityId, list] of attempts) attemptsByActivity.set(activityId, list.map(item => item.message));
   return {attached, retryNotices, burstNoticesByAttempt, absorbedFailures, attempts: attemptsByActivity};
 }
@@ -880,13 +918,100 @@ function samePrefix(cp: StagePrefixCheckpoint, entry: StageCacheEntry, projectio
   return harvestSignature(projection, cp.prefixActivities) === cp.prefixHarvestSig;
 }
 /** Uses the demo's row builder but reads only real messages and activities. */
-export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, view: string, width: number,
-  folds: Readonly<Record<string, boolean>>, hovered: string | null,
-  responses: Readonly<Record<string, QuestionDraft & {readonly answers?: Readonly<Record<string, import('../../runtime/contracts.js').Answer>>}>> = {}, roles: ActorStyles = cast, controls: StageControls = {},
+type Responses = Readonly<Record<string, QuestionDraft & {readonly answers?: Readonly<Record<string, import('../../runtime/contracts.js').Answer>>}>>;
+type StageArgs = [snapshot: RuntimeSnapshot, sessionId: string, view: string, width: number,
+  folds: Readonly<Record<string, boolean>>, hovered: string | null, responses?: Responses, roles?: ActorStyles, controls?: StageControls];
+
+export function buildStageRows(...args: [...StageArgs, streamedRows?: readonly SceneRow[]]): readonly SceneRow[] {
+  return renderStage(undefined, ...args);
+}
+
+interface StagePlan {
+  document?: RowDocument;
+  refresh?: (hovered: string | null) => void;
+  tail?: {message: Message; round: TailRound};
+  fixed?: boolean;
+}
+interface StageState {
+  snapshot: RuntimeSnapshot;
+  projection: StageProjection;
+  key: string;
+  roles: ActorStyles;
+  rev: number;
+  width: number;
+  hovered: string | null;
+  folds: Readonly<Record<string, boolean>>;
+  live: LiveState;
+  plan: StagePlan;
+}
+const stages = new WeakMap<RowDocument, StageState>();
+
+/** The caller owns one document per mounted timeline. Never put it in the full-layout caches. */
+export function buildStageDocument(...args: [...StageArgs, previous?: RowDocument, streamed?: RowDocument]): RowDocument {
+  const started = perf.active ? performance.now() : 0;
+  const [snapshot, sessionId, view, width, folds, hovered, responses, roles = cast, controls = {}, previous, streamed] = args;
+  const finish = (doc: RowDocument) => {
+    if (perf.active) perf.recordRender('stage_rows', performance.now() - started,
+      {messages: snapshot.messages.length, rows: doc.length, reusedStream: doc === streamed});
+    return doc;
+  };
+  const ui = uiSettings();
+  const policy = controls.toolOutput ?? ui.toolOutput;
+  const projection = messageProjection(snapshot, sessionId, view, policy);
+  const live = liveCardState(projection);
+  const key = JSON.stringify([sessionId, view, controls.projectRoot, policy, ui.thinkingDisplay, ui.diffLayout,
+    userLabelRevision(), imageRevision(), controls.focusedStop, controls.hoveredStop, [...controls.stopping ?? []],
+    controls.focusedQuestionId, controls.activeShortcutsId, snapshot.interactions.length ? responses : null]);
+  const old = previous && stages.get(previous);
+  const rev = themeRevision();
+  if (previous && old && key === old.key && roles === old.roles && shallowEqualBoolMap(old.folds, folds) &&
+      snapshot.interactions === old.snapshot.interactions && old.live.size === live.size &&
+      [...live].every(([m, value]) => old.live.get(m) === value)) {
+    const tail = old.plan.tail;
+    const last = projection.messages.at(-1);
+    const stream = tail && last && last.id === tail.message.id && projection.patchedFrom?.base === old.projection.identity &&
+      projection.patchedFrom.minChangedIndex === projection.messages.length - 1;
+    const changed = old.rev !== rev || old.width !== width || old.hovered !== hovered;
+    if ((projection === old.projection || stream) && !(changed && old.plan.fixed)) {
+      if (stream && tail && last) {
+        tail.message = last;
+        const sources = tail.round.synopsisSources!;
+        sources[sources.length - 1] = last;
+        delete tail.round.synopsis;
+        previous.invalidate(previous.blockByMessageId.get(last.id)!, true);
+      }
+      if (changed) {
+        old.plan.refresh?.(hovered);
+        previous.rescaleForWidth(width);
+        if (old.rev !== rev) previous.clearMaterialized();
+        else if (old.hovered !== hovered) {
+          for (const id of [old.hovered, hovered]) {
+            if (!id) continue;
+            const index = previous.blockFor(id);
+            if (index !== undefined) previous.invalidate(index);
+          }
+        }
+      }
+      Object.assign(old, {snapshot, projection, width, rev, hovered});
+      return finish(previous);
+    }
+  }
+  const plan: StagePlan = {};
+  renderStage(plan, snapshot, sessionId, view, width, folds, hovered, responses, roles, controls);
+  const doc = plan.document!;
+  if (previous && old?.key === key) doc.inheritAnchors(previous);
+  stages.set(doc, {snapshot, projection, key, roles, rev, width, hovered, folds: {...folds}, live, plan});
+  return finish(doc);
+}
+
+interface PlannedRow extends SceneRow {readonly block?: TimelineBlock}
+
+function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, sessionId: string, view: string, width: number,
+  folds: Readonly<Record<string, boolean>>, hovered: string | null, responses: Responses = {}, roles: ActorStyles = cast, controls: StageControls = {},
   streamedRows?: readonly SceneRow[]): readonly SceneRow[] {
   const perfStart = perf.active ? performance.now() : 0;
-  const viewColor = windowAccent(view, ownerColor(view, roles));
-  const builder = createBuilder(width, hovered, roles, viewColor);
+  let viewColor = windowAccent(view, ownerColor(view, roles));
+  let builder = createBuilder(width, hovered, roles, viewColor);
   const {projectRoot} = controls;
   const attempts = actorAttempts(snapshot.activities);
   const projection = messageProjection(snapshot, sessionId, view, controls.toolOutput ?? uiSettings().toolOutput);
@@ -902,7 +1027,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const pending = hasAnyPending ? snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view)) : [];
   const interactionKey = JSON.stringify([controls.focusedQuestionId, controls.activeShortcutsId,
     pending.map(request => responses[request.requestId])]);
-  const cacheable = !controls.focusedStop && !controls.hoveredStop && !controls.stopping?.size &&
+  const cacheable = !plan && !controls.focusedStop && !controls.hoveredStop && !controls.stopping?.size &&
     (pending.length > 0 || !controls.focusedQuestionId && !controls.activeShortcutsId);
   const stageCacheKey = sessionId + '\0' + view;
   const cachedEntries = stageCache.get(stageCacheKey);
@@ -1051,12 +1176,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const stopKey = stoppable ? `${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}` : '';
     const synOpen = message.role === 'assistant' && open(synopsisId);
     const messageRev = message.kind === 'tool' && isCardOpen ? rev : layoutRev;
-    const key = `${messageRev}|${liveKeys.get(message) ?? ''}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === message.id ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}|${hovered !== null && isCopyTargetFor(hovered, message.id) ? hovered : ''}`;
-    let layouts = messageLayouts.get(message);
-    if (!layouts) {layouts = new Map(); messageLayouts.set(message, layouts);}
+    const key = plan ? '' : `${messageRev}|${liveKeys.get(message) ?? ''}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === message.id ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}|${hovered !== null && isCopyTargetFor(hovered, message.id) ? hovered : ''}`;
+    let layouts = plan ? undefined : messageLayouts.get(message);
+    if (!layouts && !plan) {layouts = new Map(); messageLayouts.set(message, layouts);}
     const approvals = message.step?.script && pendingPermissions.filter(item =>
       item.kind === 'permission' && message.step!.script!.some(row => row.call.id === item.scriptCallId));
-    let rows = approvals?.length ? undefined : layouts.get(key);
+    let rows = approvals?.length ? undefined : layouts?.get(key);
     if (!rows) {
       const chunk = createBuilder(width, hovered, roles, viewColor);
       if (systemError) {
@@ -1111,8 +1236,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         else chunk.pushProse(message.id, message.text, rail, 'body', frame, undefined, isSystem ? palette.system : undefined);
       }
       rows = chunk.rows;
-      if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
-      if (!approvals?.length) layouts.set(key, rows);
+      if (layouts && !approvals?.length) {
+        if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
+        layouts.set(key, rows);
+      }
     }
     if (!frame && rows.length === 1 && message.kind === 'tool' && !isCardOpen && rows[0]!.hover?.foldId === message.id) {
       localCards.set(rows[0]!, {message});
@@ -1124,6 +1251,11 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const activeStop = (activityId: string) => ({disabled: controls.stopping?.has(activityId) ?? false,
     focused: controls.focusedStop === activityId, hovered: controls.hoveredStop === activityId});
   const closedGroup = (message: Message, group: ToolGroup, rail: string) => {
+    if (plan) {
+      pushToolGroupCard(builder, group, {ownerId: message.ownerId, verbs: roles[message.ownerId]?.activityVerbs,
+        open: false, railColor: rail, renderChild: (child, inner) => body(child, inner)});
+      return;
+    }
     const anchorMsg = group.headingMessage ?? group.messages[0]!;
     const key = `${layoutRev}|${width}|${viewColor}|${rail}|${hovered === group.id ? 1 : 0}|${group.id}|${group.sig ?? ''}|${group.messages.length}|${group.messages.at(-1)?.id ?? ''}|${group.elapsedMs}|${group.targets.join(',')}|${group.live ? 1 : 0}`;
     let layouts = toolGroupLayouts.get(anchorMsg);
@@ -1193,6 +1325,10 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (round !== null && builder.rows.at(-1)?.tone !== 'spacer') {
       builder.pushBlank(activity.status === 'failed' ? palette.error : palette.muted);
     }
+    defer(activityId, () => drawFailure(activity), 1, {foldId: activityId});
+  };
+  const drawFailure = (activity: ActorActivity) => {
+    const activityId = activity.activityId;
     if (activity.status === 'cancelled') {
       const detail = activity.detail.trim();
       const byDirector = activity.stopReason === 'cancelled_by_director' ||
@@ -1292,7 +1428,43 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
   };
   // --- Speaker rounds: one header per speaker turn, with the thinking of the round folded into one row under it. ---
-  const stage = speakerBlocks(builder, {roles});
+  // Speaker ordering (including deferred round openings) only needs one slot per
+  // draw. A slot carries no laid-out text. The identical draw runs immediately
+  // for full-array callers or against a fresh, width-specific builder on demand.
+  const defer = (id: string, draw: (target: RowBuilder) => void, estimate = 1,
+      flags: Partial<Pick<TimelineBlock, 'turnStart' | 'foldId' | 'speaker' | 'live'>> = {}) => {
+    if (!plan) return draw(builder);
+    const block: TimelineBlock = {
+      id, messageId: id, roundIndex: activeTailRound?.index ?? 0, estimatedHeight: estimate, ...flags,
+      materialize(columns) {
+        const outer = builder;
+        width = columns;
+        builder = createBuilder(width, hovered, roles, viewColor);
+        try {
+          draw(builder);
+          const last = builder.rows.at(-1);
+          if (cardGaps.has(block) && last && last.tone !== 'spacer' && (last.bg || !last.action)) builder.pushBlank(viewColor);
+          return builder.rows;
+        } finally {
+          builder = outer;
+        }
+      },
+    };
+    const slot: PlannedRow = {messageId: id, line: 0, text: '', railColor: '', gutterCols: 0, softWrap: false,
+      noSelect: true, tone: 'body', block};
+    builder.rows.push(slot);
+  };
+  const cardGaps = new Set<TimelineBlock>();
+  if (plan) plan.refresh = nextHover => {
+    hovered = nextHover;
+    viewColor = windowAccent(view, ownerColor(view, roles));
+  };
+  const stage = speakerBlocks(builder, {roles, ...(plan && {defer, cardGap(previous: number) {
+    const block = (builder.rows[previous] as PlannedRow).block;
+    if (!block) return false;
+    cardGaps.add(block);
+    return true;
+  }})});
   let round: Round | null = null;
   let lastUserTime: number | undefined;
   // 'UpdateTaskProgress' stays for ledgers saved before the tool was removed.
@@ -1525,6 +1697,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const renderThinking = (items: readonly Message[], frame: FrameWrap, _activityId: string, ownerId: string) =>
     pushThinking(builder, items, frame, ownerId);
   const pushInput = (message: Message, sender: string, state: string, draw: (chunk: RowBuilder) => void) => {
+    if (plan) return draw(builder);
     const role = roles[sender];
     const key = `${layoutRev}|${width}|${view}|${viewColor}|${sender}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${state}`;
     let layouts = inputLayouts.get(message);
@@ -1571,7 +1744,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const pushRoundFooter = (id: string, who: string, status: 'completed' | 'cancelled' | 'failed', startAt: number, endAt: number, cacheKeyMsg?: Message) => {
     const tone = status === 'failed' ? palette.error : palette.muted;
     const rail = resolveRailColor(viewColor, 'surface', false);
-    if (cacheKeyMsg) {
+    if (cacheKeyMsg && !plan) {
       const fKey = `${layoutRev}|${width}|${viewColor}|${rail}|${tone}|${id}|${status}|${startAt}|${endAt}`;
       let layouts = roundFooterLayouts.get(cacheKeyMsg);
       if (!layouts) {layouts = new Map(); roundFooterLayouts.set(cacheKeyMsg, layouts);}
@@ -1632,7 +1805,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       activeTailRound.footerDurationMs = Math.max(0, endAt - startAt);
       activeTailRound.finishedAt = endAt;
     }
-    pushRoundFooter(r.id, r.who, outcome, startAt, endAt, r.firstMessage);
+    defer(r.id + '-footer', () => pushRoundFooter(r.id, r.who, outcome, startAt, endAt, r.firstMessage));
   };
   const roundHeader = (r: Round): readonly SceneRow[] => {
     const state = describeRound(r);
@@ -1648,7 +1821,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       pushThinking(chunk, r.thinking, undefined, r.who);
       return chunk.rows;
     };
-    if (state || hasLiveThinking) return render();
+    if (plan || state || hasLiveThinking) return render();
     const role = roles[r.who];
     const thinkingSig = r.thinking.map(m => {
       const req = thinking.get(m.id);
@@ -1671,10 +1844,12 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (!round) return;
     const current = round;
     round = null;
-    const header = roundHeader(current);
-    stage.finish(() => {
-      for (const row of header) builder.rows.push(row);
-    });
+    const final = finalRound;
+    stage.finish(() => defer(turnHeaderId(current.id), target => {
+      finalRound = final;
+      const header = roundHeader(current);
+      for (const row of header) target.rows.push(row);
+    }, current.thinking.length ? 2 : 1, {speaker: true}));
     emitRoundFooter(current);
   };
   const ensureRound = (who: string, message: Message): Round => {
@@ -1688,12 +1863,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const placeNote = (activity: (typeof notes)[number]) => {
     flushRound();
     builder.pushBlank();
-    const isCardOpen = open(activity.activityId);
-    const isFailed = activity.status === 'failed';
-    const baseStage = isFailed ? activity.stage.replace(/\s+failed$/i, '').trim() || activity.stage : activity.stage;
-    appendAnamnesisCard(builder, {id: activity.activityId, title: baseStage,
-      status: statuses[activity.status] ?? activity.status, bodyLines: [activity.detail], suggestedTitle: activity.suggestedTitle,
-      open: isCardOpen, railColor: viewColor, ...(isFailed ? {toneColor: palette.error} : {})});
+    defer(activity.activityId, () => {
+      const isCardOpen = open(activity.activityId);
+      const isFailed = activity.status === 'failed';
+      const baseStage = isFailed ? activity.stage.replace(/\s+failed$/i, '').trim() || activity.stage : activity.stage;
+      appendAnamnesisCard(builder, {id: activity.activityId, title: baseStage,
+        status: statuses[activity.status] ?? activity.status, bodyLines: [activity.detail], suggestedTitle: activity.suggestedTitle,
+        open: isCardOpen, railColor: viewColor, ...(isFailed ? {toneColor: palette.error} : {})});
+    }, 1, {foldId: activity.activityId});
   };
   let prefixSettled = true;
   let latestBoundary: {
@@ -1776,7 +1953,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     if (editAbsorbed.has(message.id)) continue;
     if ((!actor || !isDirector(view)) && (absorbed.has(message.id) || groupAt.has(message.id))) {
       const group = groupAt.get(message.id);
-      if (group) stage.speak(who, message.id, () => {
+      if (group) stage.speak(who, message.id, () => defer(group.id, () => {
         const rail = resolveRailColor(viewColor, 'surface', false);
         if (group.headingMessage) drawHeading(group.headingMessage, undefined, true);
         const groupOpen = groupExpanded(group);
@@ -1786,7 +1963,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           pushToolGroupCard(builder, group, {ownerId: message.ownerId, verbs: roles[message.ownerId]?.activityVerbs, open: groupOpen, railColor: rail,
             renderChild: (child, inner) => body(child, inner), isOpen: open, renderEdits: (edits, inner) => body(edits[0]!, inner, edits)});
         }
-      });
+      }, 1, {foldId: group.id, live: !!group.running}));
       if (activity && lastMessage.get(activity.activityId) === message.id) failure(activity.activityId);
       continue;
     }
@@ -1801,7 +1978,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const cardRawIdx = builder.rows.length;
       const roundTarget = activeTailRound ?? openTailRound(cardRawIdx, '', '', primary.startedAt ?? message.time ?? 0);
       touchRoundActivity(roundTarget, primary);
-      stage.speak(DIRECTOR_ID, anchor, () => {
+      const drawActor = () => {
         const isOpenCard = open(anchor);
         const harvested = (chain ?? [primary]).flatMap(item => harvestCorners.get(item.activityId) ?? [])
           .sort((a, b) => (a.createdAt ?? Infinity) - (b.createdAt ?? Infinity));
@@ -1813,7 +1990,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           (hovered === faultFoldId(note.id) || hovered === expanderId(faultFoldId(note.id)) ? 'h' : '')).join(',');
         const anyHoveredInside = hovered === anchor;
         const history = chain ?? [primary];
-        const settledKey = isFinished(primary.status) && !isOpenCard && !requests.has(primary.activityId) && !controls.hoveredStop &&
+        const settledKey = !plan && isFinished(primary.status) && !isOpenCard && !requests.has(primary.activityId) && !controls.hoveredStop &&
           !controls.focusedStop && !controls.stopping?.size && !hovered && !Object.keys(folds).length
           ? [rev, width, viewColor, anchor, tags.get(anchor), cornerSig].join('|') : undefined;
         if (settledKey) {
@@ -1828,7 +2005,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           }
         }
         const primaryDetail = {...actorDetails(primary, isOpenCard), ...(corners.length ? {anamnesis: corners} : {})};
-        if (!isOpenCard && !requests.has(primary.activityId)) {
+        if (!plan && !isOpenCard && !requests.has(primary.activityId)) {
           const role = roles[primary.ownerId];
           const stop = primaryDetail.stop;
           const resultFold = faultFoldId(resultId(primary.activityId));
@@ -1850,7 +2027,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         } else {
           getToolUI('Actor').renderActivity?.(primaryDetail);
         }
-      }, 'card');
+      };
+      stage.speak(DIRECTOR_ID, anchor, () => requests.has(primary.activityId) ? drawActor() :
+        defer(anchor, drawActor, 1, {foldId: anchor, live: !isFinished(primary.status)}), 'card');
       continue;
     }
     // An actor's own window never wraps its tasks in an Actor card: its rounds, tool rows, failure row and footer are the task.
@@ -1885,7 +2064,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           const created = openTailRound(
             userRawIdx,
             brief ? message.id : turnHeaderId(message.id),
-            safeText(promptPreview).replace(/\s+/g, ' ').trim(),
+            plan ? promptPreview : safeText(promptPreview).replace(/\s+/g, ' ').trim(),
             message.time ?? 0,
           );
           if (activity) touchRoundActivity(created, activity);
@@ -1894,35 +2073,53 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         }
         if (brief) {
           const state = `${brief.expanded}|${hovered === expanderId(message.id)}|${hovered && isCopyTargetFor(hovered, message.id) ? hovered : ''}|${brief.summary ?? ''}`;
-          return pushInput(message, DIRECTOR_ID, state, chunk => {
+          return defer(message.id, () => pushInput(message, DIRECTOR_ID, state, chunk => {
             pushPeerMessage(chunk, brief);
             chunk.rows[0] = patchRow(chunk.rows[0]!, {turnStart: true});
-          });
+          }), 1, {turnStart: true});
         }
         const queued = source === 'human' && activity && isQueuedOrPaused(activity.status);
         const origin = steered ? 'steered' : queued ? 'Queued' : undefined;
-        pushInput(message, 'user', origin ?? '', chunk => {
+        defer(turnHeaderId(message.id), () => pushInput(message, 'user', origin ?? '', chunk => {
           const clock = !steered && message.time && message.time > 0 ? formatFinishTime(message.time, message.time) : undefined;
           chunk.pushTurnHeader(turnHeaderId(message.id), 'user', origin, clock, undefined, true);
-        });
-        body(message);
+        }), 1, {turnStart: true});
+        defer(message.id, () => body(message), Math.max(1, Math.ceil(message.text.length / width)));
       }, !steered);
     } else {
       if (systemLike && !isTimelineError(message)) {
         // A runtime notice is one dim row inside the round it appeared in: it never ends the round, so no footer or new header comes of it.
-        stage.place(() => body(message));
+        stage.place(() => defer(message.id, () => body(message)));
       } else {
         const msgRawIdx = builder.rows.length;
         const roundTarget = activeTailRound ?? (!systemLike ? openTailRound(msgRawIdx, message.id, '', message.time ?? 0) : undefined);
+        const tail = plan && msgIndex === messages.length - 1 && roundTarget &&
+          message.role === 'assistant' && !message.kind && !message.droppedByAttempt
+          ? plan.tail = {message, round: roundTarget} : undefined;
         if (roundTarget) {
           if (activity) touchRoundActivity(roundTarget, activity);
           if (message.step) roundTarget.stepElapsedMs += stepElapsed(message.step, Date.now());
           if (message.role === 'assistant' && !message.kind && !message.droppedByAttempt && (!actor || !isDirector(view))) {
-            const parsedSyn = parseSynopsis(message.text).synopsis;
-            if (parsedSyn?.summary) roundTarget.synopsis = parsedSyn.summary;
+            if (plan) {
+              // Only a preview needs this summary. Preserve the last complete one during a stream.
+              if (tail || message.text.includes('<synopsis')) (roundTarget.synopsisSources ??= []).push(message);
+            } else {
+              const parsedSyn = parseSynopsis(message.text).synopsis;
+              if (parsedSyn?.summary) roundTarget.synopsis = parsedSyn.summary;
+            }
           }
         }
-        stage.speak(who, message.id, () => body(message), !message.kind || summaryHeading(message) ? 'prose' : undefined);
+        stage.speak(who, message.id, () => {
+          // Invisible thinking and active approvals affect speaker state or pending placement now.
+          if (thinking.has(message.id)) {
+            if (summaryHeading(message) || healRows.has(message.id)) return defer(message.id, () => body(message));
+            return body(message);
+          }
+          if (pendingPermissions.length && message.step?.script) return body(message);
+          defer(message.id, () => body(tail?.message ?? message),
+            message.kind ? 1 : Math.max(1, Math.ceil(message.text.length / width)),
+            message.kind ? {foldId: message.id, live: isCancellableStep(message.step)} : {});
+        }, !message.kind || summaryHeading(message) ? 'prose' : undefined);
       }
     }
     if (activity && (!actor || !isDirector(view)) && lastMessage.get(activity.activityId) === message.id) failure(activity.activityId);
@@ -1946,6 +2143,54 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     }
   }
   const assembled = builder.rows;
+  if (plan) {
+    let lead = 0;
+    while (assembled[lead]?.tone === 'spacer') lead++;
+    const blocks: TimelineBlock[] = [];
+    for (let i = lead; i < assembled.length; i++) {
+      const row = assembled[i] as PlannedRow;
+      if (row.block) {blocks.push(row.block); continue;}
+      if (row.tone === 'spacer' && !row.action && !row.bg && !row.segments && !row.hits && !row.controls &&
+          (!row.railColor || row.railColor === viewColor)) {
+        const surface = !!row.railColor;
+        const id = row.messageId;
+        blocks.push({id, messageId: id, roundIndex: blocks.at(-1)?.roundIndex ?? 0, estimatedHeight: 1,
+          materialize: columns => [{messageId: id, line: 0, text: '', railColor: surface ? viewColor : '',
+            gutterCols: surface && columns >= 6 ? 2 : 0, softWrap: false, noSelect: true, tone: 'spacer'}]});
+      } else {
+        // Pending interactions have already registered their hit targets during the walk.
+        plan.fixed = true;
+        blocks.push({id: row.messageId, messageId: row.messageId, roundIndex: blocks.at(-1)?.roundIndex ?? 0,
+          estimatedHeight: 1, live: !!row.controls?.length, materialize: () => [row]});
+      }
+    }
+    assembled.length = 0;
+    const doc = plan.document = new RowDocument(blocks, width);
+    const rounds = tailRounds.map((r, i): ScrollerRound => {
+      const at = Math.max(0, r.startRawIdx - lead);
+      const next = tailRounds[i + 1];
+      const finishedAt = r.finishedAt ?? (r.endAt > 0 ? r.endAt : undefined);
+      return {
+        index: r.index, headerMessageId: r.headerMessageId,
+        get prompt() {return safeText(r.prompt).replace(/\s+/g, ' ').trim();},
+        get startRow() {return doc.bit.prefixSum(at);},
+        get endRow() {return Math.max(this.startRow, (next ? doc.bit.prefixSum(next.startRawIdx - lead) : doc.length) - 1);},
+        get synopsis() {
+          if (!r.synopsis && r.synopsisSources) {
+            for (let j = r.synopsisSources.length - 1; j >= 0; j--) {
+              const summary = parseSynopsis(r.synopsisSources[j]!.text).synopsis?.summary;
+              if (summary) {r.synopsis = summary; break;}
+            }
+          }
+          return r.synopsis;
+        },
+        durationMs: r.footerDurationMs ?? (r.endAt > r.startAt && r.startAt > 0 ? r.endAt - r.startAt : r.stepElapsedMs),
+        ...(finishedAt ? {finishedAt} : {}),
+      };
+    });
+    scrollerIndices.set(doc, {get revision() {return doc.revision;}, get totalRows() {return doc.length;}, rounds});
+    return [];
+  }
   let result: SceneRow[];
   let lead = 0;
   if (activeCheckpoint) {

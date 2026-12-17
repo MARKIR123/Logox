@@ -43,6 +43,8 @@ export interface ScrollerRound {
 }
 
 export interface ScrollerIndex {
+  /** Changes as estimated heights are measured in a windowed timeline. */
+  readonly revision?: number;
   readonly totalRows: number;
   readonly rounds: readonly ScrollerRound[];
 }
@@ -143,10 +145,11 @@ export function currentRoundIndex(index: ScrollerIndex, viewStart: number, heigh
   if (!rounds.length) return -1;
   const maxStart = Math.max(0, totalRows - height);
   if (viewStart >= maxStart) return rounds.length - 1;
-  let active = 0;
-  for (let i = 0; i < rounds.length; i++) {
-    if (rounds[i]!.startRow <= viewStart + 1) active = i;
-    else break;
+  let lo = 0, hi = rounds.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (rounds[mid]!.startRow <= viewStart + 1) lo = mid + 1;
+    else hi = mid;
   }
-  return active;
+  return Math.max(0, lo - 1);
 }
