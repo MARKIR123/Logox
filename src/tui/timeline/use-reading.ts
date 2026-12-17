@@ -151,7 +151,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     });
   };
   const presentRows = (rows: readonly Row[], streaming = false) => {
-    const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView);
+    const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView, windowColor);
     updateJump?.(current.overlay.unseen);
     transfer(rows, current, selectionInViewport(selectionRange(rows, contentSelection.current), current.start), streaming ? 'stream' : 'manual');
     return current;

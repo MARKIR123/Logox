@@ -6,21 +6,12 @@ import {Box, Text} from 'ink';
 import {mixHex} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import {subscribeTerminalFocus, terminalFocus} from '../terminal/focus.js';
-import {glowStep, type GlowState, type OverlayInfo, type RulePill} from '../timeline/timeline-overlay.js';
+import {glowStep, HALO_WEIGHTS, haloColor, NAV_FADE_MS, type GlowState, type OverlayInfo, type RulePill} from '../timeline/timeline-overlay.js';
 
 /** Fade length: a little slower than a hover so it reads as waking up. */
 export const COMPOSER_FADE_MS = 220;
-const JUMP_FADE_MS = 180;
-/** Ten-cell smooth nonlinear radial falloff weights from nearest to farthest. */
-export const JUMP_HALO_WEIGHTS = [1.00, 0.88, 0.75, 0.61, 0.48, 0.36, 0.25, 0.16, 0.09, 0.04] as const;
-
-/** Actor-colored radial bleed on one composer-rule cell: luminous actor highlight near the button, tapering through the actor hue into `ruleColor`. */
-export function jumpHaloColor(color: string, ruleColor: string, weight: number, glow: number): string {
-  const t = weight * glow;
-  const peak = mixHex(palette.strong, color, 0.38);
-  const body = mixHex(color, ruleColor, Math.min(1, t * 1.6));
-  return mixHex(peak, body, t);
-}
+const JUMP_FADE_MS = NAV_FADE_MS;
+export {HALO_WEIGHTS as JUMP_HALO_WEIGHTS, haloColor as jumpHaloColor};
 
 /** The chrome at fade `level`: `rest` (the theme's hairline grey by default) at 0, the full active `color` at 1. */
 export const fadedColor = (color: string, level: number, rest: string = palette.line): string => mixHex(color, rest, level);
@@ -98,8 +89,8 @@ export function ComposerRule({color, width, active, motion, paintedColor, inset:
   useInsertionEffect(() => {if (paintedColor) paintedColor.current = ruleColor;}, [paintedColor, ruleColor]);
   const flank = (length: number, left: boolean) => {
     if (!glow || !inset || length <= 0) return '─'.repeat(Math.max(0, length));
-    const cells = JUMP_HALO_WEIGHTS.slice(0, length).map((weight, i) =>
-      <Text key={i} color={jumpHaloColor(color, ruleColor, weight, glow)}>─</Text>);
+    const cells = HALO_WEIGHTS.slice(0, length).map((weight, i) =>
+      <Text key={i} color={haloColor(color, ruleColor, weight, glow)}>─</Text>);
     const plain = '─'.repeat(length - cells.length);
     return left ? <>{plain}{cells.reverse()}</> : <>{cells}{plain}</>;
   };

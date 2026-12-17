@@ -551,7 +551,7 @@ export class TerminalPlane {
       if (!glow) return raw;
       let level = levels.get(glow.id);
       if (level === undefined) {
-        const step = glowStep(this.glows.get(glow.id), hoveredId === glow.id, this.clock, motion);
+        const step = glowStep(this.glows.get(glow.id), hoveredId === glow.id, this.clock, motion, glow.fadeMs);
         next.set(glow.id, step.state); busy ||= step.busy; level = step.level; levels.set(glow.id, level);
       }
       const segments = glow.paint(level);

@@ -8,7 +8,7 @@ import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {viewport, type Anchor} from '../src/tui/timeline/viewport.js';
 import {actionAt, type SceneRow} from '../src/tui/timeline/scene.js';
 import {clickTimeline} from '../src/tui/timeline/timeline-click.js';
-import {FADE_MS, STICKY_ID, glowStep, overlayView, rulePill, scrolledUp, stickyIndex, timelineView, unseenCount} from '../src/tui/timeline/timeline-overlay.js';
+import {FADE_MS, HALO_WEIGHTS, NAV_FADE_MS, STICKY_ID, STICKY_RULE_MIN_HEIGHT, glowStep, haloColor, overlayView, rulePill, scrolledUp, stickyIndex, timelineView, unseenCount} from '../src/tui/timeline/timeline-overlay.js';
 import {encodeRow, TerminalPlane} from '../src/tui/terminal/terminal-plane.js';
 import {App} from '../src/tui/app.js';
 import {mixHex, palette} from '../src/tui/appearance/theme.js';
@@ -116,7 +116,19 @@ test('the sticky header pins the user message that began the exchange being read
   assert.match(sticky, /First question about the parser/);
   assert.match(sticky, /◈ Logox +↑ Jump\s*$/);
   assert.equal(stringWidthOf(sticky), width, 'a full-width row');
-  assert.equal(view.rows[1], viewport(rows, height, at(rows, mid, height)).rows[1], 'only the top row is covered');
+  assert.ok((view.rows[0] as SceneRow).segments!.every(s => !s.bg), 'sticky turn header is zero-fill');
+  const rule = view.rows[1] as SceneRow;
+  assert.equal(strip(encodeRow(rule, 1, null, width)), '─'.repeat(width), 'height >= 14 draws the bottom hairline');
+  assert.equal(rule.noSelect, true);
+  assert.equal(rule.hover, undefined);
+  assert.ok(rule.segments!.every(s => !s.bg && s.color === palette.line), 'resting hairline is quiet palette.line with zero fill');
+  assert.equal(view.rows[2], viewport(rows, height, at(rows, mid, height)).rows[2], 'rows below the sticky header and hairline stay untouched');
+  // Ultra-short viewport (< 14 rows): degrades cleanly to 1 row without the hairline.
+  const shortHeight = STICKY_RULE_MIN_HEIGHT - 1;
+  const shortView = overlayView({rows, height: shortHeight, width, anchor: at(rows, mid, shortHeight)});
+  assert.equal(shortView.overlay.sticky, first);
+  assert.ok((shortView.rows[0] as SceneRow).segments!.every(s => !s.bg), 'short sticky header stays zero-fill');
+  assert.equal(shortView.rows[1], viewport(rows, shortHeight, at(rows, mid, shortHeight)).rows[1], 'height < 14 omits the hairline');
   // Past the second message: the pin follows.
   const later = overlayView({rows, height, width, anchor: at(rows, second + 4, height)});
   assert.equal(later.overlay.sticky, second);
@@ -177,33 +189,78 @@ test('the hover fade eases over about 150 ms in a few frames, both ways, and is 
   assert.equal(instant.level, 1); assert.equal(instant.busy, false);
 });
 
-test('the plane repaints the hovered control through the fade and settles on the full colour', async () => {
+test('the plane repaints both sticky rows through the 180 ms zero-fill glow and settles on the actor-colored 10-cell radial halo', async () => {
   const rows = rowsOf(conversation()), height = 20, width = 80;
-  const view = overlayView({rows, height, width, anchor: at(rows, 8, height)});
+  const accent = palette.accent;
+  const view = overlayView({rows, height, width, anchor: at(rows, 8, height), windowColor: accent});
   const writes: string[] = [];
   const plane = new TerminalPlane(text => writes.push(text));
   plane.afterInkWrite('\x1b[?1049h');
   const frame = (hovered: string | null, motion = true) => ({rows: view.rows, start: view.start, width, height, selection: null, motion, hoveredFoldId: hovered});
-  const middle = 0;
   plane.present(frame(null)); plane.flush();
-  const rest = strip((plane.rows[middle] as SceneRow).segments?.map(s => s.text).join('') ?? '');
+  const headerSegments = () => (plane.rows[0] as SceneRow).segments!;
+  const ruleSegments = () => (plane.rows[1] as SceneRow).segments!;
+  const rest = strip(headerSegments().map(s => s.text).join(''));
   assert.match(rest, /↑ Jump/);
-  const colours = () => (plane.rows[middle] as SceneRow).segments!.map(segment => segment.bg ?? '').join(',');
+  const assertZeroFill = () => {
+    assert.ok(headerSegments().every(s => !s.bg), 'sticky header never carries a background fill');
+    assert.ok(ruleSegments().every(s => !s.bg), 'sticky hairline never carries a background fill');
+  };
+  const ruleCellColors = () => ruleSegments().flatMap(s => [...s.text].map(() => s.color));
+  const colours = () => headerSegments().map(s => `${s.color ?? ''}:${s.bold ? 1 : 0}`).join(',') + '|' + ruleCellColors().join(',');
+  assertZeroFill();
   const restColours = colours();
+  assert.deepEqual(ruleCellColors(), Array(width).fill(palette.line), 'hairline rests at palette.line');
   writes.length = 0;
   plane.present(frame(STICKY_ID));
   const first = colours();
   await waitFor(async () => colours(), value => value !== first, {timeoutMs: 2000, label: 'a fade frame'});
+  assertZeroFill();
   const seen = new Set([first]);
   await waitFor(async () => {seen.add(colours()); return seen.size;}, count => count >= 3, {timeoutMs: 2000, label: 'several fade frames'});
   await waitFor(async () => {const before = colours(); await delay(80); return before === colours();}, same => same, {timeoutMs: 3000, label: 'the fade settles'});
-  assert.notEqual(colours(), restColours, 'the sticky header brightens');
+  assertZeroFill();
+  assert.notEqual(colours(), restColours, 'both sticky rows brighten on hover');
   assert.ok(writes.length >= 3, 'each fade frame is its own write');
+  const peak = mixHex(palette.strong, accent, 0.45);
+  const jumpSeg = headerSegments().find(s => s.text.includes('↑ Jump'));
+  assert.ok(jumpSeg, 'settled ↑ Jump merges at peak highlight');
+  assert.equal(jumpSeg!.color, peak);
+  assert.equal(jumpSeg!.bold, true);
+  // Verify exact 10-cell nonlinear radial halo centered beneath ↑ Jump on Row 1.
+  const jumpStart = width - '↑ Jump'.length - 1;
+  const jumpEnd = width - 1;
+  const center = (jumpStart + jumpEnd - 1) / 2;
+  const expectedRule = Array.from({length: width}, (_, col) => {
+    const dist = Math.floor(Math.abs(col - center));
+    return dist < HALO_WEIGHTS.length ? haloColor(accent, palette.line, HALO_WEIGHTS[dist]!, 1) : palette.line;
+  });
+  assert.deepEqual(ruleCellColors(), expectedRule, 'Row 1 radiates the 10-cell actor-colored halo under ↑ Jump');
+  assert.equal(NAV_FADE_MS, 180);
   plane.present(frame(null));
   await waitFor(async () => colours(), value => value === restColours, {timeoutMs: 3000, label: 'fades back'});
+  assertZeroFill();
   plane.present(frame(STICKY_ID, false));
-  assert.notEqual(colours(), restColours, 'without motion the hover applies at once');
+  assertZeroFill();
+  assert.deepEqual(ruleCellColors(), expectedRule, 'without motion both sticky rows apply hover immediately');
   plane.dispose();
+});
+
+test('expanded chat block pinned foldStickyRow keeps its expanded background tint and single-row footprint', () => {
+  const store = new RuntimeStore();
+  store.activities.create({sessionId: 's', activityId: 'a', ownerId: 'kalon', kind: 'actor', title: 'Check peer', status: 'running', stage: 'x', detail: ''});
+  store.message('s', 'kalon', 'user', 'Check the peer message', {activityId: 'a', inputKind: 'director', source: 'logox'});
+  store.message('s', 'kalon', 'user', '[Message from techne]\n' + lines('Detailed peer update', 16), {activityId: 'a', inputKind: 'collaboration', source: 'techne'});
+  const snap = store.getSnapshot();
+  const peerMsg = snap.messages.find(m => m.inputKind === 'collaboration')!;
+  const rows = buildStageRows(snap, 's', 'kalon', 80, {[peerMsg.id + '-more']: true}, null);
+  const foldHead = rows.findIndex(row => (row as SceneRow).foldHead);
+  assert.ok(foldHead >= 0, 'open peer block marks its foldHead');
+  const view = overlayView({rows, height: 20, width: 80, anchor: {messageId: '__top__', line: foldHead + 4}});
+  assert.equal(view.overlay.sticky, foldHead);
+  const pinned = view.rows[0] as SceneRow;
+  assert.ok(pinned.segments!.every(s => Boolean(s.bg)), 'foldStickyRow preserves expanded background tint');
+  assert.equal(view.rows[1], viewport(rows, 20, {messageId: '__top__', line: foldHead + 4}).rows[1], 'foldStickyRow covers only row 0');
 });
 
 // -- the whole app: End and Enter on an empty composer, the mouse on the pill, the wheel, the sticky header on screen ------------------------------------

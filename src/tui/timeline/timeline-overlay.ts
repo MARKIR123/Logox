@@ -14,6 +14,20 @@ export const JUMP_ID = '__jump_bottom__';
 export const STICKY_ID = '__sticky_message__';
 /** The hover fade lasts this long; the plane steps it on its own clock (about four frames). */
 export const FADE_MS = 150;
+/** Boundary navigation glow & radial color-bleed fade length (sticky turn header + composer jump). */
+export const NAV_FADE_MS = 180;
+/** Minimum viewport height required to draw the sticky turn header's bottom hairline separator. */
+export const STICKY_RULE_MIN_HEIGHT = 14;
+/** Ten-cell smooth nonlinear radial falloff weights from nearest to farthest. */
+export const HALO_WEIGHTS = [1.00, 0.88, 0.75, 0.61, 0.48, 0.36, 0.25, 0.16, 0.09, 0.04] as const;
+
+/** Actor-colored radial bleed on one rule cell: luminous actor highlight near the control, tapering through the actor hue into `ruleColor`. */
+export function haloColor(color: string, ruleColor: string, weight: number, glow: number): string {
+  const t = weight * glow;
+  const peak = mixHex(palette.strong, color, 0.38);
+  const body = mixHex(color, ruleColor, Math.min(1, t * 1.6));
+  return mixHex(peak, body, t);
+}
 
 export interface TimelineView {readonly rows: readonly Row[]; readonly start: number; readonly following: boolean}
 export interface OverlayInfo {
@@ -111,45 +125,82 @@ function messageText(rows: readonly Row[], head: number): string {
   for (let i = head + 1; i < rows.length && rows[i]!.messageId === body && parts.length < 8; i++) parts.push(rows[i]!.text);
   return safeText(parts.join(' ')).replace(/\s+/g, ' ').trim();
 }
-function stickyRow(rows: readonly Row[], head: number, width: number, speaker?: SceneRow): Row {
+function stickyRows(rows: readonly Row[], head: number, width: number, withRule: boolean, speaker?: SceneRow, windowColor?: string): Row[] {
   const header = rows[head] as SceneRow;
-  const tint = header.railColor || palette.user;
   const name = merge(rowSegments(header).filter(segment => segment.text.trim()));
   const jump = '↑ Jump';
   const hint = width >= 48 ? jump : '';
   const actor = speaker && rowSegments(speaker).find(piece => piece.text.trim());
   const glyph = speaker?.railGlyph;
+  const accent = windowColor ? accentFor(windowColor) : (speaker?.railColor || accentFor(undefined));
+  const peak = mixHex(palette.strong, accent, 0.45);
   // Reserve the hint even when hidden so narrowing the window never brings a dropped name back.
   const dockRoom = width - widthOf(name) - stringWidth(railCell(header).text) - stringWidth(jump) - 6;
   // Keep a readable slice of the pinned question before docking the full name or just the glyph.
   const tag = actor && glyph && glyph !== '❯' && glyph !== '»'
     ? [glyph + ' ' + actor.text.trim(), glyph].find(value => stringWidth(value) + 28 <= dockRoom) : undefined;
   const tagWidth = tag ? stringWidth(tag) + 2 : 0;
-  const paint = (level: number): readonly SceneSegment[] => {
-    const bg = mixHex(tint, palette.bg, 0.1 + 0.12 * level);
-    const lead = [railCell(header), ...name].map(segment => ({...segment, bg}));
-    const room = width - widthOf(lead) - 2 - tagWidth - (hint ? stringWidth(hint) + 2 : 0);
-    let text = messageText(rows, head);
-    if (room < 4) text = '';
-    else if (stringWidth(text) > room) {
-      let clipped = '';
-      for (const {segment} of graphemes.segment(text)) {if (stringWidth(clipped + segment) > room - 1) break; clipped += segment;}
-      text = clipped.replace(/\s+$/, '') + '…';
-    }
-    const body: SceneSegment[] = text ? [{text: '  ', bg}, {text, color: mixHex(palette.fg, bg, 0.7 + 0.3 * level), bg}] : [];
-    const used = widthOf(lead) + widthOf(body);
+  const lead = [railCell(header), ...name].map(({bg: _bg, ...segment}) => segment);
+  const room = width - widthOf(lead) - 2 - tagWidth - (hint ? stringWidth(hint) + 2 : 0);
+  let text = messageText(rows, head);
+  if (room < 4) text = '';
+  else if (stringWidth(text) > room) {
+    let clipped = '';
+    for (const {segment} of graphemes.segment(text)) {if (stringWidth(clipped + segment) > room - 1) break; clipped += segment;}
+    text = clipped.replace(/\s+$/, '') + '…';
+  }
+  const leadWidth = widthOf(lead);
+  const bodyWidth = text ? 2 + stringWidth(text) : 0;
+  const used = leadWidth + bodyWidth;
+  const showHint = Boolean(hint && used + tagWidth + stringWidth(hint) + 2 <= width);
+  const hintWidth = showHint ? stringWidth(hint) : 0;
+  const jumpStart = showHint ? width - hintWidth - 1 : -1;
+  const jumpEnd = showHint ? width - 1 : -1;
+
+  const paintHeader = (level: number): readonly SceneSegment[] => {
+    const restBody = mixHex(palette.fg, palette.muted, 0.75);
+    const bodyColor = mixHex(palette.strong, restBody, level);
+    const body: SceneSegment[] = text ? [{text: '  '}, {text, color: bodyColor}] : [];
     const tail: SceneSegment[] = [];
-    if (tag) tail.push({text: tag, color: actor?.color ?? speaker!.railColor, bg, bold: true}, {text: '  ', bg});
-    if (hint && used + tagWidth + stringWidth(hint) + 2 <= width) {
-      tail.push({text: hint, color: mixHex(tint, bg, 0.55 + 0.45 * level), bg, underline: level > 0.5}, {text: ' ', bg});
+    if (tag) tail.push({text: tag, color: actor?.color ?? speaker!.railColor, bold: true}, {text: '  '});
+    if (showHint) {
+      const arrowColor = mixHex(peak, mixHex(accent, palette.bg, 0.72), level);
+      const labelColor = mixHex(peak, palette.muted, level);
+      const bold = level > 0.5;
+      tail.push({text: '↑', color: arrowColor, bold}, {text: ' Jump', color: labelColor, bold}, {text: ' '});
     }
-    return merge([...lead, ...body, {text: ' '.repeat(Math.max(0, width - used - widthOf(tail))), bg}, ...tail]);
+    return merge([...lead, ...body, {text: ' '.repeat(Math.max(0, width - used - widthOf(tail)))}, ...tail]);
   };
-  return {
-    messageId: STICKY_ID, line: 0, text: '', railColor: '', gutterCols: 0, softWrap: false, noSelect: true, tone: 'body',
-    segments: paint(0), hover: {foldId: STICKY_ID, startCol: 0, endCol: width},
-    hits: [{startCol: 0, endCol: width, action: {kind: 'jump_message', value: header.messageId}}], glow: {id: STICKY_ID, paint},
+
+  const headerRow = {
+    messageId: STICKY_ID, line: 0, text: '', railColor: '', gutterCols: 0, softWrap: false, noSelect: true, ownHover: true, tone: 'body',
+    segments: paintHeader(0), hover: {foldId: STICKY_ID, startCol: 0, endCol: width},
+    hits: [{startCol: 0, endCol: width, action: {kind: 'jump_message', value: header.messageId}}],
+    glow: {id: STICKY_ID, fadeMs: NAV_FADE_MS, paint: paintHeader},
   } as SceneRow;
+
+  if (!withRule) return [headerRow];
+
+  const center = showHint ? (jumpStart + jumpEnd - 1) / 2 : Math.max(0, width - 1);
+  const paintRule = (level: number): readonly SceneSegment[] => {
+    if (width <= 0) return [];
+    if (level <= 0) return [{text: '─'.repeat(width), color: palette.line}];
+    const parts: SceneSegment[] = [];
+    for (let col = 0; col < width; col++) {
+      const dist = Math.floor(Math.abs(col - center));
+      const weight = dist < HALO_WEIGHTS.length ? HALO_WEIGHTS[dist]! : 0;
+      parts.push({text: '─', color: weight > 0 ? haloColor(accent, palette.line, weight, level) : palette.line});
+    }
+    return merge(parts);
+  };
+
+  const ruleRow = {
+    messageId: STICKY_ID, line: 1, text: '─'.repeat(Math.max(0, width)), railColor: '', gutterCols: 0, softWrap: false, noSelect: true, ownHover: true, tone: 'body',
+    segments: paintRule(0),
+    glow: {id: STICKY_ID, fadeMs: NAV_FADE_MS, paint: paintRule},
+  } as SceneRow;
+
+  return [headerRow, ruleRow];
 }
 
 /**
@@ -196,9 +247,11 @@ export interface OverlayInput {
   readonly anchor: Anchor | null;
   /** Rows of the list at the moment the person left the bottom (see `unseenCount`); ignored at the bottom. */
   readonly baseline?: number;
+  /** Active window accent color; drives the sticky turn header highlight and hairline radial glow. */
+  readonly windowColor?: string | undefined;
 }
 /** The viewport of the timeline with only the sticky header laid over its visible rows. */
-export function overlayView({rows, height, width, anchor, baseline}: OverlayInput): OverlaidView {
+export function overlayView({rows, height, width, anchor, baseline, windowColor}: OverlayInput): OverlaidView {
   const view = viewport(rows, height, anchor);
   const away = view.start < Math.max(0, rows.length - height);
   // An open block being read pins its own header; otherwise the user message that began the exchange.
@@ -208,16 +261,21 @@ export function overlayView({rows, height, width, anchor, baseline}: OverlayInpu
   const overlay = away ? {unseen: baseline === undefined ? 0 : unseenCount(rows, baseline)} : {};
   if (head < 0 || height < 3 || !view.rows.length) return {...view, overlay};
   const shown = [...view.rows];
-  shown[0] = fold >= 0 ? foldStickyRow(rows, fold, width) : stickyRow(rows, head, width, active.speaker);
+  if (fold >= 0) {
+    shown[0] = foldStickyRow(rows, fold, width);
+  } else {
+    const pinned = stickyRows(rows, head, width, height >= STICKY_RULE_MIN_HEIGHT && shown.length >= 2, active.speaker, windowColor);
+    shown.splice(0, pinned.length, ...pinned);
+  }
   return {...view, rows: shown, overlay: {...overlay, sticky: head}};
 }
 /** `overlayView` that also keeps the "new below" baseline per window: set while the reading position is at the end. */
-export function timelineView(rows: readonly Row[], height: number, width: number, anchor: Anchor | null, baselines: MutableRefObject<Record<string, number>>, windowId: string): OverlaidView {
+export function timelineView(rows: readonly Row[], height: number, width: number, anchor: Anchor | null, baselines: MutableRefObject<Record<string, number>>, windowId: string, windowColor?: string): OverlaidView {
   const view = viewport(rows, height, anchor);
   const away = view.start < Math.max(0, rows.length - height);
   const known = baselines.current[windowId];
   if (!away || known === undefined) baselines.current[windowId] = rows.length;
-  return overlayView({rows, height, width, anchor, ...(away && known !== undefined ? {baseline: Math.min(known, rows.length)} : {})});
+  return overlayView({rows, height, width, anchor, windowColor, ...(away && known !== undefined ? {baseline: Math.min(known, rows.length)} : {})});
 }
 
 // ---------- the hover fade ------------------------------------------------------------------------------------------------------------

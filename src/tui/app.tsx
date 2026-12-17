@@ -607,8 +607,8 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     // The stage validates the window and width. Keep the streamed count with its
     // viewport unless the reader has moved since that frame was presented.
     if (delivered?.rows === messageRows && delivered.height === timelineHeight && delivered.anchor === anchor) return delivered.view;
-    return timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView);
-  }, [messageRows, timelineHeight, timelineWidth, anchor, currentView]);
+    return timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView, windowColor);
+  }, [messageRows, timelineHeight, timelineWidth, anchor, currentView, windowColor]);
   const [jump] = useState(ruleInset);
   const jumpRuleWidth = planSidebar.docked ? paneWidth : width;
   const perchX = theater.perchArea?.x;
