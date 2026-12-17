@@ -78,6 +78,24 @@ function render(before: PlaneFrame | undefined, after: PlaneFrame) {
   } finally {plane.dispose(); screen.destroy();}
 }
 
+test('manual scroll supersedes a pending stream frame and coalesces consecutive inputs', async () => {
+  const writes: string[] = [];
+  const plane = new TerminalPlane(chunk => {writes.push(chunk);});
+  try {
+    plane.afterInkWrite('\x1b[?1049h');
+    plane.present(frame(0, 6));
+    plane.flush();
+    writes.length = 0;
+    plane.present(frame(1, 6));
+    plane.present({...frame(3, 6), streaming: false}, true);
+    plane.present({...frame(7, 6), streaming: false}, true);
+    assert.equal(writes.length, 0);
+    await Promise.resolve();
+    assert.equal(writes.length, 1);
+    assert.equal(plane.rows[0]?.messageId, '7');
+  } finally {plane.dispose();}
+});
+
 test('stream scroll repairs edited text and full-width columns without moving the composer', () => {
   for (const delta of [1, 2]) {
     const next = frame(delta, 9);

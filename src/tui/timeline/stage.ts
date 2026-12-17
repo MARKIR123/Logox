@@ -982,8 +982,8 @@ export function buildStageDocument(...args: [...StageArgs, previous?: RowDocumen
       }
       if (changed) {
         old.plan.refresh?.(hovered);
-        previous.rescaleForWidth(width);
-        if (old.rev !== rev) previous.clearMaterialized();
+        if (old.width !== width) previous.rescaleForWidth(width);
+        else if (old.rev !== rev) previous.invalidateAppearance();
         else if (old.hovered !== hovered) {
           for (const id of [old.hovered, hovered]) {
             if (!id) continue;

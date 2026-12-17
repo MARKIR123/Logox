@@ -166,7 +166,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
       focus: focused,
       ...(source === 'stream' ? {streaming: true} : {}),
       ...welcomePlane,
-    });
+    }, source === 'manual');
   };
   const position = useRef<{rows: RowSource; revision: number; anchor: Anchor | null; height: number; start: number} | null>(null);
   const remember = (rows: RowSource, current: OverlaidView) => {

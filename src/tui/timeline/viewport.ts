@@ -153,9 +153,10 @@ export function viewport(rows: RowSource, height: number, anchor: Anchor | null)
   let start = top ? Math.max(0, Math.min(maxStart, anchor.line)) :
     hit < 0 ? maxStart : Math.max(0, hit - (anchor?.screenOffset ?? 0));
   if (rows instanceof RowDocument) {
-    if (top || hit >= 0) start += rows.materializeWindow(start, height);
+    const overscan = rows.viewportOverscan();
+    if (top || hit >= 0) start += rows.materializeWindow(start, height, overscan);
     if ((!top && hit < 0) || start + height >= rows.length) {
-      rows.materializeWindow(rows.length, 0, height + 80);
+      rows.materializeWindow(rows.length, 0, height + overscan);
       start = Math.max(0, rows.length - height);
     }
     return {rows: rows.sliceRows(start, height), start, following: !anchor};

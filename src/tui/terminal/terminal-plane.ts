@@ -116,6 +116,12 @@ function clipEncoded(text: string, width: number): string {
       result += token[0]; used += token[0].length;
       continue;
     }
+    // Wrapped runs normally fit. Segment only the one that crosses the edge.
+    const cells = stringWidth(token[0]);
+    if (used + cells <= width) {
+      result += token[0]; used += cells;
+      continue;
+    }
     for (const {segment} of graphemes.segment(token[0])) {
       const size = glyphWidth(segment);
       if (used + size > width) return result + reset;
@@ -130,11 +136,11 @@ export function encodeSide(segments: readonly SideSegment[] | undefined, now: nu
   const fillBg = canvasBg();
   return segments.map(segment => styled(segment.clock === undefined ? segment : {...segment, text: formatClock(now - segment.clock).padEnd(segment.text.length)}, palette.fg, fillBg)).join('') + reset;
 }
-const encoded = new WeakMap<Row, {revision: number; width: number; text: string}>();
+const encoded = new WeakMap<Row, {revision: number; width: number; focus: number; text: string}>();
 export function encodeRow(raw: Row, index: number, selection: SelectionRange | null, width = Infinity, isHovered = false, railFocus = 0): string {
   const bounds = rowSelectionBounds(raw, index, selection);
-  const cacheable = !bounds && !isHovered && railFocus === 0;
-  if (cacheable) {const known = encoded.get(raw); if (known?.width === width && known.revision === themeRevision()) return known.text;}
+  const cacheable = !bounds && !isHovered;
+  if (cacheable) {const known = encoded.get(raw); if (known?.width === width && known.focus === railFocus && known.revision === themeRevision()) return known.text;}
   const row = raw as SceneRow;
   const fillBg = canvasBg();
   // A top-level chat block's band (`SceneRow.band`) covers the rail cell too; the segments carry the rest of it (`presentedSegments`).
@@ -142,7 +148,7 @@ export function encodeRow(raw: Row, index: number, selection: SelectionRange | n
   const rail = row.gutterCols > 0 ? styled(railCell(row, railFocus), undefined, railBg) : '';
   const body = presentedSegments(row, index, selection, isHovered).map(segment => styled(segment, palette.fg, row.bg ?? fillBg)).join('');
   const result = clipEncoded(rail + body + reset, width);
-  if (cacheable) encoded.set(raw, {revision: themeRevision(), width, text: result});
+  if (cacheable) encoded.set(raw, {revision: themeRevision(), width, focus: railFocus, text: result});
   return result;
 }
 
@@ -331,6 +337,8 @@ export class TerminalPlane {
 
   /** Resize and clear can drop the frame independently of a React commit. */
   get hasFrame(): boolean {return this.frame !== undefined;}
+  /** Output barriers need only a pending transfer. Clock ticks schedule their own paints. */
+  flushPending(): void {if (this.queued || this.timer) this.flush();}
   get rows(): readonly Row[] {return this.displayedRows;}
   get time(): number {return this.clock;}
   /** Effective vertical row count the scroller currently occupies (bounded strictly inside timeline viewport rows). */
@@ -350,7 +358,7 @@ export class TerminalPlane {
     this.write('\x1b[?2026h\x1b7\x1b[' + (y + 1) + ';1H' + reset + rgb(canvasBg(), true) + '\x1b[2K' + status + '\x1b8\x1b[?2026l');
   }
   noteInput(): void {this.lastInputAt = performance.now(); this.flushInput?.();}
-  present(frame: PlaneFrame): void {
+  present(frame: PlaneFrame, manual = false): void {
     if (frame.streaming) this.lastStreamAt = performance.now();
     else this.lastPerchAt = -Infinity;
     // A dock changing height leaves the ledge fixed. Ink replaces the rows it takes over
@@ -368,8 +376,12 @@ export class TerminalPlane {
       this.flush();
       return;
     }
+    // A wheel or page key should not queue behind an animation or a stream.
+    // Keep coalescing a burst of input into one paint at the end of this turn.
+    const scrolling = manual && prev?.start !== frame.start;
+    if (scrolling && this.timer) {clearTimeout(this.timer); this.timer = undefined;}
     if (this.timer || this.queued || !this.active || this.closed || this.outputHeld) return;
-    const wait = 16 - (performance.now() - this.lastPaint);
+    const wait = scrolling ? 0 : 16 - (performance.now() - this.lastPaint);
     if (wait <= 0) {
       this.queued = true;
       queueMicrotask(() => {if (this.queued) this.flush();});

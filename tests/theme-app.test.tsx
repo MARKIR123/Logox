@@ -8,6 +8,7 @@ import {App} from '../src/tui/app.js';
 import {TerminalPlaneContext} from '../src/tui/terminal/terminal.js';
 import {TerminalPlane, type PlaneFrame} from '../src/tui/terminal/terminal-plane.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
+import {RowDocument} from '../src/tui/timeline/row-document.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {builtinActors} from '../src/actors/builtins.js';
 import {applyTheme, palette} from '../src/config/theme-palette.js';
@@ -63,7 +64,8 @@ test('typing keeps the direct streaming frame until a layout change needs a fres
   }
 });
 
-test('a live theme change updates the Logox title, composer and footer with stable runtime data', async () => {
+test('a live theme change updates the Logox title, composer and footer with stable runtime data', async t => {
+  const repaint = t.mock.method(RowDocument.prototype, 'invalidateAppearance');
   const previous = {...palette}, input = new Input(), output = new TerminalScreen(), plane = new CapturedPlane();
   const previousChalkLevel = chalk.level;
   const store = new RuntimeStore();
@@ -108,6 +110,7 @@ test('a live theme change updates the Logox title, composer and footer with stab
     });
     await act(async () => {await instance!.waitUntilRenderFlush();});
     assert.equal(store.getSnapshot(), snapshot, 'No message or runtime change triggers this refresh');
+    assert.equal(repaint.mock.callCount(), 1, 'a mounted actor view repaints its existing document');
     assert.equal(color(), '#445566');
     assertAccent('#e8b476');
   } finally {

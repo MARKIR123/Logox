@@ -194,7 +194,7 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
   const themeRev = useSyncExternalStore(subscribeTheme, themeRevision);
   const themeVersion = themeRev * 1000 + userLabelRevision() + uiSettingsRevision() * 1e9 + imageVersion * 1e12;
   const definitions = getActors?.();
-  const rolesCache = useRef<{key: string; activities: typeof snapshot.activities; themeVersion: number; roles: ActorStyles} | null>(null);
+  const rolesCache = useRef<{key: string; activities: typeof snapshot.activities; roles: ActorStyles} | null>(null);
   const roles = useMemo<ActorStyles>(() => {
     if (!definitions) return cast;
     let key = '';
@@ -203,15 +203,15 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
       key += `${d.id}\0${d.symbol}\0${d.name}\0${d.title ?? ''}\0${d.color ?? ''}\n`;
     }
     const prev = rolesCache.current;
-    if (prev && prev.key === key && prev.activities === snapshot.activities && prev.themeVersion === themeVersion) {
+    if (prev && prev.key === key && prev.activities === snapshot.activities) {
       return prev.roles;
     }
     const next: Record<string, ActorStyle> = Object.fromEntries(definitions.map(role => [role.id, role]));
     for (const activity of snapshot.activities) if (activity.kind === 'actor' && !next[activity.ownerId])
-      next[activity.ownerId] = {symbol: '◇', name: activity.ownerId, title: 'Past role', color: palette.accent};
-    rolesCache.current = {key, activities: snapshot.activities, themeVersion, roles: next};
+      next[activity.ownerId] = {symbol: '◇', name: activity.ownerId, title: 'Past role', get color() {return palette.accent;}};
+    rolesCache.current = {key, activities: snapshot.activities, roles: next};
     return next;
-  }, [definitions, snapshot.activities, themeVersion]);
+  }, [definitions, snapshot.activities]);
   const loginState = useSyncExternalStore(authentication?.subscribe ?? noLoginSubscription, authentication?.getSnapshot ?? noLoginSnapshot);
   const loginFolded = loginState?.phase === 'wizard' && Boolean(loginState.collapsed);
   const layout = useSyncExternalStore(statusbar?.subscribe ?? noLoginSubscription, statusbar?.getSnapshot ?? noLoginSnapshot);
@@ -438,7 +438,8 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     return getStatus(currentView);
   }, [getStatus, currentView, structureRev, themeVersion, footerClock]);
   useFooterClock(Boolean(cachedStageStatus?.cache) && Boolean(layout?.modules.some(module => module.id === 'cache' && module.enabled)), setFooterClock);
-  const statusLeft = statusLeftText({notice, cachedStageStatus, width, layout, demoScene, own, currentView, roles, request, scenario, pending, activities, scene});
+  // A live status is already laid out below at the actual width left by the pills.
+  const statusLeft = cachedStageStatus ? notice : statusLeftText({notice, cachedStageStatus, width, layout, demoScene, own, currentView, roles, request, scenario, pending, activities, scene});
   const statusLeftColor = notice
     ? windowAccent(currentView, ownerColor(currentView, roles))
     : own
@@ -562,7 +563,16 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
   useEffect(() => {setHoveredStageActor(null);}, [theater.top, theater.full, theaterGraphics, theaterSize, paneWidth, currentView, sessionId]);
   // Hand the last direct paint to the next React commit only. A later stream
   // can replace it between render and commit, so clear only the frame we saw.
+  // Both direct stream paints and React commits use the same per-window document.
+  // Keep inactive views weakly owned by their snapshot, never by width or palette.
+  const stageDocuments = useMemo(() => new WeakMap<typeof snapshot, Map<string, RowDocument>>(), [sessionId, store]);
   const stageDocument = useRef<RowDocument | undefined>(undefined);
+  const rememberDocument = (source: typeof snapshot, id: string, doc: RowDocument) => {
+    let views = stageDocuments.get(source);
+    if (!views) stageDocuments.set(source, views = new Map());
+    views.set(id, doc);
+    stageDocument.current = doc;
+  };
   const streamFrame = useRef<{
     rows: RowDocument;
     revision: number;
@@ -583,8 +593,8 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
       if (demoScene) return buildDemoSceneRows(scene, w, hoveredFoldId);
       if (stage) {
         const doc = buildStageDocument(liveSnapshot, sessionId, currentView, w, sceneUi.folds, hoveredFoldId,
-          responses, roles, stageControls, stageDocument.current, delivered?.rows);
-        stageDocument.current = doc;
+          responses, roles, stageControls, stageDocuments.get(liveSnapshot)?.get(currentView) ?? stageDocument.current, delivered?.rows);
+        rememberDocument(liveSnapshot, currentView, doc);
         // Near the overflow threshold, measure enough content to decide the gutter.
         if (doc.blocks.length <= timelineHeight + 1) doc.materializeWindow(doc.length, 0, timelineHeight + 1);
         return doc;
@@ -967,14 +977,14 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
       const deps = streamSyncRef.current;
       if (deps.timelineHeight <= 0) return; // The next visible commit reads the latest stream snapshot.
       const nextRows = buildStageDocument(latest, deps.sessionId, deps.currentView, deps.timelineWidth, deps.folds, deps.hoveredFoldId, deps.responses, deps.roles, deps.stageControls, stageDocument.current);
-      stageDocument.current = nextRows;
+      rememberDocument(latest, deps.currentView, nextRows);
       const nextView = deps.pushStreamRows(nextRows);
       streamFrame.current = {rows: nextRows, revision: nextRows.revision, height: deps.timelineHeight, anchor: anchors.current[deps.currentView] ?? null, view: nextView};
       if (shellRef.current) {
         shellRef.current = {...shellRef.current, messageRows: nextRows, view: nextView};
       }
     });
-  }, [store, directPlaneStream]);
+  }, [store, directPlaneStream, stageDocuments]);
 
   const bg = canvasBg();
   const overlay = overlayPage(shell);

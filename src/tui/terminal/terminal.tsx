@@ -40,6 +40,8 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
     get columns(): number {return terminal.columns ?? 80;}
     get rows(): number {return terminal.rows ?? 24;}
     override _write(chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null) => void): void {
+      // Ink uses a zero-length write as a completion barrier. It damages no cells.
+      if (!chunk.length) {done(); return;}
       const text = chunk.toString();
       if (text.includes('\x1b[?2026h') && !this.batch) {this.batch = []; plane.beginOutput();}
       if (this.batch) {
@@ -121,7 +123,7 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
   return {...ink, rerender: content => ink.rerender(wrap(content)), unmount: () => {cleanup(); ink.unmount();},
     clear: () => {plane.hide(); ink.clear();}, waitUntilExit: () => exited,
     waitUntilRenderFlush: async () => {
-      await ink.waitUntilRenderFlush(); plane.flush();
+      await ink.waitUntilRenderFlush(); plane.flushPending();
       await new Promise<void>((resolve, reject) => terminal.write('', error => error ? reject(error) : resolve()));
     }};
 }

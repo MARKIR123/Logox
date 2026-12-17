@@ -22,10 +22,9 @@
  * Geometry: column 0 is the border (`sidebar-frame.ts`), the content starts at column 2. Rows: header (the act header, then a rule), the body, footer (a rule,
  * then `◀ ▶ · selected / total · elapsed · member filter`; with the stage `● Live` and the member filter). A screen too short for both drops the rules.
  */
-import stringWidth from 'string-width';
-import {actIndexAt, actModel, actProgress, actStatus, sceneAt, finalScene, plannedWork, type ActModel, type ActStatus, type Scene} from '../../runtime/team-acts.js';
+import {actIndexAt, actModel, actProgress, actStatus, sceneAt, eventsOfAct, plannedWork, type ActModel, type ActStatus, type Scene} from '../../runtime/team-acts.js';
 import {involves, teamMembers, type TeamEvent, type TeamStatus} from '../../runtime/team-events.js';
-import type {StageSnapshot} from '../../runtime/team-stage.js';
+import {stageAt, type StageSnapshot} from '../../runtime/team-stage.js';
 import {faintColor, frameColor} from '../appearance/colors.js';
 import {accentFor} from '../appearance/accent.js';
 import {ruleRow} from '../components/rule-row.js';
@@ -36,7 +35,7 @@ import {lerpColor} from './hover-fade.js';
 import {SELECT_BLANK, SELECT_LEAD} from '../appearance/selection.js';
 import {meterBarSegments} from '../components/meter-bar.js';
 import {CONTENT_X, DOUBLE_CLICK_MS, sideLine, toneColor} from './sidebar-frame.js';
-import {clipEllipsis, segmenter as graphemes} from '../terminal/text.js';
+import {clipEllipsis, displayWidth as stringWidth, segmenter as graphemes} from '../terminal/text.js';
 import {FEED_MIN, STAGE_FULL_MIN, STRIP_MIN, buildStage, controlsRow, nextSpeed, pulseAt, reserveFor, scrubPosition, stageHeight, stripRow, type ControlsRow, type Reserve, type StageBox, type StageCell,
   type StageLabeler, type StagePlan, type StageRow} from './team-stage.js';
 
@@ -225,17 +224,25 @@ export function teamGeometry(height: number, stage: {readonly rows: number; read
 }
 const stubLabel: StageLabeler = id => ({symbol: '◇', name: id});
 interface Metrics {readonly reserve: Reserve; readonly height: number}
-const metrics = new WeakMap<ActModel, Map<number, Metrics>>();
-/** What every act of the stream reserves and the rows of the tallest scene at `width` (memoised per model and width): the stage keeps one height for the whole replay. */
+const metrics = new WeakMap<ActModel, {reserve: Reserve; scenes: StageSnapshot[]; widths: Map<number, Metrics>}>();
+/** Cards and wait labels do not affect geometry. Once vertical space is reserved,
+ * only the number of actors determines how each scene wraps at a new width. */
 function metricsFor(model: ActModel, width: number): Metrics {
-  let byWidth = metrics.get(model);
-  if (!byWidth) {byWidth = new Map(); metrics.set(model, byWidth);}
-  let known = byWidth.get(width);
-  if (!known) {
-    const finals = Array.from({length: Math.max(1, model.acts.length)}, (_, act) => finalScene(model, act));
+  let cached = metrics.get(model);
+  if (!cached) {
+    const finals = Array.from({length: Math.max(1, model.acts.length)}, (_, act) => {
+      const events = eventsOfAct(model, act);
+      return stageAt(events, events.length - 1);
+    });
     const reserve = reserveFor(finals, plannedWork(model));
-    known = {reserve, height: stageHeight(finals, reserve, width, stubLabel)};
-    byWidth.set(width, known);
+    const scenes = [...new Map(finals.map(scene => [scene.actors.length, scene])).values()];
+    cached = {reserve, scenes, widths: new Map()};
+    metrics.set(model, cached);
+  }
+  let known = cached.widths.get(width);
+  if (!known) {
+    known = {reserve: cached.reserve, height: stageHeight(cached.scenes, cached.reserve, width, stubLabel)};
+    cached.widths.set(width, known);
   }
   return known;
 }

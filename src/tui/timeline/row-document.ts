@@ -133,6 +133,7 @@ export class RowDocument {
   /** Earliest block whose content grew since the reader followed the end. */
   changedFrom = Infinity;
   private readonly cache = new Map<number, readonly SceneRow[]>();
+  private repaint = false;
   readonly bit: FenwickTree;
   get blocks(): readonly TimelineBlock[] {return this.items;}
   get blockByMessageId(): ReadonlyMap<string, number> {return this.first;}
@@ -209,6 +210,18 @@ export class RowDocument {
     this.revision++;
   }
 
+  /** Colour changes preserve geometry, so only redraw the visible cells on this frame. */
+  invalidateAppearance() {
+    this.clearMaterialized();
+    this.repaint = true;
+  }
+
+  viewportOverscan() {
+    const rows = this.repaint ? 0 : 80;
+    this.repaint = false;
+    return rows;
+  }
+
   /** Nested controls keep their originating block even after LRU eviction. */
   blockFor(id: string) {return this.first.get(id) ?? this.aliases.get(id);}
 
@@ -270,6 +283,7 @@ export class RowDocument {
     if (nextWidth === this.width) return;
     this.bit.rescale(this.width / nextWidth);
     this.width = nextWidth;
+    this.repaint = false;
     this.clearMaterialized();
   }
 

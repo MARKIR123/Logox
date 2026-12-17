@@ -5,7 +5,7 @@
  * Geometry: column 0 is the border and resize handle (`│`, accent while the sidebar has the keyboard or the pointer is on it), column 1 a space, the content
  * starts at column 2.
  */
-import stringWidth from 'string-width';
+import {displayWidth as stringWidth} from '../terminal/text.js';
 import {faintColor} from '../appearance/colors.js';
 import {accentFor} from '../appearance/accent.js';
 import {palette} from '../appearance/theme.js';

@@ -196,6 +196,22 @@ test('a distant anchored window keeps the same text through resize without layin
     assert.ok(doc.materializedCount <= 300);
     assert.equal(doc.blocks[doc.blockByMessageId.get(ids[300]!)!]!.measuredHeight, undefined);
   }
+  const heights = doc.blocks.map((_, i) => doc.bit.prefixSum(i + 1));
+  const blocks = doc.blocks;
+  try {
+    applyThemePreset('tokyo-night');
+    const recolored = buildStageDocument(snapshot, session, 'logox', 140, {}, null, undefined, undefined, undefined, doc);
+    assert.equal(recolored, doc);
+    assert.equal(recolored.blocks, blocks);
+    assert.equal(doc.materializedCount, 0);
+    assert.deepEqual(doc.blocks.map((_, i) => doc.bit.prefixSum(i + 1)), heights);
+    const view = viewport(doc, 25, anchor);
+    assert.equal(view.rows[0]?.text, 'Result 1200');
+    assert.equal(view.rows.length, 25);
+    assert.ok(doc.materializedCount <= 25, 'palette changes paint just the visible window');
+  } finally {
+    applyThemePreset('logox-dark');
+  }
 });
 
 test('multi-width golden equivalence: cold, warm, theme-switch, and streamed renders produce byte-identical frames', () => {
