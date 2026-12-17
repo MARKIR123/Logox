@@ -3,7 +3,7 @@
 // Usage:
 //   npm run perf                           # run all suites
 //   npm run perf -- --quick                # fewer iterations for fast local iteration
-//   npm run perf -- --suite startup        # startup | render | interaction | restore | all
+//   npm run perf -- --suite startup        # startup | render | interaction | restore | multi-session | all
 //   npm run perf -- --json                 # emit JSON only
 //   npm run perf -- --check                # fail with exit code 1 if any threshold regresses
 import {existsSync} from 'node:fs';
@@ -42,6 +42,12 @@ const THRESHOLDS = {
   'restore:10k-createApp': {max: 2500, unit: 'ms'},
   'restore:10k-to-first-frame': {max: 4500, unit: 'ms'},
   'restore:10k-stream-flush': {max: 50, unit: 'ms'},
+  'multi:S1-input-frame': {max: 16, unit: 'ms', field: 'p95'},
+  'multi:S1-event-loop-p99': {max: 30, unit: 'ms'},
+  'multi:S4-left-frame': {max: 15, unit: 'ms'},
+  'multi:S4-right-cold': {max: 120, unit: 'ms'},
+  'multi:S4-right-warm': {max: 30, unit: 'ms'},
+  'multi:S5-switch-frame': {max: 100, unit: 'ms'},
   'idle:cpu-theater-off': {max: 1.0, unit: '%'},
 };
 
@@ -79,6 +85,12 @@ if (suite === 'all' || suite === 'restore') {
   await runSuite('restore', () => runRestoreMemoryBench({quick}));
 }
 
+if (suite === 'all' || suite === 'multi-session') {
+  const {runMultiSessionBench, multiSessionDuration} = await import('./bench-multi-session.mjs');
+  await runSuite('multi-session', () => runMultiSessionBench({durationMs: multiSessionDuration(args),
+    progress: message => {if (!jsonOnly) process.stderr.write('[multi] ' + message + '\n');}}));
+}
+
 if (outFile) {
   await mkdir(dirname(outFile), {recursive: true});
   await writeFile(outFile, JSON.stringify(report, null, 2) + '\n', 'utf8');
@@ -93,6 +105,10 @@ if (jsonOnly) {
   console.log('|---|---:|---:|---:|---:|');
   for (const [name, m] of Object.entries(report.metrics)) {
     console.log(`| ${name} | ${m.p50} ${m.unit} | ${m.p95} ${m.unit} | ${m.max} ${m.unit} | ${m.count} |`);
+  }
+  if (report.suites['multi-session']) {
+    const {details} = report.suites['multi-session'];
+    console.log('Multi-session load: ' + details.durationMs + ' ms, input frame p99=' + report.metrics['multi:S1-input-frame'].p99 + ' ms');
   }
   if (report.suites.startup?.importAudit) {
     const a = report.suites.startup.importAudit;
@@ -117,10 +133,13 @@ if (checkMode) {
   for (const [name, limit] of Object.entries(THRESHOLDS)) {
     const measured = report.metrics[name];
     if (!measured) continue;
-    if (measured.p50 > limit.max) {
-      failures.push(`${name}: p50=${measured.p50} ${limit.unit} > ${limit.max} ${limit.unit}`);
+    const field = limit.field ?? 'p50';
+    if (measured[field] > limit.max) {
+      failures.push(`${name}: ${field}=${measured[field]} ${limit.unit} > ${limit.max} ${limit.unit}`);
     }
   }
+  const frame = report.metrics['multi:S1-input-frame'];
+  if (frame?.p99 > 33) failures.push('multi:S1-input-frame: p99=' + frame.p99 + ' ms > 33 ms');
   const audit = report.suites.startup?.importAudit;
   if (audit && audit.eagerDistSharePct > 5) {
     failures.push(`startup:eagerDistSharePct: ${audit.eagerDistSharePct}% > 5%`);
