@@ -1,0 +1,108 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {FenwickTree, MAX_MATERIALIZED_BLOCKS, RowDocument, type TimelineBlock} from '../src/tui/timeline/row-document.js';
+import type {SceneRow} from '../src/tui/timeline/scene.js';
+
+test('binary lifting inverts every prefix across zero heights, updates, truncate and growth', () => {
+  let seed = 83417;
+  const random = (n: number) => {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    return seed % n;
+  };
+  const heights = Array.from({length: 10_000}, () => random(12));
+  const tree = new FenwickTree(heights);
+  function verify() {
+    let y = 0;
+    assert.equal(tree.length, heights.length);
+    for (const [i, height] of heights.entries()) {
+      assert.equal(tree.heightAt(i), height);
+      assert.equal(tree.prefixSum(i), y);
+      for (let offset = 0; offset < height; offset++) {
+        const hit = tree.blockAtRow(y++);
+        assert.equal(hit.blockIndex, i);
+        assert.equal(hit.offsetInBlock, offset);
+      }
+    }
+    assert.equal(tree.totalHeight(), y);
+    assert.deepEqual(tree.blockAtRow(y), {blockIndex: heights.length, offsetInBlock: 0});
+  }
+  verify();
+  for (let k = 0; k < 30_000; k++) {
+    const i = random(heights.length);
+    tree.setHeight(i, heights[i] = random(15));
+  }
+  verify();
+  tree.truncate(heights.length = 8134);
+  tree.grow(10_200, 3);
+  while (heights.length < tree.length) heights.push(3);
+  verify();
+  heights.length = 0;
+  tree.reset(heights);
+  verify();
+  tree.grow(25, 1);
+  heights.push(...Array(25).fill(1));
+  tree.reset(heights);
+  verify();
+});
+
+function block(i: number, draw: (i: number, width: number) => number): TimelineBlock {
+  return {
+    id: String(i), messageId: String(i >> 1), roundIndex: Math.floor(i / 10), turnStart: i % 10 === 0, estimatedHeight: 1,
+    materialize: width => Array.from({length: draw(i, width)}, (_, line): SceneRow => ({
+      messageId: String(i >> 1), line, text: String(i), tone: 'body', railColor: '', gutterCols: 0, softWrap: false, noSelect: false,
+    })),
+  };
+}
+
+test('20k blocks draw just the window, reuse overlaps, evict old rows and rescale without layout', t => {
+  const calls: number[] = [];
+  const doc = new RowDocument(Array.from({length: 20_000}, (_, i) => block(i, (index, width) => {
+    calls.push(index);
+    return 120 / width;
+  })), 120);
+  assert.equal(doc.blockByMessageId.get('5000'), 10_000);
+  assert.equal(doc.lastBlockByMessageId.get('5000'), 10_001);
+  assert.equal(doc.roundStartBlocks[1000], 10_000);
+  assert.equal(doc.materializeWindow(10_000, 40), 0);
+  assert.deepEqual(calls.sort((a, b) => a - b), Array.from({length: 200}, (_, i) => 9920 + i));
+  assert.equal(doc.sliceRows(10_000, 40).at(-1)?.text, '10039');
+  assert.equal(doc.rowAt(-1), undefined);
+  assert.equal(doc.rowAt(doc.length), undefined);
+  doc.materializeWindow(10_001, 40);
+  assert.equal(calls.length, 201);
+  for (let i = 0; i < 20_000; i += 500) {
+    doc.materializeWindow(i, 40);
+    assert.ok(doc.materializedCount <= MAX_MATERIALIZED_BLOCKS);
+  }
+  assert.equal(doc.materializedCount, 400);
+  calls.length = 0;
+  doc.rowAt(0);
+  assert.deepEqual(calls, [0]);
+  calls.length = 0;
+  const start = performance.now();
+  doc.rescaleForWidth(60);
+  t.diagnostic('20k width rescale in ms: ' + (performance.now() - start).toFixed(3));
+  assert.equal(doc.length, 40_000);
+  assert.equal(doc.materializedCount, 0);
+  assert.equal(calls.length, 0);
+  assert.equal(doc.rowAt(20_001)?.line, 1);
+  assert.deepEqual(calls, [10_000]);
+});
+
+test('height corrections pin the first visible line, including a shrinking overscan and a growing tail', () => {
+  const doc = new RowDocument(Array.from({length: 200}, (_, i) => block(i, () => i === 98 ? 6 : i === 97 ? 0 : 1)), 80);
+  const delta = doc.materializeWindow(100, 5, 10);
+  assert.equal(delta, 4);
+  assert.equal(doc.rowAt(100 + delta)?.text, '100');
+  assert.equal(doc.materializeWindow(104, 5), 0);
+  const first = doc.rowAt(104);
+  doc.replaceTail(199, [block(199, () => 8), block(200, () => 1)]);
+  assert.equal(doc.materializeWindow(doc.length, 0, 10), 7);
+  assert.equal(doc.rowAt(104), first);
+  assert.equal(doc.roundStartBlocks.at(-1), 200);
+  assert.equal(doc.lastBlockByMessageId.get('99'), 199);
+  doc.replaceTail(199, []);
+  assert.equal(doc.roundStartBlocks.at(-1), 190);
+  assert.equal(doc.lastBlockByMessageId.get('99'), 198);
+  assert.equal(doc.blockByMessageId.has('100'), false);
+});
