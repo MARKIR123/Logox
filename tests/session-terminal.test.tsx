@@ -382,13 +382,13 @@ const browser = {current: 'main', selected: 'main', loading: false, workspaces: 
   {key: 'old', name: 'History only · old', state: 'history-only', host: 'cold', running: 0, waiting: 0, pinned: false},
 ]} as const;
 
-async function renderSessions(width: number, height: number, motion = false) {
+async function renderSessions(width: number, height: number, motion = false, rename = false) {
   const input = new Input(), output = new TerminalScreen();
   output.columns = width; output.rows = height;
   const events: string[] = [];
   const handlers = new Set<(event: SgrMouseEvent) => void>();
   const items = [
-    {id: 'a', label: 'Alpha', detail: 'one', editable: true, session: {state: 'approval', running: true}},
+    {id: 'a', label: 'Alpha', detail: 'one', editable: true, session: {state: 'approval', running: true, created: 1}},
     {id: 'b', label: 'Beta', detail: 'two', deletable: true, session: {state: 'history'}},
     {id: 'c', label: 'Gamma', detail: 'three', session: {state: 'open', pinned: true}},
     {id: 'new', label: 'New', session: {state: 'new'}},
@@ -397,6 +397,7 @@ async function renderSessions(width: number, height: number, motion = false) {
   await act(async () => {
     instance = renderTerminal(<MouseHost color={palette.accent} subscribe={handler => {handlers.add(handler); return () => handlers.delete(handler);}}>
       <SessionPicker title="Sessions" width={width} height={height} items={items} browser={browser}
+        {...(rename ? {onRename: (id: string, title: string) => events.push(id + ' ' + title)} : {})}
         onStop={id => events.push('stop ' + id)} onPinWorkspace={() => events.push('pin workspace')}
         onAddWorkspace={path => events.push('add ' + path)} current="a" motion={motion}
         onSelect={id => events.push('open ' + id)} onTogglePin={id => events.push('pin ' + id)} onCancel={() => events.push('close')}
@@ -490,6 +491,21 @@ test('D-pad enters the filtered list, uses single-key row actions and backs out 
     assert.match(ui.frame(), /❯ ● Logox/);
     await ui.key('\x1b[27u');
     assert.equal(ui.events.at(-1), 'close');
+  } finally {await ui.dispose();}
+});
+
+test('rename, cancel and save work from the session footer without opening a row', async () => {
+  const ui = await renderSessions(120, 20, false, true);
+  try {
+    await ui.key('\r');
+    await ui.mouse('press', 'e Rename');
+    await ui.key('Discard');
+    await ui.mouse('press', 'Esc Cancel');
+    assert.match(ui.frame(), /❯ ☆ Alpha/);
+    await ui.mouse('press', 'e Rename');
+    await ui.key('New name');
+    await ui.mouse('press', 'Enter Save');
+    assert.deepEqual(ui.events, ['a New name']);
   } finally {await ui.dispose();}
 });
 
@@ -741,6 +757,13 @@ test('the terminal opens left at 90 columns and edits live and cold titles in pl
   let instance: ReturnType<typeof renderTerminal> | undefined;
   try {
     f.gate.resolve();
+    const dir = join(f.cwd, 'cold'), hub = app.workspaceHub!, open = t.mock.method(ProjectHost, 'open');
+    await mkdir(dir);
+    const cold = await hub.addWorkspace(dir);
+    const manager = await SessionManager.open(dir, {home: f.cwd});
+    await manager.touch('saved', 'Old title');
+    const ledger = new Journal(join(manager.directory, 'sessions'));
+    await ledger.append({version: 1, sessionId: 'saved', ownerId: 'logox', role: 'user', text: 'Old title'});
     await app.submit('Save this session');
     await waitFor(() => app.activeSession().isBusy(), busy => !busy);
     await app.submit('/resume');
@@ -772,13 +795,6 @@ test('the terminal opens left at 90 columns and edits live and cold titles in pl
     assert.match(output.lines[row]!, /❯ ★ 新标题/);
     assert.equal((await app.sessions.info('first'))?.titleSource, 'user');
 
-    const dir = join(f.cwd, 'cold'), hub = app.workspaceHub!, open = t.mock.method(ProjectHost, 'open');
-    await mkdir(dir);
-    const cold = await act(() => hub.addWorkspace(dir));
-    const manager = await SessionManager.open(dir, {home: f.cwd});
-    await manager.touch('saved', 'Old title');
-    const ledger = new Journal(join(manager.directory, 'sessions'));
-    await ledger.append({version: 1, sessionId: 'saved', ownerId: 'logox', role: 'user', text: 'Old title'});
     await act(async () => app.surfaces.previewWorkspace(picker(app).id, cold.key));
     await press('e');
     await press('冷项目');
