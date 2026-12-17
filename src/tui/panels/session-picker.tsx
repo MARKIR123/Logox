@@ -162,7 +162,7 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
     if (adding) return setAdding(undefined);
     if (rename) return setRename(undefined);
     if (typing || search.text) {setTyping(false); setSearch(emptyDraft); return;}
-    if (!left) return setPane('left');
+    if (!split && !left) return setPane('left');
     onCancel();
   };
   const saveName = () => {
@@ -217,7 +217,8 @@ export function SessionPicker({items, current, focus, status = 'ready', error, w
       if (!session?.disabled && session?.session?.running && onStop) hint('Ctrl+X Stop', () => onStop(session.id));
       if (session && !session.disabled && onTogglePin) hint(session.session?.pinned ? 's Unpin' : 's Pin', () => onTogglePin(session.id));
     }
-    hint(floor ? 'Tab Switch' : left ? 'Esc Close' : '←/Esc Back', floor ? () => left ? enter() : setPane('left') : back);
+    if (split && !left) hint('← Workspaces', () => setPane('left'));
+    hint(floor ? 'Tab Switch' : left || split ? 'Esc Close' : '←/Esc Back', floor ? () => left ? enter() : setPane('left') : back);
     if (!left && session && !session.disabled) {
       if (canRename) hint('e Rename', startRename);
       if (session.deletable && onDelete) hint('d Delete', () => onDelete(session.id));

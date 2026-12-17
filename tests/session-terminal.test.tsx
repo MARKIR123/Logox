@@ -490,10 +490,20 @@ test('D-pad enters the filtered list, uses single-key row actions and backs out 
     await ui.key('\r');
     assert.deepEqual(ui.events, ['pin workspace', 'stop a', 'pin a', 'edit a', 'pin c', 'delete b', 'open b']);
     await ui.key('\x1b[27u');
-    assert.match(ui.frame(), /❯ ● Logox/);
-    await ui.key('\x1b[27u');
     assert.equal(ui.events.at(-1), 'close');
   } finally {await ui.dispose();}
+
+  // Single-column drill-down still uses Esc to return to Workspaces before closing.
+  const narrow = await renderSessions(72, 20);
+  try {
+    await narrow.key('\r');
+    assert.match(narrow.frame(), /❯ ☆ Alpha/);
+    await narrow.key('\x1b[27u');
+    assert.match(narrow.frame(), /❯ ● Logox/);
+    assert.equal(narrow.events.length, 0);
+    await narrow.key('\x1b[27u');
+    assert.equal(narrow.events.at(-1), 'close');
+  } finally {await narrow.dispose();}
 });
 
 test('rename, cancel and save work from the session footer without opening a row', async () => {
