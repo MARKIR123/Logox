@@ -26,6 +26,38 @@ class TerminalInput extends PassThrough {
   unref(): this { return this; }
 }
 class TerminalOutput extends TerminalScreen {}
+test('a fresh Ctrl+C can exit while shutdown is stuck and other keys stay blocked', async () => {
+  const input = new TerminalInput(), output = new TerminalOutput(), store = new RuntimeStore();
+  let closing = 0, forced = 0, submitted = 0;
+  let instance!: ReturnType<typeof render>;
+  await act(async () => {
+    instance = render(<App projectRoot={tmpdir()} store={store} sessionId="s"
+      onSubmit={async () => {submitted++;}} onCancel={() => {}}
+      onClose={() => {closing++; return new Promise<void>(() => {});}} onForceExit={() => {forced++;}}/>,
+    {stdout: output, stdin: input, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false});
+  });
+  const key = async (value: string) => {
+    await act(async () => {input.write(value);});
+    await flushRender(instance);
+  };
+  try {
+    await key('\x03');
+    assert.equal(closing, 0);
+    await key('\x03');
+    assert.equal(closing, 1);
+    await key('ignored');
+    await key('\r');
+    assert.equal(submitted, 0);
+    assert.equal(forced, 0);
+    await key('\x03');
+    assert.equal(forced, 1);
+    assert.equal(closing, 1);
+  } finally {
+    await act(async () => {instance.unmount(); await instance.waitUntilExit();});
+    input.destroy(); output.destroy();
+  }
+});
+
 async function flushRender(instance: ReturnType<typeof render>): Promise<void> {
   // Renderer flushing yields to async runtime work, which also belongs to this test action.
   await act(async () => {await instance.waitUntilRenderFlush();});

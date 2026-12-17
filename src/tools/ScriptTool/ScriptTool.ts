@@ -8,12 +8,23 @@ import {outputForCall, persistedIndex, persistToolOutput, settleToolResults} fro
 import type {ScriptCall} from '../../runtime/contracts.js';
 import type {ImageBlock, ToolCall} from '../../runtime/messages.js';
 import {diagnoseToolError, failureDisposition} from '../diagnostics.js';
+import {indexedFacts} from '../facts.js';
 import type {scriptSchema} from './contracts.js';
 import {canonicalToolName, type ToolResult} from '../types.js';
 import {scriptKind, SCRIPT_TOOLS} from './contracts.js';
 import {ScriptSources} from './sources.js';
 
 export {scriptSchema} from './contracts.js';
+
+const CHILD_PREVIEW_BYTES = 8 * 1024;
+
+/** Also bound the card when persistence fails or an index carries many image paths. */
+function childPreview(text: string, file?: string): string {
+  if (Buffer.byteLength(text) <= CHILD_PREVIEW_BYTES) return text;
+  if (file) return '<persisted-output>\nFull output: ' + file + '\n</persisted-output>';
+  const prefix = Buffer.from(text.slice(0, CHILD_PREVIEW_BYTES)).subarray(0, CHILD_PREVIEW_BYTES - 80);
+  return prefix.toString('utf8').replace(/\uFFFD$/, '') + '\nOutput truncated: could not save the full result.';
+}
 
 interface Request {id: number; wave: number; received: number; name: string; args: string; program: boolean}
 const outputSchema = z.object({durations: z.record(z.string(), z.number().nonnegative()), outcomes: z.record(z.string(), z.enum(['returned', 'blocked', 'threw'])), error: z.string().optional(), returned: z.unknown().optional(), logs: z.array(z.string()),
@@ -154,24 +165,24 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
     if (mutating && (fileWritten || result.changedFiles?.length || !result.isError && !result.observedOnly)) {
       applied.push('#' + id + ' ' + name + ' ' + String(args?.file_path ?? args?.path ?? args?.command ?? args?.tool ?? '').slice(0, 160));
     }
-    const [saved] = await settleToolResults([outputForCall(call, result)], cwd, context.sessionId, context.ownerId);
+    const [saved] = await settleToolResults([{...outputForCall(call, result), inlineBytes: CHILD_PREVIEW_BYTES}], cwd, context.sessionId, context.ownerId);
     if (saved!.file) context.onOffload?.();
     const images = saved!.images;
     if (images) pictures.set(id, images);
     const disposition = failureDisposition(result);
     const dependsOn = !disposition && source?.();
     sources.settled(call.id, request.wave, name, args, result, saved!);
-    // Avoid copying offloaded read/search pages into the parent Script's journal step.
-    const indexed = saved!.file && (result.facts?.read || result.facts?.search);
+    const text = childPreview(saved!.file ? saved!.text : result.text, saved!.file);
+    const facts = saved!.file || text !== result.text ? indexedFacts(result.facts) : result.facts;
     update({state: result.isError ? signal.aborted ? 'cancelled' : 'failed' : 'completed',
-      elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text: indexed ? saved!.text : result.text, disposition,
-      ...(result.facts ? {facts: indexed ? {...result.facts, indexed: true} : result.facts} : {}), ...(result.denial ? {denial: result.denial} : {}),
+      elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text, disposition,
+      ...(facts ? {facts} : {}), ...(result.denial ? {denial: result.denial} : {}),
       ...(dependsOn ? {dependsOn} : {}),
       ...(images ? {images: images.flatMap(image => image.path ?? [])} : {})});
     if (!ended && !signal.aborted) {
-      const payload = {text: saved!.text, file: saved!.file, data: result.scriptData, fileWritten, changedFiles: result.changedFiles,
+      const payload = {text: saved!.file ? result.text : saved!.text, file: saved!.file, data: result.scriptData, fileWritten, changedFiles: result.changedFiles,
         images: images?.map(({mimeType, path}) => ({mimeType, path}))};
-      worker.postMessage({id, reply: JSON.stringify({id, result: payload, disposition, revision: loaded.get(id)?.revision})});
+      worker.postMessage({id, reply: JSON.stringify({id, result: payload, preview: saved!.file ? text : undefined, disposition, revision: loaded.get(id)?.revision})});
     }
   }
 

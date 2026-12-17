@@ -33,6 +33,13 @@ export const toolFactsSchema = z.strictObject({
 });
 export type ToolFacts = z.infer<typeof toolFactsSchema>;
 
+/** An index replaces the original output, so command offsets no longer apply. */
+export function indexedFacts(facts?: ToolFacts): ToolFacts | undefined {
+  if (facts?.command) return {...facts, command: {...facts.command, indexed: true}};
+  if (facts?.read || facts?.search) return {...facts, indexed: true};
+  return facts;
+}
+
 export function commandText(result: string, facts?: ToolFacts): string {
   return facts?.command?.indexed ? result : result.slice(facts?.commandStart ?? 0);
 }

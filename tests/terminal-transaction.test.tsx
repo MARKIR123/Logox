@@ -10,15 +10,24 @@ import {copyToClipboard, osc52Clipboard, COPY_TOO_LARGE} from '../src/tui/termin
 import {renderTerminal, TerminalPlaneContext} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
 
-test('Windows input modes are restored outside the read callback, even if libuv already considers stdin raw', async () => {
+test('Windows child exits share one raw-mode restore and resume readable input without consuming keys', t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
   const events: (boolean | string)[] = [];
-  const input = {isTTY: true, setRawMode(raw: boolean) {events.push(raw); return this;}} as NodeJS.ReadStream;
+  const input = {isTTY: true, setRawMode(raw: boolean) {events.push(raw); return this;},
+    resume() {events.push('resume'); return this;}, read(size: number) {events.push('read ' + size);},
+    readableLength: 1, emit(event: string) {events.push(event); return true;}} as NodeJS.ReadStream;
   const write = (text: string) => events.push(text);
   reassertInput(input, write, 'linux');
-  reassertInput(input, write, 'win32', true);
+  const cancel = reassertInput(input, write, 'win32', true);
+  t.mock.timers.tick(5);
+  assert.equal(reassertInput(input, write, 'win32', true), cancel);
   assert.deepEqual(events, []);
-  await new Promise<void>(resolve => setImmediate(resolve));
-  assert.deepEqual(events, [false, true, '\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[?9001h']);
+  t.mock.timers.tick(11);
+  assert.deepEqual(events, [false, true, '\x1b[?1000h\x1b[?1002h\x1b[?1003h\x1b[?1006h\x1b[?1004h\x1b[?9001h', 'resume', 'read 0', 'readable']);
+  events.length = 0;
+  reassertInput(input, write, 'win32', true)?.();
+  t.mock.timers.tick(20);
+  assert.deepEqual(events, [], 'unmount cancels the pending restore');
 });
 
 test('OSC 52 bypasses the synchronized Ink output and rejects oversized UTF-8 selections', async () => {

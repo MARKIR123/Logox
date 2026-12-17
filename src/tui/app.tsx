@@ -136,6 +136,7 @@ export interface AppProps {
   onCancelTool?(callId: string): void;
   onDraft?(): void;
   onClose(): Promise<void>;
+  onForceExit?(): void;
 }
 /** Tokens and cost of the Director and every actor this session, for the sidebar's Usage tab. */
 export function usageEntries(getStatus: AppProps['getStatus'], roles: ActorStyles): UsageEntry[] {
@@ -157,7 +158,7 @@ const noLoginSnapshot = () => null;
 const noMailboxRevision = () => 0;
 const noStageFacts: StageFacts = {roster: [], actors: {}, events: []};
 
-export function App({projectRoot, store, savedView, backgroundBusy, backgroundWaiting = 0, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, demoScene = false, stage = false, scenario, openWorkspaceBrowser, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onDraft}: AppProps) {
+export function App({projectRoot, store, savedView, backgroundBusy, backgroundWaiting = 0, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, demoScene = false, stage = false, scenario, openWorkspaceBrowser, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onForceExit, onDraft}: AppProps) {
   const plane = useContext(TerminalPlaneContext);
   setLivePlans(plans); // a Plan card in the timeline reads the plan as it stands now
   const directPlaneStream = Boolean(plane) && stage && !demoScene;
@@ -761,7 +762,12 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     void onClose().then(() => exit(), error => exit(error));
   };
   const interrupt = () => {
-    if (closing || surface?.kind === 'result') return;
+    if (closingRef.current) {
+      if (onForceExit) onForceExit();
+      else exit();
+      return;
+    }
+    if (surface?.kind === 'result') return;
     const copied = !composerExpanded && !surface && (!loginState || loginFolded)
       ? (editableComposer ? selectedText(activeDraft) : '') || copySelection() : '';
     if (copied) {exitDeadline.current = 0; if (copyToClipboard({plane, stdout, flash}, copied)) flash('Copied selection to clipboard', 3500, 'success'); return;}
@@ -839,15 +845,13 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
   const subscribeMouse = useMemo<MouseSubscriber>(() => handler => {mouseListeners.current.add(handler); return () => {mouseListeners.current.delete(handler);};}, []);
   useEffect(() => {
     if (process.platform !== 'win32' || stdin !== process.stdin || !process.stdin.isTTY) return;
-    let pending: NodeJS.Immediate | undefined;
-    const reclaim = () => {
-      if (pending) clearImmediate(pending);
-      pending = reassertInput();
-    };
+    let cancel: (() => void) | undefined;
+    const writeRaw = plane?.writeRaw ?? ((text: string) => {stdout.write(text);});
+    const reclaim = () => {cancel = reassertInput(process.stdin, writeRaw);};
     const offExit = onShellProcessExit(reclaim);
     const offFocus = subscribeTerminalFocus(() => {if (terminalFocus()) reclaim();});
-    return () => {offExit(); offFocus(); if (pending) clearImmediate(pending);};
-  }, [stdin]);
+    return () => {offExit(); offFocus(); cancel?.();};
+  }, [stdin, stdout, plane]);
   useTerminalInput(stdin, stdout, mouseHandlerRef, foldTimerRef, pointerCapture);
 
   // A paste that is exactly one local image file (a file dropped on the terminal) becomes an `[Image #N]` tag that sends the image along; an empty

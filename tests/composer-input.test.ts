@@ -127,7 +127,7 @@ test('[Image #N] tags resolve to pasted files, read as chips in the composer and
 
 test('a human message with [Image #N] shows a clickable thumbnail in the timeline', async () => {
   const sessionId = 'pasted-' + process.pid + '-' + Date.now();
-  const dir = pastedImageDir(process.cwd(), sessionId);
+  const projectRoot = tmpdir(), dir = pastedImageDir(projectRoot, sessionId);
   try {
     await mkdir(dir, {recursive: true});
     const file = join(dir, 'image-1.png');
@@ -135,7 +135,7 @@ test('a human message with [Image #N] shows a clickable thumbnail in the timelin
     await imageSettled(file);
     const store = new RuntimeStore();
     store.message(sessionId, 'logox', 'user', 'what is this [Image #1]', {inputKind: 'human', source: 'direct'});
-    const rows = buildStageRows(store.getSnapshot(), sessionId, 'logox', 100, {}, null);
+    const rows = buildStageRows(store.getSnapshot(), sessionId, 'logox', 100, {}, null, {}, undefined, {projectRoot});
     assert.ok(rows.some(row => row.text.includes('[Image #1]') && !row.hits?.length), 'the message text keeps the tag');
     assert.ok(rows.some(row => row.hits?.some(hit => hit.action.kind === 'open_image' && hit.action.value === file)), 'the thumbnail opens the lightbox');
   } finally {await rm(join(dir, '..'), {recursive: true, force: true});}

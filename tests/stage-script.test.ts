@@ -55,6 +55,14 @@ test('Script labels hold their columns until the wave settles, then show facts a
   assert.equal(scriptFlow([grep], 80)[0]!.nodes[0]!.label, 'Grep target · 3 files');
 });
 
+test('an indexed Shell child displays its file and line count without applying raw output offsets', () => {
+  const shell = {...child('a', 'Shell', 0, {command: 'npm test'}),
+    text: '<persisted-output>\nSize: 68 KB, 100 lines. Full output: saved.txt\n</persisted-output>',
+    facts: {command: {state: 'exited' as const, exitCode: 0, indexed: true as const, outputStart: 1000}}};
+  const {id, rows} = scene([shell]);
+  assert.match(text(rows({[id]: true, [scriptChildId(id, 0)]: true})), /100 lines. Full output: saved.txt/);
+});
+
 test('a serial Grep becomes its own native card between Read and Glob, with one stable fold', () => {
   const {id, rows} = scene([child('a', 'Read', 0), {...child('b', 'Grep', 1, {pattern: 'gap', output_mode: 'content'}),
     facts: searchFacts('content', 1), text: 'styles.css:3: gap: 4px;'}, child('c', 'Glob', 2)]);

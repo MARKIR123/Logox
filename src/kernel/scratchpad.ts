@@ -216,6 +216,7 @@ export async function saveToolImages(text: string, images: readonly ImageBlock[]
 interface PendingOutput {
   callId: string;
   text: string;
+  inlineBytes?: number;
   images?: readonly ImageBlock[] | undefined;
   tool?: string;
   arguments?: string;
@@ -255,7 +256,8 @@ export async function settleToolResults(items: readonly PendingOutput[],
   }
   const largestFirst = items.map((item, index) => ({item, index})).sort((a, b) => b.item.text.length - a.item.text.length);
   for (const {item, index} of largestFirst) {
-    if (total <= turnLimit && item.text.length <= TOOL_OUTPUT_LIMIT) break;
+    if (total <= turnLimit && item.text.length <= TOOL_OUTPUT_LIMIT &&
+        (item.inlineBytes === undefined || Buffer.byteLength(item.text) <= item.inlineBytes)) continue;
     if (isIndex(item.text) || !item.text) continue;
     const source = item.tool ? {tool: item.tool, arguments: item.arguments} : undefined;
     const saved = await offload(item.text, cwd, item.callId, sessionId, ownerId, source);

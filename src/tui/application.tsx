@@ -116,7 +116,7 @@ export function withBuildReload(app: Terminal, version: () => string | undefined
   return wrapped;
 }
 
-export function ApplicationStage({application, registerInterrupt}: {application: Terminal; registerInterrupt?: (handler: () => void) => () => void}) {
+export function ApplicationStage({application, registerInterrupt, onForceExit}: {application: Terminal; registerInterrupt?: (handler: () => void) => () => void; onForceExit?(): void}) {
   const session = useSyncExternalStore(application.subscribeSession, application.getSessionSnapshot);
   const {stdout} = useStdout(), plane = useContext(TerminalPlaneContext), hub = application.workspaceHub;
   useEffect(() => hub?.subscribeTitle(session.workspaceKey, session.sessionId, title => setTerminalTitle(title, stdout, plane)),
@@ -129,6 +129,7 @@ export function ApplicationStage({application, registerInterrupt}: {application:
   const active = application.activeSession();
   const view = application.terminal ? viewsFor(application).get(session.workspaceKey, session.sessionId) : undefined;
   return <App key={session.revision} projectRoot={application.projectRoot} store={active.store} plans={active.plans} sessionId={session.sessionId} stage
+    {...(onForceExit ? {onForceExit} : {})}
     {...(view ? {savedView: view, backgroundBusy: application.backgroundBusy, backgroundWaiting: waiting} : {})}
     authentication={active.authentication} surfaces={active.surfaces} notices={active.notices} getCommandContext={application.commandContext}
     getActors={() => active.actors.list()}

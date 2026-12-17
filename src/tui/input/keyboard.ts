@@ -44,7 +44,11 @@ export function useKeyboard(ctx: ShellContext): void {
       setScene, setSelectedActivityId, setSelectedRequestId, snapshot, stage, steerInput, stopActor, store, suggestionIndex,
       suggestions, surface, switchView, timelineHeight, theater, planSidebar, anchors, composerBlurred, setComposerBlurred, keepTimeline} = ctx;
     plane?.noteInput();
-    if (closing || key.eventType === 'release') return;
+    if (key.eventType === 'release') return;
+    if (closing) {
+      if (key.ctrl && input === 'c' && key.eventType !== 'repeat') interrupt();
+      return;
+    }
     if (key.escape && theater.cancelDrag()) {
       ctx.setHoveredStageActor(null);
       ctx.presentReading();

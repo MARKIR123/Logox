@@ -164,8 +164,12 @@ async function main(): Promise<void> {
   }, readBuild) : application;
   if (prior) application!.activeSession().systemNotice('New build loaded. Session restored. Prompt cache may be cold.', 'command_result');
   const {createElement} = React; // the CommonJS default export: a bundled dynamic import exposes no named exports
+  // A further interrupt during shutdown cannot await the same stuck runtime.close().
+  const onForceExit = () => {
+    try {instance.unmount();} finally {process.exit(130);}
+  };
   const instance = renderTerminal(demo ? createElement(App, {projectRoot: process.cwd(), store: demo.store, sessionId: values.session ?? 'demo', demoScene: true, scenario: demo.scenario,
-    onSubmit: demo.submit, onDraft: demo.noteDraft, onCancel: demo.cancel, onClose: demo.close, registerInterrupt}) : createElement(ApplicationStage, {application: terminal!, registerInterrupt}), {
+    onSubmit: demo.submit, onDraft: demo.noteDraft, onCancel: demo.cancel, onClose: demo.close, registerInterrupt, onForceExit}) : createElement(ApplicationStage, {application: terminal!, registerInterrupt, onForceExit}), {
     ...(interactive && process.platform === 'win32' ? {handoff: {incoming: !!prior, outgoing: () => !!next}} : {}),
     alternateScreen: true, incrementalRendering: true, maxFps: 60, exitOnCtrlC: false,
     // Shift+Enter needs a terminal that reports modifiers on Enter: the kitty protocol where the terminal answers its query, win32 input records on Windows (`useTerminalInput`).
