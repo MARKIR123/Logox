@@ -12,7 +12,7 @@ import type {DemoSceneUi} from '../../demo/scene.js';
 import {applyCommandSuggestion, completionQuery, type CommandSuggestion} from '../commands/completion.js';
 import {reduceResponse, type ResponseDraft} from '../interactions/response-draft.js';
 import type {NoticeTone} from '../status/notification-line.js';
-import {emptyDraft, graphemes, insert, type Draft, type InputHistory} from './editor.js';
+import {emptyDraft, insert, type Draft, type InputHistory} from './editor.js';
 import type {FocusTarget, Setter} from './shell-context.js';
 
 type MutableRef<T> = {current: T};
@@ -57,7 +57,8 @@ export function useComposerActions({draft, activities, currentView, stage, demoS
   draftRevisions, historyFor, setDrafts, resetAnchor, setDraft, setCompletion, completion, editingCustom, setCustomDraft, setScene, focus, setFocus, request, response,
   changeResponse, deferApproval, inlineRequest, setPendingHover, pendingAll, steerTarget, selectedActivityId}: ComposerDeps) {
   const submitting = useRef(new Set<string>());
-  const sendSceneInput = (text = draft.text, delivery: SubmitDelivery = {mode: 'queue'}) => {
+  const sendSceneInput = (input: Draft | string = draft, delivery: SubmitDelivery = {mode: 'queue'}) => {
+    const {text, attachments} = typeof input === 'string' ? {text: input, attachments: undefined} : input;
     const origin = currentView;
     // A long operation (e.g. /compact) owns its submission, not the entire window.
     const local = localCommand(text);
@@ -70,8 +71,9 @@ export function useComposerActions({draft, activities, currentView, stage, demoS
     const payload = delivery.mode === 'queue' && !stage && !demoScene && !isDirector(source) && !/^[@/]/.test(text) ? `@${source} ${text}` : text;
     const revision = draftRevisions.current.get(origin) ?? 0;
     const history = historyFor(origin);
-    void onSubmit(payload, source, delivery).then(() => {
-      history.record(text);
+    const routed = attachments?.map(a => ({...a, start: a.start + payload.length - text.length}));
+    void onSubmit(payload, source, routed?.length ? {...delivery, attachments: routed} : delivery).then(() => {
+      history.record(text, attachments);
       setDrafts(prev => ({...prev, [origin]: prev[origin]?.text === text && (draftRevisions.current.get(origin) ?? 0) === revision ? emptyDraft : prev[origin] ?? emptyDraft}));
       const trimmed = text.trim();
       const mention = leadingActorMention(trimmed);
@@ -83,7 +85,7 @@ export function useComposerActions({draft, activities, currentView, stage, demoS
   const complete = (suggestion: CommandSuggestion, execute: boolean) => {
     if (execute && suggestion.start === 0 && suggestion.label.startsWith('@') && draft.text.toLowerCase() === suggestion.label) {
       setCompletion({query: '', selected: 0, dismissed: false});
-      sendSceneInput(draft.text);
+      sendSceneInput();
       return;
     }
     const next = applyCommandSuggestion(draft, suggestion);
@@ -91,7 +93,7 @@ export function useComposerActions({draft, activities, currentView, stage, demoS
     onDraft?.();
     setCompletion({query: completionQuery(next, currentView), selected: 0,
       dismissed: suggestion.kind === 'argument' || !next.text.endsWith(' ')});
-    if (execute && suggestion.execute) sendSceneInput(next.text);
+    if (execute && suggestion.execute) sendSceneInput(next);
   };
 
   const edit = (fn: (current: Draft) => Draft) => {
@@ -125,11 +127,17 @@ export function useComposerActions({draft, activities, currentView, stage, demoS
     setPendingHover(null);
     void Promise.resolve(onSendPending?.(id)).catch(error => flash(error instanceof Error ? error.message : String(error), 3500, 'error'));
   };
-  /** The `×` control: the message leaves the pending list and returns to the composer for editing (appended when the draft holds text). */
+  /** Withdraw only into an empty composer. Never paste into a question, or concatenate unrelated prompts. */
   const takePendingBack = (id: string) => {
     setPendingHover(null);
+    const item = pendingAll.find(entry => entry.id === id);
+    if (!item) return;
+    if (draft.text) {flash('Clear the draft before editing a queued message.', 3500, 'warning'); return;}
+    if (editingCustom || focus === 'question') {flash('Return to the composer to edit a queued message.', 3500, 'warning'); return;}
     const text = onDiscardPending?.(id);
-    if (text) edit(current => current.text ? insert({...current, cursor: graphemes(current.text).length, anchor: graphemes(current.text).length}, '\n' + text) : insert(emptyDraft, text));
+    if (text === undefined) return;
+    const prefix = item.ownerId === currentView && !/^[@/]/.test(text.trim()) ? '' : '@' + item.ownerId + ' ';
+    edit(() => insert(insert(emptyDraft, prefix), text, item.attachments));
   };
   const steerInput = () => {
     if (focus !== 'input' || editingCustom) return;
@@ -141,7 +149,7 @@ export function useComposerActions({draft, activities, currentView, stage, demoS
     }
     if (/^[@/]/.test(draft.text.trim())) {flash('Steering cannot execute commands or actor-routing syntax. Use Queue instead.', 3500, 'warning'); return;}
     if (!steerTarget) {flash(selectedActivityId ? 'The selected task is no longer active. The draft was retained.' : 'Select an active task with Ctrl+N before steering.'); return;}
-    sendSceneInput(draft.text, {mode: 'steer', activityId: steerTarget.activityId});
+    sendSceneInput(draft, {mode: 'steer', activityId: steerTarget.activityId});
   };
   return {sendSceneInput, complete, edit, sendPending, takePendingBack, steerInput};
 }

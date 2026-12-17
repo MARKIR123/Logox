@@ -10,10 +10,8 @@ import {pathToFileURL} from 'node:url';
 import {Win32InputTranslator, win32InputModeWanted} from '../src/tui/terminal/win32-input.js';
 import {clipboardInsertText, pastedImagePath, stagePastedImage} from '../src/tui/terminal/clipboard.js';
 import pngjs from 'pngjs';
-import {imageReferences, loadReferencedImages, pastedImageFile, pastedImageNumbers} from '../src/context/images.js';
-import {imageTagAt} from '../src/tui/input/editor.js';
-import {imageSettled} from '../src/tui/terminal/image-source.js';
-import {pastedImageLines} from '../src/tui/timeline/image-thumb.js';
+import {imageReferences, loadReferencedImages, pastedImageFile} from '../src/context/images.js';
+import {imageLinkAt, layoutInput} from '../src/tui/input/editor.js';
 import {inputMessage, storedImages} from '../src/runtime/provenance.js';
 
 // Ink keeps its key parser off the package exports; load it by path (tests run from `dist/`, the project root is the cwd).
@@ -92,8 +90,9 @@ test('human input carries the images it references, Actor data never does', asyn
   await writeFile(png, Buffer.from('png-bytes'));
   await writeFile(join(dir, 'image-3.png'), Buffer.from('pasted'));
   const text = `see [Image #3] and [image: ${png}] and [image: ${png}] and [Image #9] and [image: ${join(dir, 'gone.png')}] and [image: ${join(dir, 'x.txt')}]`;
-  assert.deepEqual(await imageReferences(text, dir), [join(dir, 'image-3.png'), png, join(dir, 'gone.png')]);
-  const images = await loadReferencedImages(text, dir);
+  const attachments = [{start: 4, number: 3}];
+  assert.deepEqual(await imageReferences(text, dir, attachments), [join(dir, 'image-3.png'), png, join(dir, 'gone.png')]);
+  const images = await loadReferencedImages(text, dir, attachments);
   assert.deepEqual(images, [
     {data: Buffer.from('pasted').toString('base64'), mimeType: 'image/png', path: join(dir, 'image-3.png')},
     {data: Buffer.from('png-bytes').toString('base64'), mimeType: 'image/png', path: png}]);
@@ -103,40 +102,28 @@ test('human input carries the images it references, Actor data never does', asyn
   assert.deepEqual(storedImages({message: {role: 'user', text, images: images!}}), images);
 });
 
-test('[Image #N] tags resolve to pasted files, read as chips in the composer and preview in the timeline', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'logox-tags-'));
-  const file = join(dir, 'image-2.png');
-  await writeFile(file, pngjs.PNG.sync.write({width: 4, height: 2, data: Buffer.alloc(32, 200)} as never));
-  assert.deepEqual(pastedImageNumbers('a [Image #2] b [Image #2] [Image #5]'), [2, 5]);
-  assert.equal(pastedImageFile(dir, 2), file);
-  assert.equal(pastedImageFile(dir, 5), undefined);
-  assert.equal(pastedImageFile(join(dir, 'none'), 2), undefined);
-  // A click lands on a grapheme index; any index inside the tag names it.
-  const draft = '看 [Image #2] x';
-  assert.equal(imageTagAt(draft, 2), 2);
-  assert.equal(imageTagAt(draft, 11), 2);
-  assert.equal(imageTagAt(draft, 12), undefined);
-  assert.equal(imageTagAt(draft, 0), undefined);
-  await imageSettled(file);
-  const lines = pastedImageLines('look [Image #2] and [Image #5]', dir, 'm1', 80);
-  const targets = lines.flatMap(line => line.target ? [line.target.action] : []);
-  assert.ok(targets.length > 0, 'the thumbnail is a click target');
-  assert.ok(targets.every(action => action.kind === 'open_image' && action.value === file), 'a click opens the pasted file in the lightbox');
-  assert.deepEqual(lines[0]!.segments?.map(segment => segment.text), ['[Image #2]']);
-});
-
-test('a human message with [Image #N] shows a clickable thumbnail in the timeline', async () => {
+test('a typed tag with a real file is plain text; only the inserted occurrence is linked and sent', async t => {
   const sessionId = 'pasted-' + process.pid + '-' + Date.now();
   const dir = pastedImageDir(process.cwd(), sessionId);
-  try {
-    await mkdir(dir, {recursive: true});
-    const file = join(dir, 'image-1.png');
-    await writeFile(file, pngjs.PNG.sync.write({width: 4, height: 2, data: Buffer.alloc(32, 120)} as never));
-    await imageSettled(file);
-    const store = new RuntimeStore();
-    store.message(sessionId, 'logox', 'user', 'what is this [Image #1]', {inputKind: 'human', source: 'direct'});
-    const rows = buildStageRows(store.getSnapshot(), sessionId, 'logox', 100, {}, null);
-    assert.ok(rows.some(row => row.text.includes('[Image #1]') && !row.hits?.length), 'the message text keeps the tag');
-    assert.ok(rows.some(row => row.hits?.some(hit => hit.action.kind === 'open_image' && hit.action.value === file)), 'the thumbnail opens the lightbox');
-  } finally {await rm(join(dir, '..'), {recursive: true, force: true});}
+  await mkdir(dir, {recursive: true});
+  t.after(() => rm(join(dir, '..'), {recursive: true, force: true}));
+  const file = join(dir, 'image-2.png');
+  await writeFile(file, pngjs.PNG.sync.write({width: 4, height: 2, data: Buffer.alloc(32, 200)} as never));
+  assert.equal(pastedImageFile(dir, 2), file);
+  assert.equal(pastedImageFile(dir, 5), undefined);
+  const text = '看 [Image #2] 和 [Image #2]';
+  const attachments = [{start: text.lastIndexOf('['), number: 2}];
+  assert.equal(await loadReferencedImages(text, dir), undefined);
+  assert.equal(await loadReferencedImages(text, dir, [{start: 1, number: 2}]), undefined);
+  assert.deepEqual(await imageReferences(text, dir, attachments), [file]);
+  const input = layoutInput({text, cursor: 0, attachments}, 80);
+  assert.equal(imageLinkAt(input, 0, 4), undefined);
+  assert.equal(imageLinkAt(input, 0, 18), 2);
+  const store = new RuntimeStore();
+  store.message(sessionId, 'logox', 'user', text, {inputKind: 'human', source: 'direct', attachments});
+  const rows = buildStageRows(store.getSnapshot(), sessionId, 'logox', 100, {}, null);
+  const actions = rows.flatMap(row => row.hits ?? []).filter(hit => hit.action.kind === 'open_image');
+  assert.equal(actions.length, 1);
+  assert.equal(rows.map(row => row.text).join('\n').split('[Image #2]').length, 3);
+  assert.doesNotMatch(rows.map(row => row.text).join('\n'), /Click to enlarge/);
 });

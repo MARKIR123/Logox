@@ -1,12 +1,12 @@
 import {z} from 'zod';
-import {taskOriginSchema} from './contracts.js';
+import {attachmentsSchema, taskOriginSchema} from './contracts.js';
 import {inputKindSchema, runtimeNoticeSchema} from './provenance.js';
 
 export const submitDeliverySchema = z.discriminatedUnion('mode', [
   /** Enter: a running target keeps the message in the pending list until its round ends (or Send now steers it); an idle target starts a round. */
-  z.strictObject({mode: z.literal('queue')}),
+  z.strictObject({attachments: attachmentsSchema, mode: z.literal('queue')}),
   /** Ctrl+T and Send now: join an exact running activity at its next step boundary. */
-  z.strictObject({mode: z.literal('steer'), activityId: z.string().min(1)}),
+  z.strictObject({attachments: attachmentsSchema, mode: z.literal('steer'), activityId: z.string().min(1)}),
 ]);
 export type SubmitDelivery = z.infer<typeof submitDeliverySchema>;
 
@@ -16,7 +16,7 @@ export const deliverySchema = z.strictObject({
   id: z.string().min(1), sessionId: z.string().min(1), ownerId: z.string().min(1),
   source: z.string().min(1), sourceActivityId: z.string().optional(), rootActivityId: z.string().optional(),
   targetActivityId: z.string().optional(), kind: deliveryKindSchema, inputKind: inputKindSchema,
-  text: z.string().min(1), time: z.number(), origin: taskOriginSchema.optional(),
+  attachments: attachmentsSchema, text: z.string().min(1), time: z.number(), origin: taskOriginSchema.optional(),
   status: z.enum(['pending', 'delivered', 'cancelled']), recipientActivityId: z.string().optional(), deferredUntilHuman: z.boolean().optional(),
   /** A report can join the next active step, but cannot by itself wake the owner or prolong a closing round until the root is released. */
   hold: z.literal('root').optional(),

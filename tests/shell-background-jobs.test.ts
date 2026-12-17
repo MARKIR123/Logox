@@ -191,6 +191,8 @@ test('the exit notice goes into the starting actor\'s task while it is still ope
     assert.match(notice.text!, /exited with code 0/);
     assert.match(notice.text!, /training done/);
     assert.match(notice.notice!.label, /^Shell · job-\d+ exited 0$/);
+    assert.equal(notice.notice!.launchId, 'c1');
+    assert.ok(notice.notice!.jobId && notice.text.includes(notice.notice!.jobId));
     assert.doesNotMatch(notice.text!, /Message from runtime/);
     assert.equal(director.length, 0, 'an open task gets it, the Director does not');
     release();

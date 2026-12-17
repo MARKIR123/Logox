@@ -72,7 +72,7 @@ export function shellView(command: string, result: string, step?: Pick<Step, 'st
     };
   }
   const background = fact?.state === 'running';
-  const status = background ? (fact.stalled ? 'Job may need input' : 'Job running') : code === undefined ? 'Exit unknown' : '';
+  const status = background ? (fact.stalled ? 'Job may need input' : fact.jobId ? 'Started ' + fact.jobId : 'Job running') : code === undefined ? 'Exit unknown' : '';
   return {
     ...(status ? {summary: [summaryPiece(status)]} : {}),
     quietFault: true,

@@ -14,6 +14,7 @@ import type {ActorServices} from '../actors/services.js';
 import {createCommandTabsFor, queryPage} from '../application-commands.js';
 import {workbenchFrame} from '../commands/workbench.js';
 import {localCommand} from '../runtime/session-query.js';
+import {validAttachments} from '../context/images.js';
 import type {SubmitDelivery} from '../runtime/delivery.js';
 import {submitDeliverySchema} from '../runtime/delivery.js';
 import type {CommandContextBuilder} from '../commands/command-context.js';
@@ -123,6 +124,13 @@ export function createSubmit(deps: SubmitDeps) {
     const text = raw.trim();
     if (!text || state.closed) return;
     const delivery = submitDeliverySchema.parse(inputDelivery);
+    // Both trimming and @ routing remove a prefix. Never search for a tag to rediscover its position.
+    const attachmentsFor = (body: string) => {
+      if (!delivery.attachments?.length) return;
+      const removed = raw.length - raw.trimStart().length + text.length - body.length;
+      const refs = validAttachments(body, delivery.attachments.map(a => ({...a, start: a.start - removed})));
+      return refs.length ? refs : undefined;
+    };
     if (delivery.mode === 'steer' && /^[@/]/.test(text)) throw new InputRejected('Steering cannot execute commands or actor-routing syntax. Use Queue instead.');
     const local = localCommand(text);
     const blocked = !local && busyReason();
@@ -178,7 +186,7 @@ export function createSubmit(deps: SubmitDeps) {
       if (target.ownerId !== source) throw new InputRejected('The steering target does not match the selected Actor window.');
       await beginTask();
       if (!await ensemble.injectTaskMessage(target.ownerId, text, 'steered', undefined, 'queue',
-        {activityId: delivery.activityId, inputKind: 'human', kind: 'human_steer'})) {
+        {activityId: delivery.activityId, inputKind: 'human', kind: 'human_steer', attachments: attachmentsFor(text)})) {
         throw new Error('The steering target is no longer available. The draft was not queued.');
       }
       return;
@@ -386,18 +394,18 @@ export function createSubmit(deps: SubmitDeps) {
       await beginTask();
       if (ownerIsBusy(owner)) {
         // The target is mid-round: hold the message above the composer (not in the timeline) until the round ends or Send now steers it.
-        store.addPending({sessionId: session, ownerId: owner, windowId: owner, text: body});
+        store.addPending({sessionId: session, ownerId: owner, windowId: owner, text: body, attachments: attachmentsFor(body)});
         return;
       }
-      await dispatchInput(owner, body, isDirector(owner) ? owner : 'direct');
+      await dispatchInput(owner, body, isDirector(owner) ? owner : 'direct', attachmentsFor(body));
       return;
     }
     await beginTask();
     if (ownerIsBusy(source)) {
       // The target is mid-round: hold the message above the composer (not in the timeline) until the round ends or Send now steers it.
-      store.addPending({sessionId: session, ownerId: source, windowId: source, text});
+      store.addPending({sessionId: session, ownerId: source, windowId: source, text, attachments: attachmentsFor(text)});
       return;
     }
-    await dispatchInput(source, text, isDirector(source) ? source : 'direct');
+    await dispatchInput(source, text, isDirector(source) ? source : 'direct', attachmentsFor(text));
   };
 }

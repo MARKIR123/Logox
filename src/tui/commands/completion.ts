@@ -1,5 +1,5 @@
 import {commandCatalog, type CommandContext} from '../../commands.js';
-import {graphemes, type Draft} from '../input/editor.js';
+import {graphemes, insert, type Draft} from '../input/editor.js';
 
 export interface CommandSuggestion {
   readonly label: string;
@@ -128,8 +128,8 @@ export function applyCommandSuggestion(draft: Draft, suggestion: CommandSuggesti
   const suffix = draft.text.slice(suggestion.end);
   const replacement = suggestion.replacement.endsWith(' ') && /^\s/.test(suffix)
     ? suggestion.replacement.trimEnd() : suggestion.replacement;
-  const prefix = draft.text.slice(0, suggestion.start) + replacement;
-  return {text: prefix + suffix, cursor: graphemes(prefix).length};
+  return insert({...draft, anchor: graphemes(draft.text.slice(0, suggestion.start)).length,
+    cursor: graphemes(draft.text.slice(0, suggestion.end)).length}, replacement);
 }
 export function completionQuery(draft: Draft, view: string): string {
   return JSON.stringify([view, draft.text, draft.cursor]);

@@ -7,6 +7,7 @@
  */
 import {recallNotice} from '../runtime/context-updates.js';
 import {isFinished} from '../runtime/activity-status.js';
+import {replayImageLinks} from '../context/images.js';
 import {steeredText} from '../prompts/runtime/interruption.js';
 
 import type {DynamicEnsemble} from '../actors/ensemble.js';
@@ -22,6 +23,7 @@ import {formatReportEnvelope} from '../runtime/envelope.js';
 import type {RuntimeStore} from '../runtime/store.js';
 import type {SystemEvent} from '../runtime/system-events.js';
 import type {Journal} from '../store/journal.js';
+import type {SessionStatus} from './status.js';
 import type {Notice} from './state.js';
 import {parseSynopsis, synopsisBlock} from '../context/synopsis.js';
 
@@ -57,6 +59,7 @@ export interface ReplayDeps extends RecoveredSession {
   notice: Notice;
   /** Preloaded `events.json` entries (if omitted, loaded from `journal.systemEvents(session)` and merged chronologically). */
   systemEvents?: readonly SystemEvent[];
+  restoreReading?: SessionStatus['restoreReading'];
 }
 
 export async function replaySession(deps: ReplayDeps) {
@@ -74,10 +77,14 @@ export async function replaySession(deps: ReplayDeps) {
   const restoring = new Set(plan.restore.map(task => task.activityId));
   const [ownerEntries, persistedEvents] = await Promise.all([
     Promise.all(owners.map(async owner => {
-      const entries = await journal.load(session, owner);
-      try {for (const round of await journal.rounds(session, owner, entries)) savedRounds.set(round.activityId, round);}
-      catch {notice(`Could not load round summary for ${owner}; preserving raw messages.`);}
-      return entries;
+      const history = await journal.loadHistory(session, owner);
+      const records = await journal.rounds(session, owner, history.entries).catch(() => {
+        notice(`Could not load round summary for ${owner}; preserving raw messages.`);
+        return [];
+      });
+      for (const round of records) savedRounds.set(round.activityId, round);
+      deps.restoreReading?.(owner, {...history, records});
+      return history.entries;
     })),
     deps.systemEvents !== undefined ? Promise.resolve(deps.systemEvents) : journal.systemEvents(session),
   ]);
@@ -132,12 +139,12 @@ export async function replaySession(deps: ReplayDeps) {
           ...(task.actorDispatch ? {actorDispatch: task.actorDispatch} : {}),
           ...(task.planNode ? {planNode: task.planNode} : {})});
         store.message(session, task.ownerId, 'user', task.prompt, {activityId: task.activityId, source: task.source,
-          inputKind: inputKind(task), time: task.time});
+          inputKind: inputKind(task), attachments: task.attachments, time: task.time});
         continue;
       }
       const entry = item.entry;
       if (entry.role === 'context') {
-        // A memory recall is the one context the person sees: its dim `Recalled N memories` row, as live (`kernel/request.ts:contextAppender`).
+        // Restore the same compact memory and board receipts as live (`kernel/request.ts:contextAppender`).
         const held = entry.message?.role === 'context' ? entry.message : undefined, recalled = held ? recallNotice(held) : undefined;
         const recalledActivity = typeof held?.data?.activityId === 'string' ? held.data.activityId : entry.activityId;
         if (recalled) store.message(session, entry.ownerId, 'user', recalled.text, {...(recalledActivity ? {activityId: recalledActivity} : {}), source: 'system',
@@ -145,7 +152,7 @@ export async function replaySession(deps: ReplayDeps) {
         continue;
       }
       const origin = {...(entry.activityId ? {activityId: entry.activityId} : {}), ...(entry.source ? {source: entry.source} : {}),
-        inputKind: inputKind(entry), ...(entry.notice ? {notice: entry.notice} : {}), time: entry.time ?? 0};
+        inputKind: inputKind(entry), attachments: entry.attachments, ...(entry.notice ? {notice: entry.notice} : {}), time: entry.time ?? 0};
       const activityId = entry.activityId;
       if (activityId && !store.activities.get(session, activityId)) {
         const round = savedRounds.get(activityId), checkpoint = checkpointById.get(activityId);
@@ -192,11 +199,18 @@ export async function replaySession(deps: ReplayDeps) {
       // Nothing runs after a restart: a step the ledger left open is closed here, whatever tool it belonged to. A tool record that
       // carries its result finished the way the result says; one without a result was interrupted.
       const step = entry.step ? settleStep(entry.step, entry.message?.role === 'tool' ? entry.message.isError ? 'failed' : 'completed' : 'cancelled', entry.step.runningSince ?? 0) : undefined;
-      if (entry.message?.role === 'assistant' && (entry.message.reasoning || step)) {
-        store.message(session, entry.ownerId, 'assistant', entry.message.reasoning ?? '', {...origin, ...thought, kind: 'thinking', ...(step ? {step} : {})});
+      const attemptId = entry.message?.role === 'assistant' && (entry.message.reasoning || step)
+        ? store.message(session, entry.ownerId, 'assistant', entry.message.reasoning ?? '', {...origin, ...thought, kind: 'thinking', ...(step ? {step} : {})})
+        : undefined;
+      if (entry.text) {
+        const text = entry.message?.role === 'tool' ? entry.message.name + '\n' + entry.text :
+          entry.source === 'steered' && entry.role === 'user' ? steeredText(entry.text) : entry.text;
+        if (origin.inputKind === 'human' && entry.message?.role === 'user') {
+          origin.attachments ??= replayImageLinks(text, entry.message.images, ensemble.deliveries.pastedImages);
+        }
+        store.message(session, entry.ownerId, entry.role === 'tool' ? 'notice' : entry.role, text,
+          {...origin, ...(attemptId && step?.interrupted ? {droppedByAttempt: attemptId} : {}), ...(entry.role === 'tool' ? {kind: 'tool' as const, ...(step ? {step} : {})} : {})});
       }
-      if (entry.text) store.message(session, entry.ownerId, entry.role === 'tool' ? 'notice' : entry.role, entry.message?.role === 'tool' ? entry.message.name + '\n' + entry.text : entry.source === 'steered' && entry.role === 'user' ? steeredText(entry.text) : entry.text,
-        {...origin, ...(entry.role === 'tool' ? {kind: 'tool' as const, ...(step ? {step} : {})} : {})});
       // The reports this entry delivered come back as the same foldable blocks the live drain drew (`ensemble.ts`).
       if (entry.role === 'user' && isDirector(entry.ownerId) && entry.deliveryIds?.length) {
         const group = deliveries.filter(item => item.kind === 'report' && entry.deliveryIds!.includes(item.id));
@@ -216,7 +230,7 @@ export async function replaySession(deps: ReplayDeps) {
     heldTail = heldTail.then(() => journal.saveHeld(session, items)).catch(() => {notice('Held messages could not be saved.', 'command_error');});
   });
   const heldBefore = await journal.loadHeld(session).catch(() => {notice('Held messages could not be restored.', 'command_error'); return [];});
-  for (const task of plan.held) store.addPending({sessionId: session, ownerId: task.ownerId, windowId: task.source === 'direct' ? DIRECTOR_ID : task.source, text: task.prompt, time: task.time, restored: true});
+  for (const task of plan.held) store.addPending({sessionId: session, ownerId: task.ownerId, windowId: task.source === 'direct' ? DIRECTOR_ID : task.source, text: task.prompt, attachments: task.attachments, time: task.time, restored: true});
   // The replayed activities now say which roots still have open work: release the held reports of the others (the restart wakes nobody).
   await actorServices.settleHeldAfterRestore();
   for (const item of heldBefore) store.addPending({...item, restored: true});

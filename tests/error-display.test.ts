@@ -166,7 +166,7 @@ test('truncated batch results split by actual cause (output limit, incomplete JS
   assert.equal(row.segments!.find(s => s.selectionKey === limitId + ':icon')!.color, palette.muted);
 });
 
-test('N HTTP/stream retries draw no row while running (header state only), nothing on success, or stay as one stable-title red row on exhaustion', () => {
+test('retry status stays in the header until exhaustion; interrupted prose survives independently', () => {
   const f = directorStore();
   // Attempt 1 fails with HTTP 429
   const a1 = f.steps.thinking();
@@ -185,13 +185,13 @@ test('N HTTP/stream retries draw no row while running (header state only), nothi
   f.steps.endGroup('failed');
   const resume2 = f.steps.reconnecting();
 
-  // Live state: no timeline row, only the round header's `Reconnecting` state; partial reply hidden
+  // Live state: no timeline row, only the round header's `Reconnecting` state; the reader keeps the partial reply
   const liveRows = f.rows({});
   assert.equal(liveRows.filter(r => r.text.includes('[Network]')).length, 0, allText(liveRows));
   assert.ok(liveRows.some(r => /^Logox · Reconnecting/.test(text(r))), allText(liveRows));
-  assert.ok(!allText(liveRows).includes('Partial reply before socket drop'), 'dropped partial reply hidden from top-level timeline');
+  assert.match(allText(liveRows), /Partial reply before socket drop[\s\S]*Reply interrupted/);
 
-  // Recovery: live Reconnecting row disappears completely (no Reconnected row), partial reply stays hidden
+  // Recovery: live Reconnecting row disappears completely (no Reconnected row), partial reply stays marked
   resume2();
   const a3 = f.steps.thinking();
   f.advance(1_000);
@@ -199,7 +199,7 @@ test('N HTTP/stream retries draw no row while running (header state only), nothi
   f.store.activities.update('s', 'a', {status: 'completed'});
   const recoveredRows = f.rows({});
   assert.equal(recoveredRows.filter(r => r.text.includes('[Network]')).length, 0, 'successful retry leaves nothing in timeline: ' + allText(recoveredRows));
-  assert.ok(!allText(recoveredRows).includes('Partial reply before socket drop'));
+  assert.match(allText(recoveredRows), /Partial reply before socket drop[\s\S]*Reply interrupted/);
 
   // Final failure on a new fixture: ONE red row with stable title folded & expanded, attempts listed in body
   const f2 = directorStore();
@@ -225,7 +225,11 @@ test('N HTTP/stream retries draw no row while running (header state only), nothi
   const openAll = allText(failOpen);
   assert.match(openAll, /1\. 2s · HTTP 503 service unavailable/);
   assert.match(openAll, /2\. 3s · stream interrupted \(ECONNRESET\)/);
-  assert.match(openAll, /discarded 12 chars partial reply/);
+  for (const body of [allText(failFolded), openAll]) {
+    assert.equal(body.split('Cut off text').length - 1, 1);
+    assert.match(body, /Reply interrupted/);
+    assert.doesNotMatch(body, /discarded 12 chars/);
+  }
 });
 
 test('concurrent outages of multiple actors on the same provider produce one grouped warning row in Director view', () => {

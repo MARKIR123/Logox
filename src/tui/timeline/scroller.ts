@@ -5,7 +5,7 @@ import {palette} from '../appearance/theme.js';
 import {lerpColor} from '../panels/hover-fade.js';
 import type {PlaneScroller, ScrollerOverlay, SideSegment} from '../terminal/terminal-plane.js';
 import {
-  SCROLLER_GAP, SCROLLER_NODE_LEN, SCROLLER_RESERVE, clampInt, currentRoundIndex, thumbRange,
+  SCROLLER_RESERVE, clampInt, currentRoundIndex, thumbRange,
   type ScrollerIndex, type ScrollerThumb,
 } from './scroller-geometry.js';
 import {
@@ -14,24 +14,28 @@ import {
 } from './scroller-lens.js';
 import {scrollerPreviewAt} from './scroller-preview.js';
 
-/** Continuous vertical line glyph used at rest (track and viewport segment). */
+/** Continuous vertical line glyph used for the non-thumb track. */
 export const SCROLLER_TRACK_GLYPH = '│';
+/** Slightly heavier vertical line glyph used for the viewport thumb (both at rest and on hover). */
+export const SCROLLER_THUMB_GLYPH = '┃';
 /** Round dot node glyph (`•`, U+2022, width 1 in both Consolas and Cascadia Mono and in `displayWidth`). */
 export const SCROLLER_NODE_GLYPH = '•';
+/** Highlighted hovered round anchor glyph on the continuous rail (`◆`, U+25C6, width 1). */
+export const SCROLLER_HOVER_NODE_GLYPH = '◆';
 
 /** Resting track colour: faint/light grey. */
 export function restingTrackColor(): string {
   return palette.borderMuted;
 }
 
-/** Resting viewport segment colour: grey-blue tinted toward accent (clearly visible against track, quieter than hover accent). */
+/** Resting viewport segment colour: crisp accent-tinted blue-grey (clearly locatable against track, calmer than full hover accent). */
 export function restingThumbColor(windowColor?: string): string {
-  return mixHex(accentFor(windowColor), palette.muted, 0.4);
+  return mixHex(accentFor(windowColor), palette.muted, 0.25);
 }
 
 /** Resting round node colour (muted grey on track; tinted grey-blue inside the viewport segment). */
-export function restingNodeColor(inThumb: boolean): string {
-  return inThumb ? restingThumbColor() : palette.muted;
+export function restingNodeColor(inThumb: boolean, windowColor?: string): string {
+  return inThumb ? restingThumbColor(windowColor) : palette.muted;
 }
 
 export interface ScrollerPaintInput {
@@ -158,47 +162,77 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
   const trackColor = restingTrackColor();
   const accent = accentFor(input.windowColor);
   const thumbColor = restingThumbColor(input.windowColor);
+  const lensActive = Boolean(morphLens && clampedLevel > 0);
+  const preview = scrollerPreviewAt({index, start, height, viewportHeight, scrollerX, hoverY, lens: activeLens, now, windowColor: input.windowColor});
 
   const lines: SideSegment[][] = new Array(height);
   for (let y = 0; y < height; y++) {
     const inThumb = y >= thumb.top && y <= thumb.bottom;
     const node = nodes.get(y);
     const isNodeHovered = Boolean(node && isHovered && hoverY === y);
+    const inLens = Boolean(morphLens && lensActive && y >= morphLens.lensTop && y < morphLens.lensTop + morphLens.lensSize);
 
-    if (canExpand && clampedLevel > 0 && isNodeHovered) {
-      // Hover state: ONLY the node under the mouse turns in place into a fixed 2-cell bright accent horizontal line;
-      // every other node (inside and outside any magnifier lens) stays a plain `•`. Column 0 stays blank (`SCROLLER_GAP`).
-      const targetColor = accent;
-      const fadedLeft = lerpColor(palette.bg, targetColor, clampedLevel);
-      const len = Math.min(SCROLLER_NODE_LEN, Math.max(1, width - SCROLLER_GAP));
-      const pad = Math.max(SCROLLER_GAP, width - len);
-      const fullBar = '━'.repeat(len);
-      const leftPart = fullBar.slice(0, Math.max(0, len - 1));
-      const rightChar = fullBar.slice(-1);
-      const segs: SideSegment[] = [{text: ' '.repeat(pad)}];
-      if (leftPart) segs.push({text: leftPart, color: fadedLeft, bold: true});
-      segs.push({text: rightChar, color: targetColor, bold: true});
-      lines[y] = segs;
+    if (isNodeHovered) {
+      // Keep the vertical rail continuous: highlight the hovered round node in place (`◆`, bold accent)
+      // and bridge seamlessly from the preview card's right border (`├`/`┬`/`┴`) toward the rail (`─▸ ◆`).
+      const hasCardAnchor = Boolean(
+        preview?.overlay && y >= preview.overlay.y && y < preview.overlay.y + preview.overlay.lines.length,
+      );
+      if (hasCardAnchor && width >= 2) {
+        const stemColor = palette.borderMuted;
+        const arrowColor = canExpand ? (clampedLevel >= 1 ? accent : lerpColor(stemColor, accent, clampedLevel)) : accent;
+        if (width >= 4) {
+          lines[y] = [
+            {text: '─'.repeat(width - 3), color: stemColor},
+            {text: '▸', color: arrowColor},
+            {text: ' '},
+            {text: SCROLLER_HOVER_NODE_GLYPH, color: accent, bold: true},
+          ];
+        } else if (width === 3) {
+          lines[y] = [
+            {text: '─', color: stemColor},
+            {text: '▸', color: arrowColor},
+            {text: SCROLLER_HOVER_NODE_GLYPH, color: accent, bold: true},
+          ];
+        } else {
+          lines[y] = [
+            {text: '▸', color: arrowColor},
+            {text: SCROLLER_HOVER_NODE_GLYPH, color: accent, bold: true},
+          ];
+        }
+      } else {
+        const prefix = width > 1 ? ' '.repeat(width - 1) : '';
+        lines[y] = prefix
+          ? [{text: prefix}, {text: SCROLLER_HOVER_NODE_GLYPH, color: accent, bold: true}]
+          : [{text: SCROLLER_HOVER_NODE_GLYPH, color: accent, bold: true}];
+      }
       continue;
     }
 
     // 1-column continuous line at col `width - 1` (cols `0..width-2` always blank — including the 1-col gap).
     let glyph: string;
     let color: string;
-    let bold = false;
     if (node) {
       glyph = SCROLLER_NODE_GLYPH;
-      color = isNodeHovered ? accent : restingNodeColor(inThumb);
-      bold = isNodeHovered;
+      const baseColor = restingNodeColor(inThumb, input.windowColor);
+      if (lensActive) {
+        // Clear fisheye zone cue: dots inside the lens brighten to fg/accent while compressed dots outside stay dimmer.
+        color = inLens
+          ? lerpColor(baseColor, inThumb ? accent : palette.fg, clampedLevel)
+          : lerpColor(baseColor, inThumb ? thumbColor : trackColor, clampedLevel);
+      } else if (showHover && inThumb) {
+        const fade = canExpand ? clampedLevel : 1;
+        color = fade >= 1 ? accent : lerpColor(baseColor, accent, fade);
+      } else {
+        color = baseColor;
+      }
     } else if (inThumb) {
+      // Viewport thumb uses `┃` at both rest (tinted grey-blue) and hover (easing smoothly to full accent).
+      glyph = SCROLLER_THUMB_GLYPH;
       if (showHover) {
-        // Hover state: viewport segment turns into heavy accent `┃` (fading smoothly during hover-fade transitions).
-        glyph = '┃';
         const fade = canExpand ? clampedLevel : 1;
         color = fade >= 1 ? accent : lerpColor(thumbColor, accent, fade);
       } else {
-        // Resting state: same continuous `│` glyph in darker grey-blue tinted toward accent.
-        glyph = SCROLLER_TRACK_GLYPH;
         color = thumbColor;
       }
     } else {
@@ -208,11 +242,10 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
 
     const prefix = width > 1 ? ' '.repeat(width - 1) : '';
     lines[y] = prefix
-      ? [{text: prefix}, {text: glyph, color, ...(bold ? {bold: true} : {})}]
-      : [{text: glyph, color, ...(bold ? {bold: true} : {})}];
+      ? [{text: prefix}, {text: glyph, color}]
+      : [{text: glyph, color}];
   }
 
-  const preview = scrollerPreviewAt({index, start, height, viewportHeight, scrollerX, hoverY, lens: activeLens, now, windowColor: input.windowColor});
   return {lines, ...(preview ? {overlay: preview.overlay} : {})};
 }
 

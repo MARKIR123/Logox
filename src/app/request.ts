@@ -5,6 +5,8 @@
  * state (what the model was last told about its surroundings); it reads, never writes, the preferred name.
  */
 import {join} from 'node:path';
+import {boardHandoff} from '../actors/bulletin-handoff.js';
+import {parseAssignmentForDisplay} from '../tools/orchestration/ActorTool/brief.js';
 import type {ActorCatalog} from '../actors/catalog.js';
 import type {ActorServices} from '../actors/services.js';
 import type {DeliveryQueue} from '../actors/delivery-queue.js';
@@ -63,7 +65,7 @@ export interface RequestAssemblyDeps {
   /** The memory section of one actor's requests: fixed while its prompt cache can be warm, re-read once `cacheExpired` (see `src/app/anamnesis.ts`). */
   memoryPrompt(ownerId: string, cacheExpired: boolean): Promise<string>;
   /** The `memory-recall` context for this request, when a selection for the actor's current query has settled (`src/anamnesis/recall.ts`). */
-  recall(ownerId: string, entries: readonly HistoryEntry[]): RuntimeContextMessage | undefined;
+  recall(ownerId: string, entries: readonly HistoryEntry[], boardPaths?: readonly string[]): RuntimeContextMessage | undefined;
   /** Puts a message into a running task's inbox the way a peer message arrives (`EnsembleRuntime.injectTaskMessage()`, queued); false when the task cannot receive it now. */
   deliverToTask(ownerId: string, activityId: string, text: string, summary: string): Promise<boolean>;
 
@@ -219,7 +221,15 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     }
     // What others changed in the plan since the Director last looked: one update, changed nodes only, and nothing at all when nothing changed.
     const planChange = isDirector(context.ownerId) ? plans.peekChanges(context.ownerId) : undefined;
-    const recalled = recall(context.ownerId, entries);
+    // Select only from this activity's own prompt or steering, never an old goal, peer report or tool output.
+    const goal = !assembly.validationOnly && entries.findLast(entry => entry.activityId === context.activityId && entry.role === 'user' &&
+      (entry.inputKind === 'human' || entry.inputKind === 'director'));
+    const query = goal && (goal.inputKind === 'director' ? parseAssignmentForDisplay(goal.text) : goal.text.trim());
+    const board = query && !query.startsWith('/') ? await boardHandoff(cwd, query) : undefined;
+    if (board) contextUpdates.push(createRuntimeContextMessage('task-state', board.text, {
+      slot: 'board:' + board.id, version: board.version, paths: board.paths,
+    }));
+    const recalled = !assembly.validationOnly && recall(context.ownerId, entries, board?.paths);
     if (recalled) contextUpdates.push(recalled);
     if (planChange) contextUpdates.push(createRuntimeContextMessage('task-state', planChange.text, {slot: 'plan', token: planChange.token}));
     for (const [slot, text] of [['restriction', restriction], ['handoff', pending ? PENDING_HANDOFF_HEADER + '\n' + pending : '']] as const) {

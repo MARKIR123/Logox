@@ -50,6 +50,7 @@ export interface TeamSidebarInput {
   surfaces: CommandSurfaces | undefined;
   /** The store revision: the sidebar looks at the plan and the delegations again when it moves. */
   revision: number;
+  teamRevision: number;
   sessionId: string;
   /** The delegation record of the session (`projectDelegations()` of the store snapshot the sidebar follows), in creation order. */
   delegations: () => readonly Delegation[];
@@ -84,12 +85,12 @@ const shallow = (a: readonly unknown[], b: readonly unknown[]) => a.length === b
 const signature = (graph: TaskGraph) => JSON.stringify([graph.planned, graph.plan.id, graph.plan.title, graph.plan.status, graph.plan.nodes, [...graph.delegationOf], [...graph.synthetic]]);
 
 export function useTeamSidebar(input: TeamSidebarInput) {
-  const {windowColor = palette.accent, motion = true, board, surfaces, revision, sessionId, delegations, team, columns, width, roles, themeVersion, welcome, focus, setFocus, flash} = input;
+  const {windowColor = palette.accent, motion = true, board, surfaces, revision, teamRevision, sessionId, delegations, team, columns, width, roles, themeVersion, welcome, focus, setFocus, flash} = input;
   const subscribe = useMemo(() => board ? (listener: () => void) => board.subscribe(listener) : noSubscription, [board]);
   const boardRevision = useSyncExternalStore(subscribe, () => board?.revision ?? 0);
   const wide = columns >= DOCK_MIN_COLUMNS;
   /** The plan of this session the sidebar follows (what visibility rules look at); `peek()` never reads files. */
-  const boardPlan = useMemo(() => board?.peek(), [board, boardRevision, revision]);
+  const boardPlan = useMemo(() => board?.peek(), [board, boardRevision, teamRevision]);
   // The session's task graph, as the same object while its picture is unchanged.
   const graphCache = useRef<{key: string; graph: TaskGraph} | undefined>(undefined);
   const graph = useMemo((): TaskGraph | undefined => {
@@ -99,10 +100,10 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     if (graphCache.current?.key === key) return graphCache.current.graph;
     graphCache.current = {key, graph: next};
     return next;
-  }, [board, boardRevision, revision, boardPlan, sessionId]);
+  }, [board, boardRevision, teamRevision, boardPlan, sessionId]);
 
   // The team event stream, the acts it falls into and the view state of the stage.
-  const events = useMemo(() => team(), [revision, sessionId]);
+  const events = useMemo(() => team(), [teamRevision, sessionId]);
   const eventsRef = useRef(events); eventsRef.current = events;
   // The times the Director ended a round normally (what closes an act), the same array while they do not change.
   const closesRef = useRef<readonly number[]>([]);
@@ -111,7 +112,7 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     if (before.length === next.length && before.every((time, at) => time === next[at])) return before;
     closesRef.current = next;
     return next;
-  }, [revision, sessionId]);
+  }, [teamRevision, sessionId]);
   const acts = useMemo(() => actModel(graph, events, closes), [graph, events, closes]);
   const actsRef = useRef(acts); actsRef.current = acts;
   const [teamView, setTeamView] = useState<TeamView>(emptyTeamView);

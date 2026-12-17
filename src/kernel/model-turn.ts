@@ -55,6 +55,21 @@ export type ModelTurnResult =
   /** The closing follow-up failed after the answer was delivered: the round is complete. */
   | {readonly kind: 'finished'};
 
+/** A queued human task belongs to the next round. Never read its text into the current request. */
+export function hasQueuedInput({context, options}: AgentRun): boolean {
+  return options.store.getSnapshot().pending.some(item => !item.restored && item.sessionId === context.sessionId && item.ownerId === context.ownerId);
+}
+
+/** Only the optional follow-up may yield. Do not abort the activity or seal the inbox here. */
+function watchClosingInput(run: AgentRun) {
+  const local = new AbortController();
+  const check = () => {if (hasQueuedInput(run) || run.context.hasPendingInbox?.()) local.abort();};
+  const stopQueue = run.options.store.subscribeTo(['pending'], check);
+  const stopInbox = run.context.subscribeInbox?.(check);
+  check();
+  return {signal: AbortSignal.any([run.context.signal, local.signal]), stop() {stopQueue(); stopInbox?.();}};
+}
+
 /** Sends one request with retries, backoff and streaming display. Persists the partial reply when the request fails for good. */
 export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<ModelTurnResult> {
   const {options, state, steps, taskModel, messages} = run;
@@ -94,14 +109,17 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
       }
     }
     let reasoningSource: ReasoningSource | undefined;
+    const watch = state.closing ? watchClosingInput(run) : undefined;
+    const signal = watch?.signal ?? run.context.signal;
     try {
+      signal.throwIfAborted();
       usedProvider = taskModel?.provider() ?? options.provider();
       options.keepAlive?.wake(run.context);
       requestedAt = Date.now();
       options.context?.cacheClock.refresh(run.context, requestedAt);
       options.context?.meter(run.context).recordRequest('task');
       const response = await respondWithReasoningCap(usedProvider, request, delta => {
-        if (run.context.signal.aborted) return;
+        if (signal.aborted) return;
         if (delta.kind === 'tool') return draft(delta);
         emitted = true;
         const kind = delta.kind;
@@ -130,8 +148,8 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
           const chunkEnd = performance.now();
           perf.recordStreamChunk(run.context.ownerId + ':' + kind, chunkEnd - chunkStart, delta.text.length, chunkEnd);
         }
-      }, run.context.signal, taskModel?.reasoningSoftCap());
-      run.context.signal.throwIfAborted();
+      }, signal, taskModel?.reasoningSoftCap());
+      signal.throwIfAborted();
       endDraft('completed');
       // A local cutoff may have only streamed chunks. Conversely a non-streaming provider may only set the final source.
       const finalSource = response.message.reasoningSource;
@@ -158,8 +176,16 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
       state.providerAnswered();
       return {kind: 'turn', turn, request, thinkingId, textId, usedProvider, requestedAt};
     } catch (error) {
-      endDraft(run.context.signal.aborted ? 'cancelled' : 'failed');
+      endDraft(signal.aborted ? 'cancelled' : 'failed');
       options.store.flush();
+      // The answer already stands. Never spend task retries, switch model or downgrade images for bookkeeping.
+      if (state.closing && !run.context.signal.aborted) {
+        const step = steps.finish(thinkingId, signal.aborted ? 'cancelled' : 'failed');
+        await run.persist({role: 'assistant', text: '', memoryOnly: true}, step);
+        if (await run.holdClose() || await run.drainInbox(true)) return {kind: 'rebuild'};
+        run.context.signal.throwIfAborted();
+        return {kind: 'finished'};
+      }
       if (error instanceof ProviderError && error.diagnostic?.issue === 'too_many_images' && options.context && !run.context.signal.aborted && state.imageRetry()) {
         options.context.downgradeImages(run.context);
         steps.finish(thinkingId, 'failed'); steps.endGroup('failed');
@@ -200,7 +226,7 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
           ...(failedOutput.text.length ? {partialChars: failedOutput.text.length} : {}),
           startedAt: burstStartedAt};
         attemptStep = steps.interrupted(thinkingId, retryMeta); steps.endGroup('failed');
-        // Partial text streamed by a dropped attempt folds into the retry row in the timeline instead of sitting as an orphan reply.
+        // Keep streamed prose at its reading anchor, marked as interrupted, not as a second delivered answer.
         if (textId && failedOutput.text.trim()) options.store.updateMessage(textId, {droppedByAttempt: thinkingId});
       }
       // Stream drops and HTTP 429/5xx share one in-loop retry path up to `options.retries` (`max_retries`); task-level handoffs keep `actorServices.recovery`.
@@ -230,11 +256,6 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
         : steps.finish(thinkingId, 'failed');
       if (!run.context.signal.aborted && textId && text.trim() && (interruption || attempt > 0)) options.store.updateMessage(textId, {droppedByAttempt: thinkingId});
       await run.persist({role: 'assistant', text, ...(reasoning ? {reasoning, reasoningSource} : {}), ...(state.closing ? {memoryOnly: true as const} : {})}, step);
-      if (state.closing && !run.context.signal.aborted) {
-        if (await run.drainInbox(true)) return {kind: 'rebuild'};
-        run.context.signal.throwIfAborted();
-        return {kind: 'finished'};
-      }
       if (await taskModel?.fallback(error)) {
         state.foreignModelSignatures(messages.flatMap(message => message.role === 'assistant' && message.signature ? [message.signature] : []));
         options.context?.meter(run.context).invalidate();
@@ -243,6 +264,6 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
       }
       if (error instanceof ProviderError) error.context = {...taskModel?.selection(), attempts: attempt + 1};
       throw error;
-    }
+    } finally {watch?.stop();}
   }
 }

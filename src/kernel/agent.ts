@@ -41,7 +41,7 @@ import type {AgentRun} from './run.js';
 export {UserCancelledError, promptCacheKey} from './request.js';
 export {interruptedToolText} from './tool-batch.js';
 
-export interface AgentAssembly {capabilities: ProviderCapabilities; history: readonly ModelMessage[]; unavailableTools?: readonly string[]}
+export interface AgentAssembly {capabilities: ProviderCapabilities; history: readonly ModelMessage[]; unavailableTools?: readonly string[]; validationOnly?: boolean}
 export interface AgentRequestBase {
   toolDiscovery?: NonNullable<ModelRequest['toolDiscovery']>;
   system: string;
@@ -268,7 +268,8 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
           ready = next;
         }
         state.requestSent();
-        run.context.report(state.recoveringKind ? state.recoveringKind === 'no_delivery' ? 'Adjusting' : 'Resuming' : 'Model processing',
+        if (state.closing) run.context.report('Writing synopsis', 'Answer delivered');
+        else run.context.report(state.recoveringKind ? state.recoveringKind === 'no_delivery' ? 'Adjusting' : 'Resuming' : 'Model processing',
           state.recoveringKind ? state.recovery : 'Round trip ' + state.iteration);
         const got = await requestTurn(run, ready);
         if (got.kind === 'rebuild') {reasoningCuts = 0; continue;}
@@ -277,7 +278,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
         const {request, thinkingId} = got;
         if (turn.softCutoff) {
           if (ready.prepared) options.context?.observe(run.context, request, turn, ready.prepared.model);
-          const retry = reasoningRetry(request, turn.message, ++reasoningCuts, run.context.activityId, ready.assembly.capabilities.reasoningCutoffRecovery);
+          const retry = state.closing ? undefined : reasoningRetry(request, turn.message, ++reasoningCuts, run.context.activityId, ready.assembly.capabilities.reasoningCutoffRecovery);
           await run.persist(turn.message, thinkingStep, true);
           if (!retry) {
             if (!state.closing) throw new ExecutionRecoveryError('no_delivery', isDirector(run.context.ownerId) ? 'stop' : 'handoff', REASONING_CUTOFF_ERROR);

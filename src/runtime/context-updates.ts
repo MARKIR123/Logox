@@ -25,12 +25,19 @@ export function createRuntimeContextMessage(kind: RuntimeContextMessage['kind'],
   return runtimeContextMessageSchema.parse({role: 'context', kind, text, ...(data ? {data} : {})});
 }
 
+/** A board slot identifies one project topic across activities; the version covers the delivered facts. */
+export function isBoardUpdate(message: {kind: string; data?: Readonly<Record<string, unknown>> | undefined}): boolean {
+  return message.kind === 'task-state' && typeof message.data?.slot === 'string' && message.data.slot.startsWith('board:');
+}
+
 /**
- * The dim timeline row of a `memory-recall` context (`Recalled 2 memories`; open, one record file name per line), so the person sees what was recalled.
+ * The dim timeline row of a board handoff or memory recall (`Recalled 2 memories`; open, one record file name per line), so the person sees what was recalled.
  * Live requests (`kernel/request.ts:contextAppender`) and a restore (`app/restore.ts`) both draw it from here.
  */
 export function recallNotice(message: {readonly kind: string; readonly data?: Readonly<Record<string, unknown>> | undefined}):
   {readonly notice: {readonly kind: 'recall'; readonly label: string}; readonly text: string} | undefined {
+  if (isBoardUpdate(message)) return {notice: {kind: 'recall', label: 'Board · ' + String(message.data?.slot).slice(6)},
+    text: Array.isArray(message.data?.paths) && message.data.paths.length ? '.logox/bulletin.md\n' + String(message.data.paths[0]).split(/[\\/]/).pop() : 'Source unavailable'};
   const paths = message.kind === 'memory-recall' && Array.isArray(message.data?.paths) ? message.data.paths.filter((path): path is string => typeof path === 'string') : [];
   if (!paths.length) return undefined;
   return {notice: {kind: 'recall', label: 'Recalled ' + paths.length + (paths.length === 1 ? ' memory' : ' memories')}, text: paths.map(path => path.split(/[\\/]/).pop()!).join('\n')};

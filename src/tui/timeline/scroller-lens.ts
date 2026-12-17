@@ -1,6 +1,6 @@
 // Scroller node layout: resting density layout, dense-session magnifier lens state machine, lens thumb and hit-testing.
 import {
-  SCROLLER_LENS_ROWS, clampInt, currentRoundIndex, rowToTrackY, thumbRange,
+  SCROLLER_LENS_ROWS, SCROLLER_MIN_THUMB_ROWS, clampInt, currentRoundIndex, rowToTrackY, thumbRange,
   type ScrollerIndex, type ScrollerRound, type ScrollerThumb,
 } from './scroller-geometry.js';
 
@@ -60,12 +60,19 @@ export interface ScrollerHit {
 
 const restingLayoutCache = new WeakMap<ScrollerIndex, Map<string, ScrollerRestingLayout>>();
 
+/** Maximum number of resting round dots that fit in `height` rows with at least one `│` row between any two dots. */
+export function maxRestingDots(height: number): number {
+  return height <= 0 ? 0 : Math.floor((height + 1) / 2);
+}
+
 /**
  * Compute resting dot stations enforcing the density rule: any two dots keep at least one `│` row between them.
- * - When every round already maps to a row with gap >= 2 from its neighbors, nothing merges (`merged = false`)
- *   and every round keeps its exact proportional `rowToTrackY` row.
- * - When rounds collide or sit on adjacent rows, stretches that map within 1 row merge into a single dot placed
- *   at the stretch's proportional position (clamped to keep >= 1 `│` between adjacent dots).
+ * - When `rounds.length <= maxRestingDots(height)`, every round gets its own distinct dot (`merged = false`):
+ *   if rounds already sit >= 2 rows apart they keep their exact proportional `rowToTrackY` row; otherwise
+ *   colliding or adjacent rows spread minimally via bounded isotonic regression (PAVA) so no premature merging
+ *   or Fisheye Lens activation occurs.
+ * - Only when `rounds.length > maxRestingDots(height)` (physically too many rounds to fit with `>= 1` `│` gap)
+ *   do stretches merge into shared dots (`merged = true`), enabling the hover Fisheye Magnifier Lens.
  */
 export function restingLayout(index: ScrollerIndex, height: number, currentRound = -1): ScrollerRestingLayout {
   const {rounds, totalRows} = index;
@@ -89,12 +96,42 @@ export function restingLayout(index: ScrollerIndex, height: number, currentRound
   const nodes = new Map<number, ScrollerNode>();
   const roundToRow = new Array<number>(n);
 
-  if (!hasCollisionOrAdjacent) {
-    for (let i = 0; i < n; i++) {
-      const y = rawYs[i]!;
-      const round = rounds[i]!;
-      nodes.set(y, {y, round, startIndex: i, endIndex: i, mergedCount: 1});
-      roundToRow[i] = y;
+  if (n <= maxRestingDots(height)) {
+    if (!hasCollisionOrAdjacent) {
+      for (let i = 0; i < n; i++) {
+        const y = rawYs[i]!;
+        const round = rounds[i]!;
+        nodes.set(y, {y, round, startIndex: i, endIndex: i, mergedCount: 1});
+        roundToRow[i] = y;
+      }
+    } else {
+      // Bounded isotonic projection (PAVA) on z[i] = y[i] - 2*i in [0, (height - 1) - 2*(n - 1)]:
+      // preserves exact proportional rows for non-colliding rounds while minimally spreading colliding clusters.
+      const maxZ = (height - 1) - 2 * (n - 1);
+      const blocks: Array<{start: number; end: number; sum: number}> = [];
+      for (let i = 0; i < n; i++) {
+        blocks.push({start: i, end: i, sum: rawYs[i]! - 2 * i});
+        while (blocks.length >= 2) {
+          const b = blocks[blocks.length - 1]!;
+          const a = blocks[blocks.length - 2]!;
+          if (a.sum / (a.end - a.start + 1) > b.sum / (b.end - b.start + 1)) {
+            a.end = b.end;
+            a.sum += b.sum;
+            blocks.pop();
+          } else {
+            break;
+          }
+        }
+      }
+      for (const block of blocks) {
+        const meanZ = clampInt(Math.round(block.sum / (block.end - block.start + 1)), 0, maxZ);
+        for (let i = block.start; i <= block.end; i++) {
+          const y = meanZ + 2 * i;
+          const round = rounds[i]!;
+          nodes.set(y, {y, round, startIndex: i, endIndex: i, mergedCount: 1});
+          roundToRow[i] = y;
+        }
+      }
     }
     const result: ScrollerRestingLayout = {nodes, merged: false, roundToRow};
     if (!byKey) {byKey = new Map(); restingLayoutCache.set(index, byKey);}
@@ -441,9 +478,15 @@ export function lensThumbRange(
   if (height <= 0 || index.totalRows <= 0) return {top: 0, bottom: 0, size: 0};
   const vp = Math.max(1, viewportHeight);
   if (index.totalRows <= vp) return {top: 0, bottom: height - 1, size: height};
-  const top = clampInt(timelineRowToLensY(index, start, lens), 0, height - 1);
+  let top = clampInt(timelineRowToLensY(index, start, lens), 0, height - 1);
   const bottomRow = Math.min(index.totalRows - 1, start + vp - 1);
-  const bottom = clampInt(Math.max(top, timelineRowToLensY(index, bottomRow, lens)), 0, height - 1);
+  let bottom = clampInt(Math.max(top, timelineRowToLensY(index, bottomRow, lens)), 0, height - 1);
+  const minSize = Math.min(height, SCROLLER_MIN_THUMB_ROWS);
+  if (bottom - top + 1 < minSize) {
+    const mid = Math.floor((top + bottom) / 2);
+    top = clampInt(mid - Math.floor(minSize / 2), 0, height - minSize);
+    bottom = top + minSize - 1;
+  }
   return {top, bottom, size: bottom - top + 1};
 }
 

@@ -528,7 +528,7 @@ export async function createSessionApplication(options: SessionApplicationOption
       pages.refreshCurrentPage(workbenchFrame(actorId, {...refresh.project(fresh), reports, reportsUnavailable: !!reportsUnavailable}));
     });
   });
-  const replayed = await replaySession({session, journal, store, ensemble, actors, actorServices, notice, systemEvents, ...recovered});
+  const replayed = await replaySession({session, journal, store, ensemble, actors, actorServices, notice, systemEvents, restoreReading: sessionStatus.restoreReading, ...recovered});
   const notices = await createNotices({session, journal, notice});
   // A skill restored twice is one the person keeps needing: suggest pinning it (read notice; the same skill replaces its own notice).
   if (resources.curator) resources.curator.onRestored = ({skill, pinSuggested}) => {
@@ -637,7 +637,7 @@ export async function createSessionApplication(options: SessionApplicationOption
       stopEvalUpdates();
       state.closed = true; shellJobs.dispose(); prosoche.dispose(); actorServices.close(); keepAlive.dispose(); commands.abort(); surfaces.close(); stopPageUpdates(); stopNotifier(); store.interactions.close(); state.compactTask?.controller.abort();
       try {
-        await Promise.all([authentication.close(), ensemble.close(), anamnesis.lifecycle.close(), state.compactTask?.done, state.reloadTask, state.permissionTask, sessionStatus.meterRestore, sessionStatus.subscriptionsDone(), permissions.flushStats()]);
+        await Promise.all([authentication.close(), ensemble.close(), anamnesis.lifecycle.close(), state.compactTask?.done, state.reloadTask, state.permissionTask, sessionStatus.meterRestore(), sessionStatus.subscriptionsDone(), permissions.flushStats()]);
         await Promise.allSettled([modelSelection.selectionDone(), ...telemetryJobs]); await actorServices.flush(); await plans.flush(); await usage.flush(); await systems.flush(); await replayed.heldTail(); await notices.tail();
       } finally {replayed.stopHeld(); await sessionStatus.closeGit(); stopPermissionPolicy(); stopPermissions(); stopSystemUpdates(); input.stopPending(); stopSurfaceErrors(); stopLoginErrors();}
     },

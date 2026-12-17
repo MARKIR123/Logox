@@ -21,6 +21,8 @@ import {runTerminal} from '../src/terminal-launch.js';
 import {ApplicationStage, withBuildReload} from '../src/tui/application.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
+import {perf} from '../src/runtime/perf.js';
+import {touchImages} from '../src/tui/terminal/image-source.js';
 import {finalizingProvider} from './runtime-fixture.js';
 import {waitFor} from './wait-for.js';
 
@@ -719,6 +721,40 @@ test('the terminal opens left at 90 columns, and s and e edit the current saved 
     assert.match(output.lines.join('\n'), /❯ ★ Updated title/);
     assert.equal((await app.sessions.info('first'))?.title, 'Updated title');
   } finally {
+    if (instance) {await act(async () => {instance!.unmount();}); await instance.waitUntilExit();}
+    input.destroy(); output.destroy(); await f.cleanup();
+  }
+});
+
+test('the full-screen sessions picker skips hidden history layout and catches up on close', async t => {
+  const f = await fixture(), {app} = f;
+  const input = new Input(), output = new TerminalScreen(); output.resize(112, 25);
+  const active = t.mock.getter(perf, 'active', () => true);
+  const render = t.mock.method(perf, 'recordRender', () => {});
+  const stageCount = () => render.mock.calls.filter(call => call.arguments[0] === 'stage_rows').length;
+  let instance: ReturnType<typeof renderTerminal> | undefined;
+  try {
+    app.store.message('first', 'logox', 'assistant', 'Before opening');
+    app.store.flush();
+    await act(async () => {instance = renderTerminal(<ApplicationStage application={app}/>, {stdout: output, stdin: input, stderr: output,
+      interactive: true, alternateScreen: true, incrementalRendering: true, patchConsole: false, exitOnCtrlC: false, maxFps: 60});});
+    await instance!.waitUntilRenderFlush();
+    const before = stageCount();
+    assert.ok(before > 0);
+    await act(async () => {await app.submit('/resume');});
+    await act(async () => {
+      touchImages();
+      app.store.message('first', 'logox', 'assistant', 'Arrived underneath');
+      app.store.flush();
+    });
+    await instance!.waitUntilRenderFlush();
+    assert.ok(output.lines.some(line => line.includes('Current project')));
+    assert.equal(stageCount(), before, 'a covered timeline must not be laid out');
+    await act(async () => {app.surfaces.cancel();});
+    await instance!.waitUntilRenderFlush();
+    assert.ok(output.lines.some(line => line.includes('Arrived underneath')));
+  } finally {
+    active.mock.restore(); render.mock.restore();
     if (instance) {await act(async () => {instance!.unmount();}); await instance.waitUntilExit();}
     input.destroy(); output.destroy(); await f.cleanup();
   }

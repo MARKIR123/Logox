@@ -174,7 +174,7 @@ function renderDetails(context: ActorActivityContext, actorTreeFrame: ToolFrame,
       stage.deliver(message, {rail: color, noticeFrame: actorTreeFrame, open: context.isOpen});
     } else if (message.role === 'user') {
       // The person typed to this actor while it worked (its own window, or `@actor` from the Director window): they speak in the card.
-      stage.incoming(() => pushPeerMessage(builder, {id: message.id, from: 'user', tags: [], body: message.text.trim(), expanded: context.isOpen?.(expanderId(message.id)) ?? false,
+      stage.incoming(() => pushPeerMessage(builder, {id: message.id, from: 'user', tags: [], body: message.text, attachments: message.attachments, expanded: context.isOpen?.(expanderId(message.id)) ?? false,
         frame: incomingFrame, ...breakoutOpts, roles, speaker: {name: userLabel(), glyph: '❯', color: palette.user}}));
     } else {
       speaking(message.id, () => context.renderMessage(message, actorTreeFrame));

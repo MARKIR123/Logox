@@ -5,18 +5,18 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {buildStageRows, stageScrollerIndex} from '../src/tui/timeline/stage.js';
 import {
-  SCROLLER_GAP, SCROLLER_LENS_ROWS, SCROLLER_NARROW_RESERVE, SCROLLER_NODE_LEN, SCROLLER_RESERVE,
+  SCROLLER_GAP, SCROLLER_LENS_ROWS, SCROLLER_MIN_THUMB_ROWS, SCROLLER_NARROW_RESERVE, SCROLLER_NODE_LEN, SCROLLER_RESERVE,
   buildScrollerIndex, currentRoundIndex, rowToTrackY, scrollerReserveWidth, thumbRange, thumbYToStart,
   type ScrollerRound,
 } from '../src/tui/timeline/scroller-geometry.js';
 import {
-  lensLayout, lensThumbRange, nodesByRow, openScrollerLens, restingLayout, scrollerHitAt, scrollerNeedsLens,
+  lensLayout, lensThumbRange, maxRestingDots, nodesByRow, openScrollerLens, restingLayout, scrollerHitAt, scrollerNeedsLens,
   stepScrollerLens, wheelScrollerLens,
 } from '../src/tui/timeline/scroller-lens.js';
 import {buildPreviewCard, roundMetaLine, scrollerPreviewAt} from '../src/tui/timeline/scroller-preview.js';
 import {reflowSynopsis} from '../src/tui/timeline/scroller-text.js';
 import {
-  SCROLLER_NODE_GLYPH, SCROLLER_TRACK_GLYPH, createPlaneScroller, paintScroller, restingThumbColor, restingTrackColor,
+  SCROLLER_HOVER_NODE_GLYPH, SCROLLER_NODE_GLYPH, SCROLLER_THUMB_GLYPH, SCROLLER_TRACK_GLYPH, createPlaneScroller, paintScroller, restingThumbColor, restingTrackColor,
 } from '../src/tui/timeline/scroller.js';
 import {formatElapsed, formatFinishTime, roundFooterText} from '../src/tui/appearance/animation.js';
 import {TerminalPlane, type Placed} from '../src/tui/terminal/terminal-plane.js';
@@ -139,7 +139,7 @@ function mountApp(store: RuntimeStore, {columns = 100, rows = 24, sessionId = 's
   return {output, settle, key, mouse, async close() {instance.unmount(); await instance.waitUntilExit(); input.destroy(); output.destroy();}};
 }
 
-test('resting state uses │ track and • round dots: faint grey track, darker accent-tinted grey-blue viewport segment, zero ticks/error/full-accent', () => {
+test('resting state uses │ track, ┃ tinted viewport thumb, and • round dots: faint grey track, darker accent-tinted grey-blue viewport segment, zero ticks/error/full-accent', () => {
   const rounds: ScrollerRound[] = [
     {index: 0, startRow: 0, endRow: 24, headerMessageId: 'r0-who', prompt: 'First', durationMs: 10_000, finishedAt: 1_700_000_010_000},
     {index: 1, startRow: 25, endRow: 49, headerMessageId: 'r1-who', prompt: 'Second', durationMs: 20_000, finishedAt: 1_700_000_040_000},
@@ -149,6 +149,7 @@ test('resting state uses │ track and • round dots: faint grey track, darker 
   const nodes = nodesByRow(index, 21, 0);
   assert.equal(nodes.size, 3, 'one node per round');
   assert.equal(SCROLLER_TRACK_GLYPH, '│');
+  assert.equal(SCROLLER_THUMB_GLYPH, '┃');
   assert.equal(SCROLLER_NODE_GLYPH, '•');
   assert.equal(stringWidth(SCROLLER_NODE_GLYPH), 1, 'dot node glyph is 1 cell wide in displayWidth');
 
@@ -162,8 +163,11 @@ test('resting state uses │ track and • round dots: faint grey track, darker 
     assert.equal([...txt].length, 4, 'resting scroller fills exact 4-col reservation');
     assert.equal(txt.slice(0, 3), '   ', 'cols 0..2 stay blank at rest (including 1-col gap)');
     const glyph = txt[3]!;
-    assert.ok(glyph === SCROLLER_TRACK_GLYPH || glyph === SCROLLER_NODE_GLYPH, `row ${y}: resting glyph must be │ or • (got ${JSON.stringify(glyph)})`);
-    assert.doesNotMatch(txt, /[╷╵▕┃×✕●·┤]/, 'no ruler ticks, broken caps, blocks, or error marks at rest');
+    assert.ok(
+      glyph === SCROLLER_TRACK_GLYPH || glyph === SCROLLER_THUMB_GLYPH || glyph === SCROLLER_NODE_GLYPH,
+      `row ${y}: resting glyph must be │, ┃, or • (got ${JSON.stringify(glyph)})`,
+    );
+    assert.doesNotMatch(txt, /[╷╵▕×✕●·┤]/, 'no ruler ticks, broken caps, blocks, or error marks at rest');
     for (const seg of line) {
       assert.notEqual(seg.color, palette.accent, 'no full accent colour at rest');
       assert.notEqual(seg.color, palette.error, 'no error colour at rest');
@@ -174,7 +178,7 @@ test('resting state uses │ track and • round dots: faint grey track, darker 
   assert.equal(thumb.size, 4);
   assert.equal(segText(painted.lines[0]!), '   •', 'round 0 dot node on line');
   assert.equal(painted.lines[0]![1]?.color, restingThumbColor(), 'dot node inside viewport segment uses grey-blue thumb tint');
-  assert.equal(segText(painted.lines[1]!), '   │', 'viewport segment uses same │ glyph');
+  assert.equal(segText(painted.lines[1]!), '   ┃', 'resting viewport segment uses ┃ glyph');
   assert.equal(painted.lines[1]![1]?.color, restingThumbColor(), 'viewport segment uses named accent-tinted grey-blue token');
   assert.equal(painted.lines[4]![1]?.color, restingTrackColor(), 'track uses faint grey token');
   assert.ok(
@@ -187,7 +191,7 @@ test('resting state uses │ track and • round dots: faint grey track, darker 
   assert.equal(segText(painted.lines[20]!), '   │', 'bottom row stays continuous │');
 });
 
-test('hover state: ONLY the hovered node turns into bright accent ━━; all other nodes stay • in place; viewport segment becomes heavy accent ┃', () => {
+test('hover state: hovered node becomes bold accent ◆ with connected ─▸ pointer; all other nodes stay • in place; viewport segment becomes heavy accent ┃', () => {
   const store = buildMultiRoundStore();
   const rows = buildStageRows(store.getSnapshot(), 'scroll-s', 'logox', 90, {}, null);
   const index = stageScrollerIndex(rows)!;
@@ -204,18 +208,19 @@ test('hover state: ONLY the hovered node turns into bright accent ━━; all ot
   const yR3 = [...nodes.entries()].find(([, r]) => r.index === 2)![0]; // round 3 had a failed actor/activity
   const expanded = paintScroller({index, start: index.rounds[1]!.startRow, height: 24, width: SCROLLER_RESERVE, scrollerX: 90, level: 1, hoverY: yR1});
   assert.equal(expanded.lines.length, 24);
-  for (const line of expanded.lines) {
+  for (let y = 0; y < expanded.lines.length; y++) {
+    const line = expanded.lines[y]!;
     const txt = segText(line);
     assert.equal([...txt].length, SCROLLER_RESERVE, 'every scroller line stays exactly 4 cells wide');
-    assert.equal(txt[0], ' ', 'col 0 stays blank gap when hovered');
-    assert.doesNotMatch(txt, /[✕×]/, 'zero error glyphs on hover');
+    if (y !== yR1) assert.equal(txt[0], ' ', `row ${y}: col 0 stays blank gap when not anchoring preview card`);
+    assert.doesNotMatch(txt, /[✕×━]/, 'zero error glyphs and zero detached ━━ bar on hover');
     for (const seg of line) {
       assert.notEqual(seg.color, palette.error, 'zero error red colour on hover even for a round with failed tools');
     }
   }
-  // ONLY the hovered node extends into a fixed 2-cell bright accent horizontal line `━━`; all other nodes stay `•` and do not move!
-  assert.equal(SCROLLER_NODE_LEN, 2);
-  assert.equal(segText(expanded.lines[yR1]!), '  ━━', 'hovered round node turns into bright bold 2-cell horizontal line');
+  // Hovered node highlights in place as bold accent `◆` with connected `─▸ ◆` pointer; all other nodes stay `•` and do not move!
+  assert.equal(SCROLLER_HOVER_NODE_GLYPH, '◆');
+  assert.equal(segText(expanded.lines[yR1]!), '─▸ ◆', 'hovered round node connects card pointer ─▸ to bold accent ◆ on the rail');
   assert.equal(expanded.lines[yR1]!.at(-1)?.color, palette.accent, 'hovered round node uses accent colour');
   assert.equal(expanded.lines[yR1]!.at(-1)?.bold, true, 'hovered round node is bold');
   assert.equal(segText(expanded.lines[yR2]!), '   •', 'non-hovered round 2 node stays • and does not move');
@@ -230,15 +235,15 @@ test('hover state: ONLY the hovered node turns into bright accent ━━; all ot
   assert.equal(expanded.lines[thumbOnlyY!]![1]?.color, palette.accent, 'heavy viewport segment uses accent colour on hover');
 });
 
-test('preview card: horizontal rule between 1-line prompt and CJK-reflowed synopsis (no rule when absent), plus round-footer timing', () => {
+test('preview card: slim airy card with Round X / N · Current, max 2 synopsis lines, no inner rule, Click to jump, and hoverY pointer junction', () => {
   const sameDayRef = new Date(2026, 11, 8, 16, 0, 0).getTime();
   const sameDayFinish = new Date(2026, 11, 8, 14, 32, 0).getTime();
   const prevDayFinish = new Date(2026, 11, 7, 14, 32, 0).getTime();
 
   // CJK + English reflow joins hard line breaks without stray spaces between Han chars and wraps cleanly by display width (no ragged short lines).
   const hardBrokenCjk = '修复了侧边滚动尺与小剧场\n的 Sixel 图像重叠问题，\n并统一了 timeline/stage.ts 的\n摘要提取逻辑与测试验证，确保暗色与亮色主题下全部通过并满足回归性能预算要求。';
-  const reflowedCjk = reflowSynopsis(hardBrokenCjk, 36, 4);
-  assert.ok(reflowedCjk.length >= 2 && reflowedCjk.length <= 4, 'CJK synopsis wraps cleanly into <= 4 lines');
+  const reflowedCjk = reflowSynopsis(hardBrokenCjk, 36, 2);
+  assert.equal(reflowedCjk.length, 2, 'CJK synopsis wraps cleanly into max 2 lines');
   assert.ok(!reflowedCjk.join('').includes('场 的'), 'joining CJK hard line breaks inserts no stray space between Han chars');
   for (let i = 0; i < reflowedCjk.length; i++) {
     assert.ok(stringWidth(reflowedCjk[i]!) <= 36, `line ${i} fits within display width 36`);
@@ -260,7 +265,7 @@ test('preview card: horizontal rule between 1-line prompt and CJK-reflowed synop
   assert.equal(roundMetaLine({...longRound, finishedAt: prevDayFinish}, sameDayRef), `3m 12s · ${formatFinishTime(prevDayFinish, sameDayRef)}`);
   assert.equal(roundMetaLine({...longRound, finishedAt: prevDayFinish}, sameDayRef), '3m 12s · 2026-12-07 14:32');
 
-  const card = buildPreviewCard(longRound, {scrollerX: 93, hoverY: 10, height: 24, now: sameDayRef});
+  const card = buildPreviewCard(longRound, {scrollerX: 93, hoverY: 10, height: 24, totalRounds: 42, isCurrent: true, now: sameDayRef});
   assert.ok(card, 'preview card produced');
   const expectedBg = canvasBg();
   assert.equal(card!.lines[0]![0]?.color, palette.borderMuted, 'preview card uses muted rounded border');
@@ -273,22 +278,33 @@ test('preview card: horizontal rule between 1-line prompt and CJK-reflowed synop
     }
   }
   const plain = card!.lines.map(segText);
-  assert.match(plain[0]!, /^╭─ Round 3 ─+╮$/);
-  // Structure: top border + 1 prompt line + 1 muted horizontal rule + 4 synopsis lines + 1 meta line + bottom border = 9 lines.
-  assert.equal(plain.length, 9, 'border + 1 prompt line + horizontal rule + 4 synopsis lines + meta + border');
-  assert.match(plain[1]!, /Refactor the entire.*…\s*│$/, 'prompt is strictly 1 line clipped with ellipsis');
-  const innerWidth = card!.width - 4;
-  assert.equal(plain[2]!, `│ ${'─'.repeat(innerWidth)} │`, 'thin muted horizontal rule spans card inner width between prompt and synopsis');
-  assert.equal(card!.lines[2]![1]?.color, palette.muted, 'horizontal rule uses muted colour');
+  assert.match(plain[0]!, /^╭─ Round 3 \/ 42 · Current ─+╮$/);
+  // Structure: top border + 1 prompt line + 1 blank breathing row + max 2 synopsis lines + 1 footer line + bottom border = 7 lines (no inner horizontal rule!).
+  assert.equal(plain.length, 7, 'border + 1 prompt line + blank breathing gap + 2 synopsis lines + footer + border (no inner divider)');
+  assert.ok(!plain.slice(1, -1).some(line => /^│ ─+ [│├]$/.test(line)), 'no heavy inner horizontal divider');
+  assert.match(plain[1]!, /Refactor the entire.*…\s*[│├]$/, 'prompt is strictly 1 line clipped with ellipsis');
+  assert.match(plain[2]!, /^│ +[│├]$/, '1-line blank breathing gap separates prompt from synopsis');
   assert.match(plain[3]!, /Unified the Timeline gutter across depths/, 'hard line breaks inside synopsis are joined and reflowed cleanly');
-  assert.match(plain[6]!, /…\s*│$/, '4th synopsis line clipped with ellipsis');
-  assert.match(plain[7]!, /3m 12s · 14:32/, 'muted footer line shows work time and timestamp');
+  assert.match(plain[4]!, /…\s*[│├]$/, '2nd synopsis line clipped with ellipsis');
+  assert.match(plain[5]!, /3m 12s · 14:32\s+Click to jump [│├]$/, 'footer shows timing left-aligned and Click to jump right-aligned');
+  // Pointer junction aligns exactly on hoverY!
+  const anchorIdx = 10 - card!.y;
+  assert.ok(anchorIdx > 0 && anchorIdx < plain.length - 1);
+  assert.ok(plain[anchorIdx]!.endsWith(' ├'), `interior anchor row ${anchorIdx} emits ├ junction at hoverY`);
   assert.ok(!plain.join('\n').includes('$'), 'no cost shown on preview card');
   assert.ok(!plain.join('\n').includes('Techne'), 'no actor list shown on preview card');
   assert.ok(!plain.join('\n').includes('✕'), 'no failure line shown on preview card');
-  assert.ok(card!.x + card!.width <= 93, 'card sits immediately to the left of the scroller');
+  assert.equal(card!.x + card!.width, 93, 'card sits flush against scrollerX so border meets ─▸ ◆ seamlessly');
 
-  // Round without synopsis omits BOTH the horizontal rule AND the synopsis block.
+  // Top-anchored (hoverY = 0) emits `┬` on top border; bottom-anchored (hoverY = height - 1) emits `┴` on bottom border.
+  const topCard = buildPreviewCard(longRound, {scrollerX: 93, hoverY: 0, height: 24, totalRounds: 42, now: sameDayRef})!;
+  assert.equal(topCard.y, 0);
+  assert.match(segText(topCard.lines[0]!), /^╭─ Round 3 \/ 42 ─+┬$/, 'top-anchored card connects via ┬ on row 0');
+  const bottomCard = buildPreviewCard(longRound, {scrollerX: 93, hoverY: 23, height: 24, totalRounds: 42, now: sameDayRef})!;
+  assert.equal(bottomCard.y + bottomCard.lines.length - 1, 23);
+  assert.match(segText(bottomCard.lines.at(-1)!), /^╰─+┴$/, 'bottom-anchored card connects via ┴ on bottom row');
+
+  // Round without synopsis omits synopsis block; narrow width drops Click to jump cleanly while keeping timing.
   const noSynRound: ScrollerRound = {
     index: 3,
     startRow: 81,
@@ -298,13 +314,18 @@ test('preview card: horizontal rule between 1-line prompt and CJK-reflowed synop
     durationMs: 40_000,
     finishedAt: sameDayFinish,
   };
-  const compactCard = buildPreviewCard(noSynRound, {scrollerX: 93, hoverY: 10, height: 24, now: sameDayRef});
+  const compactCard = buildPreviewCard(noSynRound, {scrollerX: 93, hoverY: 10, height: 24, totalRounds: 8, now: sameDayRef});
   assert.ok(compactCard, 'card without synopsis produced');
   const compactPlain = compactCard!.lines.map(segText);
-  assert.equal(compactPlain.length, 4, 'border + 1 prompt line + 1 meta line + border (no rule, no synopsis)');
-  assert.ok(!compactPlain.slice(1, -1).some(line => /^│ ─+ │$/.test(line)), 'no horizontal rule when synopsis is absent');
+  assert.equal(compactPlain.length, 4, 'border + 1 prompt line + 1 footer line + border (no synopsis)');
+  assert.match(compactPlain[0]!, /^╭─ Round 4 \/ 8 ─+╮$/);
   assert.match(compactPlain[1]!, /Short question with no synopsis\./);
-  assert.match(compactPlain[2]!, new RegExp(`${formatElapsed(40_000, 'spaced')} · 14:32`));
+  assert.match(compactPlain[2]!, new RegExp(`${formatElapsed(40_000, 'spaced')} · 14:32.*Click to jump`));
+
+  const narrowCard = buildPreviewCard(noSynRound, {scrollerX: 24, hoverY: 10, height: 24, totalRounds: 8, now: sameDayRef})!;
+  const narrowPlain = narrowCard.lines.map(segText);
+  assert.ok(!narrowPlain.join('\n').includes('Click to jump'), 'narrow card drops Click to jump whole when room is tight');
+  assert.match(narrowPlain[2]!, /40s · 14:32/, 'narrow card preserves timing');
 });
 
 test('width reservation: hidden when content fits, narrow (< 60) reserves 2 (gap+track), normal reserves 4 (gap+scroller)', () => {
@@ -320,10 +341,11 @@ test('width reservation: hidden when content fits, narrow (< 60) reserves 2 (gap
   const rows = buildStageRows(store.getSnapshot(), 'scroll-s', 'logox', 50, {}, null);
   const index = stageScrollerIndex(rows)!;
   const narrow = paintScroller({index, start: 0, height: 20, width: SCROLLER_NARROW_RESERVE, scrollerX: 50, level: 1, hoverY: 0});
-  for (const line of narrow.lines) {
-    const txt = segText(line);
+  for (let y = 0; y < narrow.lines.length; y++) {
+    const txt = segText(narrow.lines[y]!);
     assert.equal([...txt].length, SCROLLER_NARROW_RESERVE);
-    assert.equal(txt[0], ' ', 'narrow mode still keeps 1-col blank gap');
+    if (y === 0) assert.equal(txt, '▸◆', 'narrow hovered node connects card via ▸◆');
+    else assert.equal(txt[0], ' ', 'narrow mode keeps 1-col blank gap on non-anchored rows');
   }
   assert.ok(narrow.overlay, 'narrow mode still shows preview card on hovered node when room allows');
 });
@@ -403,33 +425,38 @@ test('in the app: hidden when content fits; visible when overflowing; hovering n
     const trackX = scrollerX + SCROLLER_RESERVE - 1; // col 96
     const timelineRowsCount = 18;
     const trackCol = () => ui.output.lines.slice(0, timelineRowsCount).map(line => line[trackX] ?? ' ').join('');
-    assert.match(trackCol(), /^[│•]+$/, 'resting track is strictly │ and • on every row');
+    assert.match(trackCol(), /^[│┃•]+$/, 'resting track is strictly │, ┃, and • on every row');
     assert.ok(trackCol().includes('•'), 'resting track shows round dot nodes');
     const gapCol = ui.output.lines.slice(0, timelineRowsCount).map(line => line[scrollerX] ?? ' ').join('');
     assert.equal(gapCol.trim(), '', '1-col blank gap at col 93 stays empty at rest');
     const beforeContent = ui.output.lines.slice(0, 16).map(line => line.slice(0, scrollerX));
 
-    // Hover over scroller top row (round 1 node): ONLY round 1 extends to ━━ and opens preview card with rule + reflowed synopsis.
+    // Hover over scroller top row (round 1 node): round 1 anchors with ┬─▸ ◆ and opens slim preview card.
     await ui.mouse(35, trackX, 0);
     await ui.settle(250);
     const screenText = ui.output.lines.join('\n');
-    assert.match(screenText, /Round 1/, 'preview card appears on hover over round 1 node');
+    assert.match(screenText, /Round 1 \/ 8/, 'preview card shows Round 1 / 8 on hover over round 1 node');
     assert.match(screenText, /Audit the startup profiler/, 'preview card shows 1-line user prompt');
     assert.match(screenText, /Profiled cold startup and identified/, 'preview card reflows hard line breaks in <synopsis>');
-    const expandedGapCol = ui.output.lines.slice(0, timelineRowsCount).map(line => line[scrollerX] ?? ' ').join('');
-    assert.equal(expandedGapCol.trim(), '', '1-col blank gap at col 93 stays empty when expanded');
+    assert.equal(ui.output.lines[0]!.slice(scrollerX, scrollerX + SCROLLER_RESERVE), '─▸ ◆', 'row 0 bridges card border to bold ◆ on the rail');
+    const nonAnchorGapCol = ui.output.lines.slice(1, timelineRowsCount).map(line => line[scrollerX] ?? ' ').join('');
+    assert.equal(nonAnchorGapCol.trim(), '', '1-col blank gap at col 93 stays empty on all non-anchored rows');
 
-    // Move across the 1-col gap onto the preview card: card stays open, and card interior clears underlying timeline text!
+    // Move across the bridge onto the preview card: card stays open, and card interior clears underlying timeline text!
     const cardTopRow = ui.output.lines.findIndex(line => line.includes('╭─ Round 1'));
     assert.ok(cardTopRow >= 0, 'located preview card top border on screen');
     const cardLeftCol = ui.output.lines[cardTopRow]!.indexOf('╭─ Round 1');
     assert.ok(cardLeftCol >= 2, 'located preview card x coordinate');
     const cardBottomRow = ui.output.lines.findIndex((line, rowIdx) => rowIdx > cardTopRow && line.slice(cardLeftCol).startsWith('╰─'));
     assert.ok(cardBottomRow > cardTopRow, 'located preview card bottom border on screen');
-    const cardWidth = ui.output.lines[cardTopRow]!.indexOf('╮', cardLeftCol) - cardLeftCol + 1;
+    const topRightIdx = Math.max(
+      ui.output.lines[cardTopRow]!.indexOf('╮', cardLeftCol),
+      ui.output.lines[cardTopRow]!.indexOf('┬', cardLeftCol),
+    );
+    const cardWidth = topRightIdx - cardLeftCol + 1;
     for (let y = cardTopRow + 1; y < cardBottomRow; y++) {
       const slice = ui.output.lines[y]!.slice(cardLeftCol, cardLeftCol + cardWidth);
-      assert.ok(slice.startsWith('│ ') && slice.endsWith(' │'), `card row y=${y} owns its full rectangle cleanly (${JSON.stringify(slice)})`);
+      assert.ok(slice.startsWith('│ ') && (slice.endsWith(' │') || slice.endsWith(' ├')), `card row y=${y} owns its full rectangle cleanly (${JSON.stringify(slice)})`);
     }
     await ui.mouse(35, scrollerX, cardTopRow + 1);
     await ui.settle(120);
@@ -503,7 +530,10 @@ test('resting scroller uses only │/• with legible tinted grey-blue viewport 
         for (const line of resting.lines) {
           const txt = segText(line);
           const rightGlyph = txt[txt.length - 1]!;
-          assert.ok(rightGlyph === SCROLLER_TRACK_GLYPH || rightGlyph === SCROLLER_NODE_GLYPH, `${theme.name} (w=${width}): resting glyph must be │ or • (got ${JSON.stringify(rightGlyph)})`);
+          assert.ok(
+            rightGlyph === SCROLLER_TRACK_GLYPH || rightGlyph === SCROLLER_THUMB_GLYPH || rightGlyph === SCROLLER_NODE_GLYPH,
+            `${theme.name} (w=${width}): resting glyph must be │, ┃, or • (got ${JSON.stringify(rightGlyph)})`,
+          );
           assert.equal(txt.slice(0, -1).trim(), '', `${theme.name} (w=${width}): columns left of track stay blank at rest`);
           for (const seg of line) {
             if (!seg.text.trim()) continue;
@@ -653,9 +683,9 @@ test('scroller runs to the bottom of the timeline with theater on, never paints 
     assert.ok(composerHairlineY >= 20, 'composer hairline present on 36-row screen');
     const spriteRows = ui.output.lines.flatMap((line, y) => /[▀▄]/.test(line) ? [y] : []);
     assert.ok(spriteRows.length > 0, 'theater perch sprites rendered on 36-row screen');
-    // Every single timeline row from 0 through composerHairlineY - 1 has │ or • at trackX (runs to bottom of timeline even with theater on!).
+    // Every single timeline row from 0 through composerHairlineY - 1 has │, ┃, or • at trackX (runs to bottom of timeline even with theater on!).
     const fullTrack = ui.output.lines.slice(0, composerHairlineY).map(line => line[trackX] ?? ' ').join('');
-    assert.match(fullTrack, /^[│•]+$/, 'scroller runs continuously to the bottom of the timeline even when theater perch is on');
+    assert.match(fullTrack, /^[│┃•]+$/, 'scroller runs continuously to the bottom of the timeline even when theater perch is on');
     // Composer hairline and composer/footer rows never contain scroller glyphs.
     for (let y = composerHairlineY; y < ui.output.lines.length; y++) {
       const ch = ui.output.lines[y]?.[trackX] ?? ' ';
@@ -708,7 +738,11 @@ function buildDenseStore(count: number, sessionId = 'dense-60') {
   return store;
 }
 
-test('dense resting density rule: no two adjacent dot rows, exact merge counts, and no lens when rounds already fit', () => {
+test('dense resting density rule: no premature fisheye when rounds fit capacity (25 in 50 with adjacent rawYs), exact merge & lens only when exceeding capacity (80 in 30)', () => {
+  assert.equal(maxRestingDots(50), 25);
+  assert.equal(maxRestingDots(51), 26);
+  assert.equal(maxRestingDots(30), 15);
+
   // Few rounds fit with gaps -> zero merging, no lens.
   const sparse = buildDenseRounds(8, 12);
   const sparseRest = restingLayout(sparse, 24, 0);
@@ -716,8 +750,46 @@ test('dense resting density rule: no two adjacent dot rows, exact merge counts, 
   assert.equal(scrollerNeedsLens(sparse, 24), false);
   assert.equal(openScrollerLens(sparse, 24, 10), undefined, 'no lens opens when rounds fit with gaps');
 
-  // Dense sessions: 60 on 20 rows, 200 on 30 rows, 500 on 28 rows.
-  for (const [count, height] of [[60, 20], [200, 30], [500, 28]] as const) {
+  // Critical regression: 25 rounds in 50 rows with colliding/adjacent rawYs MUST NOT merge or open Fisheye Lens!
+  const base = new Date(2026, 11, 8, 9, 0, 0).getTime();
+  const uneven25Rounds: ScrollerRound[] = [];
+  let rowCursor = 0;
+  for (let i = 0; i < 25; i++) {
+    // Mix very short rounds (2 rows — causing adjacent/colliding rawYs) with long rounds (30 rows).
+    const span = i >= 5 && i <= 10 ? 2 : 24;
+    uneven25Rounds.push({
+      index: i,
+      startRow: rowCursor,
+      endRow: rowCursor + span - 1,
+      headerMessageId: `u25-r${i + 1}`,
+      prompt: `Normal session round ${i + 1}`,
+      synopsis: `Summary for normal round ${i + 1}.`,
+      durationMs: 20_000,
+      finishedAt: base + i * 30_000,
+    });
+    rowCursor += span;
+  }
+  const normal25 = buildScrollerIndex(uneven25Rounds, rowCursor);
+  // Confirm rawYs actually collided/touched before layout:
+  assert.ok(
+    rowToTrackY(uneven25Rounds[6]!.startRow, rowCursor, 50) - rowToTrackY(uneven25Rounds[5]!.startRow, rowCursor, 50) < 2,
+    'fixture genuinely has colliding/adjacent rawYs',
+  );
+  const rest25 = restingLayout(normal25, 50, 0);
+  assert.equal(rest25.merged, false, '25 rounds in 50 rows fit capacity and MUST NOT merge');
+  assert.equal(scrollerNeedsLens(normal25, 50), false, '25 rounds in 50 rows MUST NOT trigger Fisheye Lens');
+  assert.equal(openScrollerLens(normal25, 50, 10), undefined, 'openScrollerLens returns undefined for 25 rounds in 50 rows');
+  assert.equal(rest25.nodes.size, 25, 'every one of the 25 rounds gets its own distinct resting dot');
+  const ys25 = [...rest25.nodes.keys()].sort((a, b) => a - b);
+  for (let i = 0; i < 25; i++) {
+    const node = rest25.nodes.get(ys25[i]!)!;
+    assert.equal(node.round.index, i, 'rounds remain strictly monotonic');
+    assert.equal(node.mergedCount, 1, 'no rounds merged');
+    if (i > 0) assert.ok(ys25[i]! - ys25[i - 1]! >= 2, `at least one │ gap between dot ${i - 1} and ${i}`);
+  }
+
+  // Dense sessions exceeding capacity: 26 on 50 rows, 80 on 30 rows, 60 on 20 rows, 200 on 30 rows, 500 on 28 rows.
+  for (const [count, height] of [[26, 50], [80, 30], [60, 20], [200, 30], [500, 28]] as const) {
     const index = buildDenseRounds(count);
     const rest = restingLayout(index, height, 0);
     assert.equal(rest.merged, true, `${count} rounds on ${height} rows trigger density merging`);
@@ -744,12 +816,12 @@ test('dense resting density rule: no two adjacent dot rows, exact merge counts, 
     const painted = paintScroller({index, start: 0, height, width: SCROLLER_RESERVE, scrollerX: 90, level: 0, hoverY: null});
     const trackChars = painted.lines.map(line => segText(line).at(-1)!).join('');
     assert.equal(trackChars.length, height);
-    assert.match(trackChars, /^[│•]+$/, 'resting dense track uses strictly │ and •');
+    assert.match(trackChars, /^[│┃•]+$/, 'resting dense track uses strictly │, ┃, and •');
     assert.ok(!trackChars.includes('••'), `${count}/${height}: resting track never has two adjacent • rows (${trackChars})`);
   }
 });
 
-test('dense hover magnifier lens: 7 one-round rows, constant height, only hovered node is ━━, full scrub reaches every round, viewport segment in lens coords', () => {
+test('dense hover magnifier lens: 7 one-round rows, constant height, connected ─▸ ◆ anchor, clear in-lens vs out-of-lens brightness contrast, full scrub & viewport segment in lens coords', () => {
   const height = 20;
   const count = 60;
   const index = buildDenseRounds(count);
@@ -776,18 +848,18 @@ test('dense hover magnifier lens: 7 one-round rows, constant height, only hovere
   for (let i = 1; i < aboveYs.length; i++) assert.ok(aboveYs[i]! - aboveYs[i - 1]! >= 2, 'above-lens compressed dots keep >= 1 │ gap');
   for (let i = 1; i < belowYs.length; i++) assert.ok(belowYs[i]! - belowYs[i - 1]! >= 2, 'below-lens compressed dots keep >= 1 │ gap');
 
-  // Painted frame: constant height 20, ONLY row 10 is `━━` (accent, bold); every other node stays plain `•`.
+  // Painted frame: constant height 20, ONLY row 10 is `─▸ ◆` (accent, bold); in-lens dots brighten while out-of-lens dots dim.
   const paintedMid = paintScroller({index, start: index.rounds[midLens.focusRound]!.startRow, height, width: SCROLLER_RESERVE, scrollerX: 90, level: 1, hoverY: 10, lens: midLens});
   assert.equal(paintedMid.lines.length, height, 'total scroller height stays constant');
-  let barRows = 0;
+  let anchorRows = 0;
   for (let y = 0; y < height; y++) {
     const txt = segText(paintedMid.lines[y]!);
     assert.equal([...txt].length, SCROLLER_RESERVE);
     if (y === 10) {
-      assert.equal(txt, '  ━━', 'ONLY hovered row becomes ━━');
+      assert.equal(txt, '─▸ ◆', 'ONLY hovered row connects card pointer to ◆');
       assert.equal(paintedMid.lines[y]!.at(-1)?.color, palette.accent);
       assert.equal(paintedMid.lines[y]!.at(-1)?.bold, true);
-      barRows++;
+      anchorRows++;
     } else if (midNodes.has(y)) {
       assert.equal(txt, '   •', `non-hovered node at y=${y} stays plain •`);
       assert.notEqual(paintedMid.lines[y]!.at(-1)?.bold, true);
@@ -795,9 +867,18 @@ test('dense hover magnifier lens: 7 one-round rows, constant height, only hovere
       assert.match(txt, /^   [│┃]$/, `non-node row y=${y} is │ or ┃`);
     }
   }
-  assert.equal(barRows, 1, 'strictly one focused node turns into ━━');
+  assert.equal(anchorRows, 1, 'strictly one focused node becomes ─▸ ◆');
+  // Clear visual zone cue: in-lens non-hovered dot has strictly higher contrast vs bg than out-of-lens compressed dot!
+  const inLensNodeY = midLens.lensTop; // y = 7 (inside lens, outside thumb)
+  const outLensNodeY = aboveYs[0]!; // compressed dot above lens
+  const inLensColor = paintedMid.lines[inLensNodeY]!.at(-1)!.color!;
+  const outLensColor = paintedMid.lines[outLensNodeY]!.at(-1)!.color!;
+  assert.ok(
+    contrastRatio(inLensColor, palette.bg) > contrastRatio(outLensColor, palette.bg),
+    `in-lens dot (${inLensColor}) is brighter than out-of-lens compressed dot (${outLensColor})`,
+  );
   assert.ok(paintedMid.overlay, 'preview card opens for focused round');
-  assert.match(segText(paintedMid.overlay!.lines[0]!), new RegExp(`Round ${midLens.focusRound + 1}`), 'preview card matches focused round');
+  assert.match(segText(paintedMid.overlay!.lines[0]!), new RegExp(`Round ${midLens.focusRound + 1} / ${count}`), 'preview card shows Round X / N for focused round');
 
   // Stepping one row at a time from y=10 to y=19:
   // - Inside the lens (y=11, 12, 13 — including its bottom row 13): lens stays put and focus steps strictly +1 round per row (33, 34, 35).
@@ -863,9 +944,10 @@ test('dense hover magnifier lens: 7 one-round rows, constant height, only hovere
   // Wheel on sparse sessions (no lens) returns undefined so normal timeline scroll applies.
   assert.equal(wheelScrollerLens(undefined, buildDenseRounds(8, 12), 24, 5, 1), undefined);
 
-  // Viewport segment recomputed in lens coordinates:
+  // Viewport segment recomputed in lens coordinates (always preserves minimum thumb height >= SCROLLER_MIN_THUMB_ROWS):
   const onFocusThumb = lensThumbRange(index, index.rounds[midLens.focusRound]!.startRow, height, 10, midLens);
-  assert.equal(onFocusThumb.top, 10, 'viewport on focused round maps to focused lens row');
+  assert.ok(onFocusThumb.size >= SCROLLER_MIN_THUMB_ROWS, 'lens thumb keeps minimum visible height');
+  assert.ok(onFocusThumb.top <= 10 && onFocusThumb.bottom >= 10, 'viewport on focused round straddles focused lens row');
   const onTopThumb = lensThumbRange(index, 0, height, 10, midLens);
   assert.ok(onTopThumb.top < midLens.lensTop, 'viewport at top of session maps above the mid-screen lens');
 
@@ -890,41 +972,41 @@ test('dense 60-round session in the app: resting density rule, hover lens, card 
     const timelineRowsCount = composerHairlineY > 0 ? composerHairlineY : 20;
     const trackCol = () => ui.output.lines.slice(0, timelineRowsCount).map(line => line[trackX] ?? ' ').join('');
 
-    // At rest: no two adjacent dots, strictly │ and •.
+    // At rest: no two adjacent dots, strictly │, ┃, and •.
     const restingTrack = trackCol();
-    assert.match(restingTrack, /^[│•]+$/, 'dense resting track is strictly │ and •');
+    assert.match(restingTrack, /^[│┃•]+$/, 'dense resting track is strictly │, ┃, and •');
     assert.ok(!restingTrack.includes('••'), `dense resting track never has adjacent dots (${restingTrack})`);
 
-    // Hover middle row -> 7-row lens opens with strictly one ━━ and preview card for focused round.
+    // Hover middle row -> 7-row lens opens with strictly one ─▸ ◆ and preview card for focused round.
     const midY = Math.floor(timelineRowsCount / 2);
     await ui.mouse(35, trackX, midY);
     await ui.settle(220);
     const screenMid = ui.output.lines.join('\n');
-    const midMatch = screenMid.match(/╭─ Round (\d+) ─+╮/);
-    assert.ok(midMatch, 'preview card opens when hovering dense scroller');
+    const midMatch = screenMid.match(/╭─ Round (\d+) \/ 60/);
+    assert.ok(midMatch, 'preview card opens with Round X / 60 when hovering dense scroller');
     const midRoundNum = Number(midMatch![1]);
     assert.ok(midRoundNum > 10 && midRoundNum < 50, `mid-row hover focuses a middle round (got Round ${midRoundNum})`);
-    const barRows = ui.output.lines.slice(0, timelineRowsCount).filter(line => line.slice(scrollerX, scrollerX + SCROLLER_RESERVE) === '  ━━');
-    assert.equal(barRows.length, 1, 'only the hovered round becomes ━━ inside the lens');
+    const anchorRows = ui.output.lines.slice(0, timelineRowsCount).filter(line => line.slice(scrollerX, scrollerX + SCROLLER_RESERVE) === '─▸ ◆');
+    assert.equal(anchorRows.length, 1, 'only the hovered round becomes ─▸ ◆ inside the lens');
 
     // Move 1 row down inside the lens -> card advances strictly +1 round!
     await ui.mouse(35, trackX, midY + 1);
     await ui.settle(160);
-    const nextMatch = ui.output.lines.join('\n').match(/╭─ Round (\d+) ─+╮/);
+    const nextMatch = ui.output.lines.join('\n').match(/╭─ Round (\d+) \/ 60/);
     assert.ok(nextMatch, 'preview card stays open moving inside lens');
     assert.equal(Number(nextMatch![1]), midRoundNum + 1, 'moving 1 row inside lens moves focus strictly +1 round');
 
     // Mouse wheel down while hovering dense scroller steps focus strictly +1 round per notch!
     await ui.mouse(65, trackX, midY + 1);
     await ui.settle(120);
-    const wheelMatch = ui.output.lines.join('\n').match(/╭─ Round (\d+) ─+╮/);
+    const wheelMatch = ui.output.lines.join('\n').match(/╭─ Round (\d+) \/ 60/);
     assert.ok(wheelMatch, 'preview card updates on wheel notch');
     assert.equal(Number(wheelMatch![1]), midRoundNum + 2, 'wheel down notch steps dense focus strictly +1 round');
 
     // Click anywhere on the preview card -> jumps timeline directly to that focused round!
     const targetRoundNum = Number(wheelMatch![1]);
-    const cardTopRow = ui.output.lines.findIndex(line => line.includes(`╭─ Round ${targetRoundNum}`));
-    const cardLeftCol = ui.output.lines[cardTopRow]!.indexOf(`╭─ Round ${targetRoundNum}`);
+    const cardTopRow = ui.output.lines.findIndex(line => line.includes(`╭─ Round ${targetRoundNum} / 60`));
+    const cardLeftCol = ui.output.lines[cardTopRow]!.indexOf(`╭─ Round ${targetRoundNum} / 60`);
     await ui.mouse(35, cardLeftCol + 4, cardTopRow + 1);
     await ui.mouse(0, cardLeftCol + 4, cardTopRow + 1);
     await ui.mouse(0, cardLeftCol + 4, cardTopRow + 1, true);
@@ -936,4 +1018,46 @@ test('dense 60-round session in the app: resting density rule, hover lens, card 
   } finally {
     await ui.close();
   }
+});
+
+test('huge session (5000 rows, 40-row viewport): minimum 3-row thumb never vanishes under a • dot and maps drag extremes cleanly', () => {
+  assert.equal(SCROLLER_MIN_THUMB_ROWS, 3);
+  const totalRows = 5000;
+  const height = 40;
+  const viewportHeight = 40;
+  // 20 rounds of 250 rows each = 5000 rows (fits 40-row resting capacity with dots on alternating rows).
+  const index = buildDenseRounds(20, 250);
+  assert.equal(index.totalRows, totalRows);
+
+  for (const start of [0, 1250, 2500, 3750, totalRows - viewportHeight]) {
+    const thumb = thumbRange(start, totalRows, height, viewportHeight);
+    assert.ok(thumb.size >= SCROLLER_MIN_THUMB_ROWS, `start=${start}: thumb size ${thumb.size} >= ${SCROLLER_MIN_THUMB_ROWS}`);
+    assert.ok(thumb.top >= 0 && thumb.bottom < height, `start=${start}: thumb stays within track bounds`);
+    const painted = paintScroller({index, start, height, viewportHeight, width: SCROLLER_RESERVE, scrollerX: 90, level: 0, hoverY: null});
+    const thumbChars = painted.lines.slice(thumb.top, thumb.bottom + 1).map(line => segText(line).at(-1)!);
+    assert.ok(thumbChars.includes(SCROLLER_THUMB_GLYPH), `start=${start}: thumb span always shows at least one visible ┃ even when overlapping • (${thumbChars.join('')})`);
+  }
+
+  // Even when scrolling directly to EVERY single round's startRow (maximizing overlap with • dots), ┃ stays visible!
+  for (const round of index.rounds) {
+    const start = Math.min(totalRows - viewportHeight, round.startRow);
+    const painted = paintScroller({index, start, height, viewportHeight, width: SCROLLER_RESERVE, scrollerX: 90, level: 0, hoverY: null});
+    const allTrack = painted.lines.map(line => segText(line).at(-1)!).join('');
+    assert.ok(allTrack.includes(SCROLLER_THUMB_GLYPH), `round ${round.index + 1}: resting track retains visible ┃ thumb`);
+  }
+
+  // Dragging thumb extremes maps cleanly across [0, totalRows - viewportHeight].
+  const topThumb = thumbRange(0, totalRows, height, viewportHeight);
+  assert.equal(thumbYToStart(0, totalRows, height, viewportHeight), 0, 'drag to top maps to row 0');
+  assert.equal(
+    thumbYToStart(height - topThumb.size, totalRows, height, viewportHeight),
+    totalRows - viewportHeight,
+    'drag to bottom maps to maxStart',
+  );
+
+  // Dense 5000-row session inside Fisheye Lens also keeps minimum 3-row thumb height.
+  const denseHuge = buildDenseRounds(100, 50);
+  const lens = openScrollerLens(denseHuge, height, 20)!;
+  const lensThumb = lensThumbRange(denseHuge, 2500, height, viewportHeight, lens);
+  assert.ok(lensThumb.size >= SCROLLER_MIN_THUMB_ROWS, `dense 5000-row lens thumb keeps size >= ${SCROLLER_MIN_THUMB_ROWS}`);
 });

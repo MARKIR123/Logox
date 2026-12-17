@@ -109,7 +109,7 @@ export class RuntimeStore {
     this.flush();
   }
 
-  message(sessionId: string, ownerId: string, role: Message['role'], text: string, origin: Pick<Message, 'activityId' | 'source' | 'kind' | 'reasoningSource' | 'time' | 'inputKind' | 'step' | 'notice' | 'networkNotice' | 'reportOf'> = {}): string {
+  message(sessionId: string, ownerId: string, role: Message['role'], text: string, origin: Pick<Message, 'attachments' | 'activityId' | 'source' | 'kind' | 'reasoningSource' | 'time' | 'inputKind' | 'step' | 'notice' | 'networkNotice' | 'reportOf'> = {}): string {
     const id = randomUUID();
     this.messageIndex.set(id, this.messages.length);
     const message = immutable({id, sessionId, ownerId, role, text, time: Date.now(), ...origin});
@@ -167,7 +167,7 @@ export class RuntimeStore {
     this.publish('messages');
   }
   /** Messages waiting for a busy target (shown above the composer, never in the timeline). */
-  addPending(input: Pick<PendingInput, 'sessionId' | 'ownerId' | 'windowId' | 'text'> & Partial<Pick<PendingInput, 'id' | 'time' | 'restored'>>): string {
+  addPending(input: Pick<PendingInput, 'sessionId' | 'ownerId' | 'windowId' | 'text'> & Partial<Pick<PendingInput, 'id' | 'time' | 'restored' | 'attachments'>>): string {
     const id = input.id ?? randomUUID();
     this.pending = immutable([...this.pending, immutable({time: Date.now(), ...input, id})]);
     this.publish('pending');

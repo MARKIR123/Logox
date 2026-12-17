@@ -189,6 +189,10 @@ export const UI: ToolUI = {
     const {builder, message, open, frame, accent} = context;
     const call = context.call ?? messageToolCall(message), step = message.step;
     if (!call || !step) return renderDefaultTool(context);
+    const description = title(call);
+    // In narrow panes, keep a short description intact rather than clipping it to fit the type label.
+    const width = frame?.innerWidth ?? builder.contentWidth;
+    const showType = description !== 'Script' && (width >= 48 || displayWidth(TOOL_MARK + ' Script · ' + description) + FOLD_MARK_COLS <= width);
     const children = step.script ?? [], failed = children.filter(row => row.state === 'failed').length;
     const done = ['completed', 'cancelled', 'failed'].includes(step.state);
     const saved = children.filter(row => row.facts?.file).length;
@@ -199,7 +203,7 @@ export const UI: ToolUI = {
       summary.push({text: step.state === 'failed' ? 'Error' : failed + ' failed', color: palette.error});
     }
     builder.pushOrdinaryCard({id: message.id, ownerId: message.ownerId, kind: 'Tool', step, bodyLines: [], open, railColor: accent,
-      title: title(call), ...(frame ? {parentFrame: frame} : {}),
+      title: showType ? 'Script · ' + description : description, ...(frame ? {parentFrame: frame} : {}),
       summarySegments: summary,
       renderBody(inner) {
         graph(context, inner, children);

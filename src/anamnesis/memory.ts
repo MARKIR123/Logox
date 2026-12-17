@@ -51,6 +51,11 @@ const frontmatterSchema = z.object({
   recorded_at: memoryRecordSchema.shape.recordedAt, visible_scope: memoryRecordSchema.shape.visibleScope,
 });
 
+const teamFrontmatter = frontmatterSchema.extend({
+  name: memoryNameSchema, metadata: z.strictObject({type: z.literal('project')}),
+  type: z.literal('project').optional(), scope: z.literal('project').optional(), visible_scope: z.literal('team').optional(),
+}).strict();
+
 export function serializeMemoryFile(record: MemoryDraft): string {
   const frontmatter = {
     name: record.name,
@@ -67,11 +72,13 @@ export function serializeMemoryFile(record: MemoryDraft): string {
 }
 
 /** The frontmatter and body of one file, or undefined when it is not a record. The caller supplies the name (the file's own). */
-export function parseMemoryFile(raw: string): Omit<MemoryDraft, 'name'> | undefined {
+export function parseMemoryFile(raw: string, teamSource?: {name: string}): Omit<MemoryDraft, 'name'> | undefined {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(raw.replace(/^﻿/, '').trim());
   if (!match) return undefined;
   try {
-    const parsed = frontmatterSchema.parse(parseYaml(match[1]!));
+    // Handwritten notes may infer their name and type; automatic board publication must not.
+    const parsed = teamSource ? teamFrontmatter.parse(parseYaml(match[1]!, {maxAliasCount: 0})) : frontmatterSchema.parse(parseYaml(match[1]!));
+    if (teamSource && parsed.name !== teamSource.name) return undefined;
     // A record written by hand may carry a long or wrapped description; it is clipped, never refused.
     const description = parsed.description.replace(/\s+/g, ' ').trim().slice(0, 200);
     return {

@@ -5,7 +5,10 @@ import {palette} from '../appearance/theme.js';
 import {panePadding} from '../components/panel-frame.js';
 import {useAccent, useHoverColor, useMouse} from '../terminal/mouse.js';
 import {clipLine, safeText} from '../terminal/text.js';
-import {cursorAt, erase, graphemes, inputViewport, insert, layoutInput, move, moveToLineEdge, moveVertical, moveWord, type Draft} from './editor.js';
+import {DraftLine} from './draft-line.js';
+import {pastedImageFile} from '../../context/images.js';
+import {pasteClipboard, clipboardInsertion, pastedImagePath} from '../terminal/clipboard.js';
+import {cursorAt, erase, imageLinkAt, removeDraftSelection, graphemes, inputViewport, insert, layoutInput, move, moveToLineEdge, moveVertical, moveWord, type Draft} from './editor.js';
 
 export const COMPOSER_EXPAND_LABEL = '⛶';
 export const COMPOSER_EXPAND_PADDING = 1;
@@ -27,7 +30,8 @@ export function fullscreenEditorLayout(width: number, height: number) {
 type ChangeDraft = (update: (draft: Draft) => Draft) => void;
 
 /** A view over the caller's draft, never a second editable copy or a task dispatcher. */
-export function FullscreenEditor({draft, width, height, title = 'Compose', notice = '', disabled = false, onEdit, onCollapse, onSubmit, onSteer, onCopy, onInterrupt, onClose, onCursor, scrollOffset, onScroll: setScrollOffset}: {
+export function FullscreenEditor({imageDir: dir, openImage, flash, draft, width, height, title = 'Compose', notice = '', disabled = false, onEdit, onCollapse, onSubmit, onSteer, onCopy, onInterrupt, onClose, onCursor, scrollOffset, onScroll: setScrollOffset}: {
+  imageDir?: string; openImage?(path: string): void; flash?(message: string, duration: number, tone: 'success' | 'warning'): void;
   draft: Draft; width: number; height: number; title?: string; notice?: string; disabled?: boolean;
   onEdit: ChangeDraft; onCollapse(): void; onSubmit(): void; onSteer(): void;
   onCopy(text: string): void | boolean; onInterrupt(): void; onClose(): void;
@@ -60,12 +64,11 @@ export function FullscreenEditor({draft, width, height, title = 'Compose', notic
   const selected = anchor !== null && anchor !== draft.cursor ? {start: Math.min(anchor, draft.cursor), end: Math.max(anchor, draft.cursor)} : null;
   const removeSelection = (current: Draft, at: number | null): Draft => {
     if (at === null || at === current.cursor) return current;
-    const parts = graphemes(current.text), low = Math.min(at, current.cursor), high = Math.max(at, current.cursor);
-    return {text: parts.slice(0, low).concat(parts.slice(high)).join(''), cursor: low};
+    return removeDraftSelection({...current, anchor: at});
   };
-  const replace = (text: string) => {
+  const replace = (text: string, attachments?: Draft['attachments']) => {
     const at = anchorRef.current; setAnchor(null); setScrollOffset(null);
-    onEdit(current => insert(removeSelection(current, at), text));
+    onEdit(current => insert(removeSelection(current, at), text, attachments));
   };
   const navigate = (update: (current: Draft) => Draft, selecting: boolean) => {
     if (selecting) {if (anchorRef.current === null) setAnchor(draft.cursor);} else setAnchor(null);
@@ -80,9 +83,17 @@ export function FullscreenEditor({draft, width, height, title = 'Compose', notic
     return onCopy(graphemes(draft.text).slice(selected.start, selected.end).join('')) !== false;
   };
   const wordEdge = moveWord;
-  usePaste(text => {if (!disabled) replace(text);});
+  const paste = () => dir && pasteClipboard(dir, replace, (message, tone) => flash?.(message, 2500, tone));
+  usePaste(text => {
+    if (disabled) return;
+    const path = pastedImagePath(text);
+    if (path && dir) void clipboardInsertion({kind: 'image', path}, dir).then(v => replace(v.text, v.attachments), () => replace(text));
+    else if (text) replace(text);
+    else paste();
+  });
   useInput((input, key) => {
     if (disabled || key.eventType === 'release') return;
+    if ((key.ctrl || key.meta) && input === 'v') {paste(); return;}
     if (key.ctrl && input === 'd') {onClose(); return;}
     if (key.escape) {if (selected) setAnchor(null); else onCollapse(); return;}
     if (key.ctrl && input === 'c') {if (selected) copy(); else onInterrupt(); return;}
@@ -122,7 +133,7 @@ export function FullscreenEditor({draft, width, height, title = 'Compose', notic
     if (!key.ctrl && !key.meta && input) replace(input);
   });
   const drag = useRef(false);
-  const [hover, setHover] = useState<'collapse' | 'send' | null>(null);
+  const [hover, setHover] = useState<'collapse' | 'send' | number | null>(null);
   const hoverColor = useHoverColor(palette.strong), accent = useAccent();
   useMouse(event => {
     if (disabled) return;
@@ -133,18 +144,24 @@ export function FullscreenEditor({draft, width, height, title = 'Compose', notic
     }
     const inBody = event.y >= geometry.bodyY && event.y < geometry.bodyY + geometry.bodyHeight;
     const hit = geometry.header && event.y === geometry.top && event.x >= geometry.collapseX ? 'collapse'
-      : geometry.footer && event.y === geometry.footerY && event.x >= geometry.sendX ? 'send' : null;
+      : geometry.footer && event.y === geometry.footerY && event.x >= geometry.sendX ? 'send'
+      : inBody ? imageLinkAt(layout, start + event.y - geometry.bodyY, event.x - geometry.padding) ?? null : null;
     if (event.action === 'move') {setHover(hit); return;}
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
       setScrollOffset(Math.max(0, Math.min(maxStart, start + (event.action === 'wheel_up' ? -3 : 3)))); return;
     }
     if (event.button !== 0) return;
+    if (event.action === 'press' && typeof hit === 'number') {
+      const path = dir && pastedImageFile(dir, hit);
+      if (path) openImage?.(path);
+      return;
+    }
     if (event.action === 'press' && hit) {if (hit === 'collapse') onCollapse(); else if (draft.text.trim()) onSubmit(); return;}
     if ((event.action === 'press' || event.action === 'drag' && drag.current) && inBody) {
       const cursor = cursorAt(layout, Math.min(layout.lines.length - 1, start + event.y - geometry.bodyY), Math.max(0, event.x - geometry.padding));
       if (event.action === 'press') {setAnchor(cursor); drag.current = true;}
       const at = anchorRef.current;
-      onEdit(current => ({text: current.text, cursor, ...(at === null ? {} : {anchor: at})}));
+      onEdit(current => ({...current, cursor, ...(at === null ? {} : {anchor: at})}));
     }
   });
   const footer = notice ? safeText(notice).replace(/\n/g, ' ') : geometry.width >= 65
@@ -158,11 +175,7 @@ export function FullscreenEditor({draft, width, height, title = 'Compose', notic
     </Box>}
     <Box height={geometry.bodyHeight} flexShrink={0} flexDirection="column" overflow="hidden" paddingX={geometry.padding}>
       {layout.lines.slice(start, start + geometry.bodyHeight).map((line, index) => <Box key={start + index} height={1} flexShrink={0} overflow="hidden">
-        <Text wrap="truncate" color={palette.composerFg}>{(() => {
-          if (!selected || selected.end <= line.start || selected.start >= line.end) return line.text || ' ';
-          const parts = graphemes(line.text), low = Math.max(0, selected.start - line.start), high = Math.min(parts.length, selected.end - line.start);
-          return <>{parts.slice(0, low).join('')}<Text color={palette.selectionFg} backgroundColor={palette.selectionBg}>{parts.slice(low, high).join('')}</Text>{parts.slice(high).join('')}</>;
-        })()}</Text>
+        <Text wrap="truncate" color={palette.composerFg}><DraftLine line={line} selection={selected} hover={typeof hover === 'number' ? hover : undefined}/></Text>
       </Box>)}
     </Box>
     {Boolean(geometry.footer) && <Box height={1} flexShrink={0}>

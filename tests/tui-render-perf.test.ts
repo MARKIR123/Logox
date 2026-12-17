@@ -7,6 +7,9 @@ import {performance} from 'node:perf_hooks';
 import {setTimeout as delay} from 'node:timers/promises';
 import {immutable} from '../src/runtime/contracts.js';
 import {perf} from '../src/runtime/perf.js';
+import {sameTeamInputs} from '../src/runtime/team-events.js';
+import {Steps} from '../src/runtime/steps.js';
+import {touchImages} from '../src/tui/terminal/image-source.js';
 import {RuntimeStore, STREAM_COALESCE_MS} from '../src/runtime/store.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {layoutMarkdown} from '../src/tui/timeline/markdown.js';
@@ -144,6 +147,9 @@ test('buildStageRows reuses cached settled rows, tool groups, actor cards, and r
     assert.equal(rows2[i], row, `settled row ${i} (${row.messageId}) should be cached by reference`);
   }
   assert.ok(rows2.some(row => row.text.includes('Summary line 2 with more details.')));
+  touchImages();
+  const rows3 = buildStageRows(store.getSnapshot(), 's', 'logox', 100, {}, null);
+  for (const row of cachedItems) assert.ok(rows3.includes(row), 'an image revision must not rebuild settled text and collapsed cards');
 });
 
 test('a delivered live frame is reusable only for an identical render with inactive controls', () => {
@@ -173,6 +179,37 @@ test('a delivered live frame is reusable only for an identical render with inact
   store.flush();
   const changed = buildStageRows(store.getSnapshot(), sessionId, 'logox', 90, {}, null, {}, undefined, {}, last);
   assert.ok(changed.some(row => row.text.includes('and second')));
+});
+
+test('progress refreshes folded and open worker cards without invalidating team history; finishing invalidates it', () => {
+  const store = new RuntimeStore(), sessionId = 'worker-progress';
+  const actors = ['techne', 'aletheia'].map(ownerId => {
+    const identity = {sessionId, ownerId, activityId: ownerId};
+    store.activities.create({...identity, kind: 'actor', inputKind: 'director', title: 'Review', status: 'running', stage: 'Review', detail: ''});
+    store.message(sessionId, ownerId, 'user', 'Review', {activityId: ownerId, inputKind: 'director', source: 'logox'});
+    return new Steps(store, identity);
+  });
+  const first = actors[0]!, second = actors[1]!;
+  const id = first.thinking();
+  const tool = second.tool({id: 'work', name: 'Script', arguments: '{"description":"Review code","code":"return 1"}'});
+  second.start(tool);
+  const draw = (open: boolean) => buildStageRows(store.getSnapshot(), sessionId, 'logox', 140,
+    open ? {techne: true, aletheia: true, [tool]: true} : {}, null).map(row => row.text).join('\n');
+  const base = store.getSnapshot();
+  draw(false);
+  for (const chars of [77, 95]) {
+    first.drafting(id, {tool: 'Write', chars});
+    second.script(tool, [{wave: 0, state: 'running', elapsedMs: 0, call: {name: 'Read', id: 'r', arguments: JSON.stringify({file_path: 'child-' + chars + '.ts'})}, text: ''}]);
+    assert.equal(sameTeamInputs(base, store.getSnapshot()), true);
+    assert.match(draw(false), new RegExp('Writing Write · ' + chars + ' chars'));
+    const open = draw(true);
+    assert.match(open, new RegExp('Writing Write · ' + chars + ' chars'));
+    assert.ok(open.includes('child-' + chars + '.ts'), open);
+  }
+  second.finish(tool, 'failed', 'Script\nFailed');
+  assert.equal(sameTeamInputs(base, store.getSnapshot()), false);
+  first.finish(id, 'completed');
+  assert.doesNotMatch(draw(false), /Writing Write/);
 });
 
 test('interleaved streaming projections match a fresh render across actor windows', () => {

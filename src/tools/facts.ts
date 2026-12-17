@@ -28,6 +28,8 @@ export type SearchFact = z.infer<typeof searchFactSchema>;
 export const toolFactsSchema = z.strictObject({
   read: readFactSchema.optional(), search: searchFactSchema.optional(), indexed: z.literal(true).optional(),
   file: fileChangeSchema.optional(), command: commandSchema.optional(),
+  /** ShellJob observation: the originating Shell call, not this query. */
+  launchId: z.string().optional(),
   /** Start of a follow-up command's receipt, relative to the original result. */
   commandStart: z.number().int().nonnegative().optional(),
 });

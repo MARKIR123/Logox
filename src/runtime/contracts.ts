@@ -9,7 +9,9 @@ import {retryInfoSchema, type NetworkNotice} from './retry-notice.js';
 import {stopReasonSchema} from './stop-reason.js';
 
 const id = z.string().trim().min(1);
-export const taskOriginSchema = z.object({parentActivityId: id.optional(), rootActivityId: id.optional(), batchId: id.optional(),
+/** Positions are in the human-visible text, before any model-only delivery notice. */
+export const attachmentsSchema = z.array(z.strictObject({start: z.number().int().nonnegative(), number: z.number().int().positive()})).readonly().optional();
+export const taskOriginSchema = z.object({attachments: attachmentsSchema, parentActivityId: id.optional(), rootActivityId: id.optional(), batchId: id.optional(),
   /** Actor task handles belong to a dispatcher. Dispatch order survives restoration in a different ledger order. */
   actorDispatch: z.object({dispatcher: id, taskId: id.optional(), order: z.number().int().nonnegative()}).optional(),
   /** The plan node this task carries out (`src/runtime/plan.ts`); the plan holds the link, the activity keeps the origin. */
@@ -135,6 +137,7 @@ export interface Message {
   readonly ownerId: string;
   readonly role: 'user' | 'assistant' | 'notice' | 'system';
   readonly text: string;
+  readonly attachments?: z.infer<typeof attachmentsSchema>;
   readonly kind?: 'thinking' | 'tool';
   readonly reasoningSource?: ReasoningSource;
   readonly activityId?: string;
@@ -149,7 +152,7 @@ export interface Message {
   readonly systemTitle?: string;
   readonly systemReplay?: boolean;
   readonly networkNotice?: NetworkNotice;
-  /** Partial reply streamed by a dropped retry attempt; folded into that attempt's retry row in the timeline. */
+  /** The interrupted step ID marks partial prose in place, separate from the replacement answer. */
   readonly droppedByAttempt?: string;
   /** On a released report (`[Report from …]`): the activity it reports on, whose state and recorded changes the receipt shows and whose card it links to. */
   readonly reportOf?: string;
@@ -267,6 +270,7 @@ export interface PendingInput {
   /** The window it was typed in. */
   readonly windowId: string;
   readonly text: string; readonly time: number;
+  readonly attachments?: z.infer<typeof attachmentsSchema>;
   /** Loaded from a previous process: it stays held until the human sends or discards it, and never auto-delivers. */
   readonly restored?: true;
 }

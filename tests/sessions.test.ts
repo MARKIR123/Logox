@@ -41,6 +41,23 @@ async function seed(journal: Journal, sessionId: string, activityId: string, tex
   await journal.finish(sessionId, ownerId, activityId, 'completed');
 }
 
+test('resume shares one ledger and round read per owner between replay and the footer', async t => {
+  const f = await fixture();
+  try {
+    const id = 'shared-history';
+    for (const owner of ['logox', 'techne']) await seed(f.app.journal, id, 'round-' + owner, owner, 10, owner);
+    await f.app.sessions.touch(id, 'Shared');
+    const raw = t.mock.method(Journal.prototype, 'loadRaw'), rounds = t.mock.method(Journal.prototype, 'rounds');
+    await f.app.submit('/resume ' + id);
+    assert.equal(f.app.sessionId, id);
+    for (const owner of ['logox', 'techne']) {
+      assert.equal(raw.mock.calls.filter(c => c.arguments[0] === id && c.arguments[1] === owner).length, 1);
+      assert.equal(rounds.mock.calls.filter(c => c.arguments[0] === id && c.arguments[1] === owner).length, 1);
+      assert.ok(f.app.store.getSnapshot().activities.some(a => a.activityId === 'round-' + owner && a.summary));
+    }
+  } finally {await f.cleanup();}
+});
+
 test('两个会话创建、列表取消、选择、项目模型保持与 --resume 重启', async () => {
   const f = await fixture();
   try {

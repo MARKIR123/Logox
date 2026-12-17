@@ -89,6 +89,8 @@ export interface ActorContext<Id extends string = string> extends TaskOrigin {
   inboundUserOrDirector?(): boolean;
   humanInputs?(): readonly string[];
   hasPendingInbox?(): boolean;
+  /** Change notification only; check hasPendingInbox for this recipient before yielding. */
+  subscribeInbox?(listener: () => void): () => void;
   inboundRecovery?(): TaskOrigin['recovery'];
   closeInbox?(): Promise<readonly ModelMessage[]>;
   readonly sessionId: string;
@@ -192,7 +194,7 @@ export class EnsembleRuntime<Id extends string> {
       status: 'queued', stage: this.waitingStage(origin.after) ?? 'Waiting to enter', detail: prompt,
       ...this.identityOrigin(origin),
     });
-    if (!(isDirector(ownerId) && origin.inputKind === 'actor')) this.store.message(this.sessionId, ownerId, 'user', prompt, {activityId, source, inputKind: origin.inputKind ?? 'unknown'});
+    if (!(isDirector(ownerId) && origin.inputKind === 'actor')) this.store.message(this.sessionId, ownerId, 'user', prompt, {activityId, source, inputKind: origin.inputKind ?? 'unknown', attachments: origin.attachments});
     const task = this.enqueue(ownerId, prompt, activityId, source, origin, task => this.checkpoint(task, 'queued'));
     // Work waiting on the task being resumed (interrupted by a restart, or ended failed or stopped) now waits on its continuation, so a resumed batch keeps its dependents instead of cancelling them.
     if (origin.resumeTaskId) {
@@ -280,7 +282,7 @@ export class EnsembleRuntime<Id extends string> {
   }
 
   async injectTaskMessage(targetOwnerId: string, message: string, source = DIRECTOR_ID, summary?: string, mode: 'interrupt' | 'queue' = 'queue',
-    delivery: {activityId?: string; inputKind?: InputKind; kind?: DeliveryKind; notice?: RuntimeNotice | undefined} = {}): Promise<boolean> {
+    delivery: {activityId?: string; attachments?: TaskOriginData['attachments']; inputKind?: InputKind; kind?: DeliveryKind; notice?: RuntimeNotice | undefined} = {}): Promise<boolean> {
     const active = this.getActiveTask(targetOwnerId);
     const inbox = active && this.inboxes.get(active.activityId);
     if (!active || !inbox || inbox.sealed || active.controller.signal.aborted ||
@@ -292,9 +294,9 @@ export class EnsembleRuntime<Id extends string> {
     const fullText = human || (delivery.notice && delivery.notice.kind !== 'automa') ? message : formatPeerEnvelope({kind: 'message', from: source, summary}, message);
     const write = this.trackWrite((async () => {
       await this.deliveries.enqueue({ownerId: targetOwnerId, targetActivityId: active.activityId,
-        source, kind, inputKind: input, text: fullText, time: Date.now(), ...(delivery.notice ? {notice: delivery.notice} : {})});
+        source, kind, inputKind: input, text: fullText, attachments: human ? delivery.attachments : undefined, time: Date.now(), ...(delivery.notice ? {notice: delivery.notice} : {})});
       this.store.message(this.sessionId, targetOwnerId as Id, 'user', fullText, {
-        activityId: active.activityId, source, inputKind: input, ...(delivery.notice ? {notice: delivery.notice} : {}),
+        activityId: active.activityId, source, inputKind: input, attachments: human ? delivery.attachments : undefined, ...(delivery.notice ? {notice: delivery.notice} : {}),
       });
       if (mode === 'interrupt' && !human && !active.controller.signal.aborted) {
         killActivityProcesses(active.activityId, `Interrupted by ${source}: ${summary || message.slice(0, 80)}`, 'system', this.sessionId);
@@ -454,6 +456,7 @@ export class EnsembleRuntime<Id extends string> {
       ...(origin.recovery ? {recovery: {key: origin.recovery.key, attempt: origin.recovery.attempt,
         ...(origin.recovery.actorTask ? {actorTask: origin.recovery.actorTask} : {}),
         ...(origin.recovery.exhausted !== undefined ? {exhausted: origin.recovery.exhausted} : {})}} : {}),
+      ...(origin.attachments?.length ? {attachments: origin.attachments} : {}),
       ...(origin.inputKind ? {inputKind: origin.inputKind} : {}), ...(origin.authorization ? {authorization: [...origin.authorization]} : {})};
   }
   private checkpoint(task: QueuedTask<Id>, status: 'queued' | 'paused' | 'running' | 'waiting_input' | RoundStatus, error?: string): Promise<void> {
@@ -643,9 +646,9 @@ export class EnsembleRuntime<Id extends string> {
       const opensRound = roundEffect([], this.sessionId, ownerId, kind) !== 'aside';
       const keepLast = opensRound && !isDirector(ownerId) && !!await this.sameRootRound(ownerId, origin);
       // Human input keeps the images it references (`[image: <path>]`) on the ledger, so resume and later requests send them again.
-      const promptImages = origin.inputKind === 'human' ? await loadReferencedImages(prompt, this.deliveries.pastedImages) : undefined;
+      const promptImages = origin.inputKind === 'human' ? await loadReferencedImages(prompt, this.deliveries.pastedImages, origin.attachments) : undefined;
       await this.history.append({version: 1, ...identity, source, inputKind: origin.inputKind ?? 'unknown',
-        ...(origin.inputKind === 'human' ? {time: task.receivedAt} : {}),
+        ...(origin.inputKind === 'human' ? {time: task.receivedAt, attachments: origin.attachments} : {}),
         role: 'user', text: prompt, message: promptImages ? {role: 'user', text: prompt, images: promptImages} : {role: 'user', text: prompt}, ...(joined ? {roundId: joined} : {})});
       // The reports this task waited for follow the brief as messages from their authors, in the ledger and in the actor's window alike.
       for (const report of task.dependencyReports ?? []) {
@@ -677,6 +680,7 @@ export class EnsembleRuntime<Id extends string> {
         drainInbox: drain,
         inboundUserOrDirector: () => inboundUserOrDirector,
         humanInputs: () => authorization,
+        subscribeInbox: listener => this.deliveries.subscribe(listener),
         hasPendingInbox: () => this.deliveries.pending(ownerId, activityId).some(item => !item.deferredUntilHuman),
         inboundRecovery: () => this.deliveries.recoveryFor(activityId, origin.rootActivityId ?? activityId, origin.recovery),
         closeInbox: async () => {

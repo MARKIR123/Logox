@@ -29,7 +29,7 @@ export type PendingEntry =
   | {readonly kind: 'mailbox'; readonly id: string; readonly time: number; readonly item: MailboxItem};
 
 /** `open` is the row's text or its arrow (it folds or unfolds the row). */
-export type PendingControl = 'send' | 'discard' | 'open' | 'sendAll';
+export type PendingControl = 'send' | 'edit' | 'open' | 'sendAll';
 /** A clickable x range of a line (screen columns). `id` is the entry id (`sendAll`: the edge). */
 export interface PendingHit {readonly x0: number; readonly x1: number; readonly control: PendingControl; readonly id: string}
 export interface PendingSegment {
@@ -178,9 +178,9 @@ function inboxBlock(entry: Extract<PendingEntry, {kind: 'mailbox'}>, input: Pend
 }
 
 /**
- * A queued message of the user drawn through `pushPeerMessage` in its speaker form, folding exactly like a mailbox row: `❯ title ▸ … Queued · Send now  ×`
+ * A queued message of the user drawn through `pushPeerMessage` in its speaker form, folding exactly like a mailbox row: `❯ title ▸ … Queued · Send now  Edit`
  * (no name, every queued row is the user's; a message for another actor than the window's leads with `→ Name`). The title is muted and lights on hover; open, the
- * Markdown body stands under the rail with the expanded tint. The controls at the right (badge, `Send now`, `×`) drop as the terminal narrows, never the fold mark's cells.
+ * Markdown body stands under the rail with the expanded tint. The controls at the right (badge, `Send now`, `Edit`) drop as the terminal narrows, never the fold mark's cells.
  */
 function queuedBlock(entry: Extract<PendingEntry, {kind: 'queued'}>, input: PendingListInput): PendingLine[] {
   const {width, roles, windowColor, hover} = input;
@@ -190,25 +190,25 @@ function queuedBlock(entry: Extract<PendingEntry, {kind: 'queued'}>, input: Pend
   const flat = entry.text.replace(/\s*\n\s*/g, ' ↵ ').trim();
   // The layout picks which controls fit beside the rail (2 cells), the fold mark and a few characters of title.
   const layout = pendingRowLayout(Math.max(1, width - 2 - FOLD_MARK_COLS), entry.text, target, entry.restored);
-  const badgeCols = stringWidth(layout.badge), sendCols = layout.send ? stringWidth(layout.send.text) : 0, discardCols = layout.discard ? stringWidth(layout.discard.text) : 0;
-  const controls = badgeCols + sendCols + (layout.send && layout.discard ? 2 : 0) + discardCols, cols = controls ? controls + 1 : 0;
+  const badgeCols = stringWidth(layout.badge), sendCols = layout.send ? stringWidth(layout.send.text) : 0, editCols = layout.edit ? stringWidth(layout.edit.text) : 0;
+  const controls = badgeCols + sendCols + (layout.send && layout.edit ? 2 : 0) + editCols, cols = controls ? controls + 1 : 0;
   const builder = createBuilder(width - cols, lit ? expanderId(entry.id) : null, roles, windowColor);
   pushPeerMessage(builder, {id: entry.id, from: entry.ownerId, roles, tags: target ? ['→ ' + target] : [], summary: flat || '(empty)', body: entry.text.trim() ? entry.text : '(empty)',
     expanded: input.open.has(entry.id), fold: true, speaker: {name: '', glyph: '❯', color: palette.user}});
-  const at = width - controls, sendAt = at + badgeCols, discardAt = width - discardCols;
+  const at = width - controls, sendAt = at + badgeCols, editAt = width - editCols;
   const dock: Dock = {cols, segments: cols ? [
     {text: ' ', color: palette.muted, control: 'open'},
     {text: layout.badge, color: palette.muted, control: 'open'},
     ...(layout.send ? [{text: layout.send.text, ...look(hovered('send'), windowColor, palette.fg), control: 'send' as const}] : []),
-    ...(layout.send && layout.discard ? [{text: '  ', color: palette.muted, control: 'open' as const}] : []),
-    ...(layout.discard ? [{text: layout.discard.text, ...look(hovered('discard'), windowColor, palette.muted), control: 'discard' as const}] : []),
+    ...(layout.send && layout.edit ? [{text: '  ', color: palette.muted, control: 'open' as const}] : []),
+    ...(layout.edit ? [{text: layout.edit.text, ...look(hovered('edit'), windowColor, palette.muted), control: 'edit' as const}] : []),
   ] : [], hits: [
-    {x0: 0, x1: layout.send ? sendAt : layout.discard ? discardAt : width, control: 'open', id: entry.id},
+    {x0: 0, x1: layout.send ? sendAt : layout.edit ? editAt : width, control: 'open', id: entry.id},
     ...(layout.send ? [{x0: sendAt, x1: sendAt + sendCols, control: 'send' as const, id: entry.id}] : []),
-    ...(layout.send && layout.discard ? [{x0: sendAt + sendCols, x1: discardAt, control: 'open' as const, id: entry.id}] : []),
-    ...(layout.discard ? [{x0: discardAt, x1: width, control: 'discard' as const, id: entry.id}] : []),
+    ...(layout.send && layout.edit ? [{x0: sendAt + sendCols, x1: editAt, control: 'open' as const, id: entry.id}] : []),
+    ...(layout.edit ? [{x0: editAt, x1: width, control: 'edit' as const, id: entry.id}] : []),
   ]};
-  return blockLines(entry.id, builder, width, lit, dock);
+  return blockLines(entry.id, builder, width, lit, builder.rows[0]?.hover ? dock : {...dock, hits: dock.hits.filter(hit => hit.control !== 'open')});
 }
 
 export interface PendingList {

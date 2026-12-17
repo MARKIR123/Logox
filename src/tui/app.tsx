@@ -43,13 +43,13 @@ import {draftSelection, emptyDraft, inputViewport, insert, layoutInput, selected
 import type {SceneRow, SceneSegment} from './timeline/scene.js';
 import {activityLookupId, demoActorFoldId} from './timeline/fold-id.js';
 import {timelineRows, viewport, type Anchor, type Row} from './timeline/viewport.js';
-import {JUMP_ID, rulePill, timelineView} from './timeline/timeline-overlay.js';
-import {copyToClipboard, pasteClipboard, pastedImagePath, stagePastedImage} from './terminal/clipboard.js';
+import {JUMP_ID, overlayView, rulePill, timelineView} from './timeline/timeline-overlay.js';
+import {copyToClipboard, pasteClipboard, pastedImagePath, clipboardInsertion} from './terminal/clipboard.js';
 import {pastedImageDir} from '../kernel/scratchpad.js';
 import {selectionRange, selectionInViewport, type ContentSelection} from './timeline/selection.js';
 import {getInteractionUI} from '../tools/ui-registry.js';
 import {subscribeTheme, themeRevision} from '../config/theme-palette.js';
-import {imageRevision, subscribeImages} from './terminal/image-source.js';
+import {deferImageDecodes, imageRevision, subscribeImages} from './terminal/image-source.js';
 import {userLabelRevision} from '../config/user-profile.js';
 import {useSplash} from './timeline/use-splash.js';
 import {initialResponse, interactionState, type ResponseDraft} from './interactions/response-draft.js';
@@ -76,12 +76,13 @@ import {runNoticeAction} from './input/notice-actions.js';
 import type {NoticeAction, NoticeBoard, PersistentNotice} from '../runtime/notices.js';
 import {createAnswerActions} from './interactions/answer-actions.js';
 import {createMouseHandler, locateActor} from './input/mouse-router.js';
+import {perf} from '../runtime/perf.js';
 import {useKeyboard} from './input/keyboard.js';
 import type {Gesture, ShellContext} from './input/shell-context.js';
 import {QuestionDock, questionDockRows} from './interactions/question-dock.js';
 import {useTeamSidebar} from './panels/use-team-sidebar.js';
 import {projectDelegations} from '../runtime/delegations.js';
-import {TeamStream} from '../runtime/team-events.js';
+import {sameTeamInputs, TeamStream} from '../runtime/team-events.js';
 import {directorCloses} from '../runtime/team-acts.js';
 import {fileChanges} from './panels/changes-model.js';
 import type {UsageEntry} from './panels/sidebar-pages.js';
@@ -117,6 +118,7 @@ export interface AppProps {
   shellJobs?: ShellJobsSource;
   registerInterrupt?: (handler: () => void) => () => void;
   sessionId: string;
+  imageDir?: string | undefined;
   demoScene?: boolean;
   stage?: boolean;
   scenario?: PortfolioActivities;
@@ -126,7 +128,7 @@ export interface AppProps {
   onSendPending?(id: string): Promise<void> | void;
   /** The mailbox rows of the pending list (held reports, passive informs) and their early release (`Send now` / `Send all`). */
   mailbox?: MailboxSource;
-  /** Takes a pending message back and returns its text (`×`). */
+  /** Takes a pending message back and returns its text (`Edit`). */
   onDiscardPending?(id: string): string | undefined;
   onCancel(activityId: string, options?: {recall?: boolean}): void;
   /** Stops one running tool call (`■ Stop` on a tool row) without ending the owner's step. */
@@ -154,7 +156,7 @@ const noLoginSnapshot = () => null;
 const noMailboxRevision = () => 0;
 const noStageFacts: StageFacts = {roster: [], actors: {}, events: []};
 
-export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, demoScene = false, stage = false, scenario, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onDraft}: AppProps) {
+export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusbar, shellJobs, registerInterrupt, sessionId, imageDir = pastedImageDir(process.cwd(), sessionId), demoScene = false, stage = false, scenario, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onDraft}: AppProps) {
   const plane = useContext(TerminalPlaneContext);
   setLivePlans(plans); // a Plan card in the timeline reads the plan as it stands now
   const directPlaneStream = Boolean(plane) && stage && !demoScene;
@@ -180,6 +182,9 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   const snapshot = useSyncExternalStore(subscribeForApp, getAppSnapshot);
   const structureRev = store.structureRevision;
   const liveSnapshot = directPlaneStream ? store.getSnapshot() : snapshot;
+  const rawSurface = useSyncExternalStore(surfaces?.subscribe ?? noLoginSubscription, surfaces?.getSnapshot ?? noLoginSnapshot);
+  const browsingSessions = rawSurface?.kind === 'picker' && rawSurface.layout === 'sessions';
+  useInsertionEffect(() => browsingSessions ? deferImageDecodes() : undefined, [browsingSessions]);
   const imageVersion = useSyncExternalStore(subscribeImages, imageRevision);
   const themeRev = useSyncExternalStore(subscribeTheme, themeRevision);
   const themeVersion = themeRev * 1000 + userLabelRevision() + uiSettingsRevision() * 1e9 + imageVersion * 1e12;
@@ -204,7 +209,6 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   }, [definitions, snapshot.activities, themeVersion]);
   const loginState = useSyncExternalStore(authentication?.subscribe ?? noLoginSubscription, authentication?.getSnapshot ?? noLoginSnapshot);
   const loginFolded = loginState?.phase === 'wizard' && Boolean(loginState.collapsed);
-  const rawSurface = useSyncExternalStore(surfaces?.subscribe ?? noLoginSubscription, surfaces?.getSnapshot ?? noLoginSnapshot);
   const layout = useSyncExternalStore(statusbar?.subscribe ?? noLoginSubscription, statusbar?.getSnapshot ?? noLoginSnapshot);
   const {columns, rows} = useWindowSize();
   const width = Math.max(1, columns - 1);
@@ -221,6 +225,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   const [cardCursor, setCardCursor] = useState(4); // defaults to main-techne
 
   const [activeWindow, setActiveWindow] = useState(savedView?.activeWindow ?? DIRECTOR_ID);
+  const [imageHover, setImageHover] = useState<number>();
   const [expandHovered, setExpandHovered] = useState(false);
   const [pendingHover, setPendingHover] = useState<{id: string; control: PendingControl} | null>(null);
   /** The open rows of the pending list (their full text unfolds under them) and the row just opened (the list scrolls to it once). */
@@ -377,10 +382,17 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   [demoScene, activities.length, pending.length, visibleMessages]);
   // The sidebar (the team stage): docked beside the timeline (the timeline is then `timelineWidth` wide) or, in a narrow terminal, an overlay opened on request.
   const locateRef = useRef<(ownerId: string) => void>(() => {});
-  // The team event stream the stage replays: projected once per structural store revision, the same array while the events do not change.
-  const teamStream = useMemo(() => new TeamStream(), []);
-  const planSidebar = useTeamSidebar({board: plans, surfaces, revision: structureRev, sessionId, delegations: () => projectDelegations({snapshot, sessionId}),
-    team: () => teamStream.get({snapshot, sessionId}), closes: () => directorCloses(snapshot, sessionId),
+  // Progress inside an existing tool or thought changes the live cards and theater labels,
+  // not the task graph or event stream. Keep changes/usage on the full structure revision.
+  const teamStream = useMemo(() => new TeamStream(), [store]);
+  const teamSource = useRef(snapshot);
+  const teamSnapshot = useMemo(() => {
+    if (!sameTeamInputs(teamSource.current, snapshot)) teamSource.current = snapshot;
+    return teamSource.current;
+  }, [snapshot]);
+  const events = useMemo(() => teamStream.get({snapshot: teamSnapshot, sessionId}), [teamStream, teamSnapshot, sessionId]);
+  const planSidebar = useTeamSidebar({board: plans, surfaces, revision: structureRev, teamRevision: teamSnapshot.revision, sessionId, delegations: () => projectDelegations({snapshot: teamSnapshot, sessionId}),
+    team: () => events, closes: () => directorCloses(teamSnapshot, sessionId),
     changes: () => fileChanges(snapshot.messages, sessionId), usage: () => usageEntries(getStatus, roles), columns, width, screenRows, roles, themeVersion, motion: layout?.motion ?? true, welcome: Boolean(welcome), focus, windowColor: windowAccent(currentView, ownerColor(currentView, roles)),
     setFocus, flash});
   const paneWidth = planSidebar.timelineWidth;
@@ -517,14 +529,14 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     hairlineHeight, footerHeight, menuHeight, demoScene, stage, activity, activityContentHeight, expanded, questionPanel, request, inlineRequest,
     questionRows: questionPanel && response ? (height: number) => questionDockRows(questionPanel, response, width, height) : undefined,
     requestContentHeight: detailContentHeight};
-  const ActivePicker = surface?.kind === 'picker' && surface.layout === 'sessions' ? SessionPicker : Picker;
+  const ActivePicker = browsingSessions ? SessionPicker : Picker;
   const {loginHeight, pickerHeight, activityHeight, questionHeight, timelineHeight: readingHeight} = screenHeights(heights);
   const inputY = readingHeight + (loginFolded ? loginHeight : 0) + activityHeight + questionHeight + menuHeight + pendingHeight + (hairlineHeight ? 1 : 0);
   const theaterEnabled = Boolean(plane) && !demoScene;
   const {theater: theaterSetting, theaterGraphics, theaterSize, theaterShadow} = uiSettings();
   const facts = useMemo(() => theaterEnabled && theaterSetting !== 'off'
-    ? stageFacts(snapshot, sessionId, teamStream.get({snapshot, sessionId}), roles) : noStageFacts,
-  [snapshot, structureRev, sessionId, teamStream, roles, theaterEnabled, theaterSetting]);
+    ? stageFacts(snapshot, sessionId, events, roles) : noStageFacts,
+  [snapshot, structureRev, sessionId, events, roles, theaterEnabled, theaterSetting]);
   const planOverlay = planSidebar.overlay && planSidebar.panelVisible && !surface;
   const theater = useTheater({sessionId, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || questionHeight || composerExpanded || planOverlay), hovered: hoveredStageActor,
     cols: paneWidth, screenRows, timelineHeight: readingHeight, composerBorder: hairlineHeight ? inputY - 1 : undefined,
@@ -546,6 +558,8 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     if (!directPlaneStream || streamFrame.current === delivered) streamFrame.current = null;
   });
   const {messageRows, scrollerReserve, contentWidth: timelineWidth} = useMemo(() => {
+    // The session browser owns the whole screen. Leave the prior width and scroll state intact.
+    if (browsingSessions) return {messageRows: [], scrollerReserve: 0, contentWidth: paneWidth};
     const canShow = !welcome && timelineHeight >= 3 && scrollerHeight >= 3 && paneWidth >= 20;
     const key = sessionId + '\0' + currentView;
     const buildAt = (w: number): readonly Row[] => {
@@ -573,7 +587,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     }
     scrollerVisibleMapRef.current.set(key, overflows);
     return {messageRows: built, scrollerReserve: prevReserve, contentWidth: firstWidth};
-  }, [themeVersion, demoScene, stage, responses, liveSnapshot, sessionId, currentView, sceneUi.folds, scene, visibleMessages, paneWidth, timelineHeight, scrollerHeight, welcome, hoveredFoldId, roles, stageControls]);
+  }, [browsingSessions, themeVersion, demoScene, stage, responses, liveSnapshot, sessionId, currentView, sceneUi.folds, scene, visibleMessages, paneWidth, timelineHeight, scrollerHeight, welcome, hoveredFoldId, roles, stageControls]);
   const foldActivityId = (id: string | undefined) => {
     if (!id) return '';
     const target = (messageRows as readonly SceneRow[]).find(row => row.action?.kind === 'actor_summary' && row.action.foldId === id)?.action?.value;
@@ -606,9 +620,10 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   const view = useMemo(() => {
     // The stage validates the window and width. Keep the streamed count with its
     // viewport unless the reader has moved since that frame was presented.
+    if (browsingSessions) return overlayView({rows: [], height: 0, width: timelineWidth, anchor: null});
     if (delivered?.rows === messageRows && delivered.height === timelineHeight && delivered.anchor === anchor) return delivered.view;
     return timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView, windowColor);
-  }, [messageRows, timelineHeight, timelineWidth, anchor, currentView, windowColor]);
+  }, [browsingSessions, messageRows, timelineHeight, timelineWidth, anchor, currentView, windowColor]);
   const [jump] = useState(ruleInset);
   const jumpRuleWidth = planSidebar.docked ? paneWidth : width;
   const perchX = theater.perchArea?.x;
@@ -651,7 +666,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
     const entry = pendingEntriesAll.find(item => item.id === hit.id);
     const release = (ids?: readonly string[]) => {void Promise.resolve(mailbox?.send(currentView, ids)).catch(error => flash(error instanceof Error ? error.message : String(error), 3500, 'error'));};
     if (hit.control === 'send') {if (entry?.kind === 'queued') sendPending(entry.id); else if (entry) release(entry.item.entries.map(item => item.id));}
-    else if (hit.control === 'discard') takePendingBack(hit.id);
+    else if (hit.control === 'edit') {setComposerBlurred(false); takePendingBack(hit.id);}
     else if (hit.control === 'sendAll') release();
     else if (hit.control === 'open' && entry) {
       const next = new Set(openPending);
@@ -669,7 +684,9 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
   const toggleNewestPending = () => {
     if (openPending.size) {changeOpen(new Set()); return;}
     const newest = pendingEntriesAll[pendingEntriesAll.length - 1];
-    if (newest) pressPending({id: newest.id, control: 'open'});
+    if (newest && pendingShown.some(line => line.entryId === newest.id && line.hits.some(hit => hit.control === 'open'))) {
+      pressPending({id: newest.id, control: 'open'});
+    }
   };
   /** Keys while rows are open: Esc folds them all; with an empty draft the arrows, paging keys and Home/End scroll the list. */
   const handleInboxKey = (key: {escape?: boolean; upArrow?: boolean; downArrow?: boolean; pageUp?: boolean; pageDown?: boolean; home?: boolean; end?: boolean; ctrl?: boolean; meta?: boolean; shift?: boolean}): boolean => {
@@ -846,22 +863,24 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
 
   // A paste that is exactly one local image file (a file dropped on the terminal) becomes an `[Image #N]` tag that sends the image along; an empty
   // paste (what some terminals send for Ctrl+V when the clipboard holds only an image) reads the clipboard itself.
-  usePaste(text => {exitDeadline.current = 0; if (composerExpanded) return; setNotice(''); setComposerBlurred(false); if ((!loginState || loginFolded) && !surface) {
-    const add = (value: string) => edit(current => insert(current, value)), dir = pastedImageDir(process.cwd(), sessionId);
+  usePaste(text => {
+    if (perf.active) perf.recordRender('input_paste', 0);
+    exitDeadline.current = 0; if (composerExpanded) return; setNotice(''); setComposerBlurred(false); if ((!loginState || loginFolded) && !surface) {
+    const add = (value: string, attachments?: Draft['attachments']) => edit(current => insert(current, value, attachments)), dir = imageDir;
     const image = pastedImagePath(text);
-    if (image) void stagePastedImage(image, dir).then(add, () => add(text));
+    if (image) void clipboardInsertion({kind: 'image', path: image}, dir).then(v => add(v.text, v.attachments), () => add(text));
     else if (text) add(text);
     else pasteClipboard(dir, add, (message, tone) => flash(message, 2500, tone));
   }});
   const shell: ShellContext = {
-    store, sessionId, stage, demoScene, scenario, snapshot, roles, plane, stdout, onSubmit: submitWithTheater, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
+    store, sessionId, imageDir, stage, demoScene, scenario, snapshot, roles, plane, stdout, onSubmit: submitWithTheater, onCancel, onDraft, currentView, switchView, activities, composerBlurred, setComposerBlurred, keepTimeline,
     activity, pending, request, response, questionPanel, inlineRequest, freeAnswer, scene, setScene, foldActivityId, cardCursor,
     setCardCursor, setSelectedActivityId, setSelectedRequestId, setResponses, expanded, setExpanded, setDetailOffset, detailMax, focus, setFocus,
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,
     interrupt, exitDeadline, notice, setNotice, flash, changeResponse, choosePermission, commitAnswer, focusRequest, deferApproval, approvalExplicit, setApprovalExplicit, actorNameOf, confirmScenePermission,
     confirmSceneStyle, draft, latestDrafts, activeDraft, editableComposer, edit, setDraft, historyFor, inputLayout, inputView, inputColumns, inputKey, inputY, jumpPill: jump.read,
     inputHeight, promptWidth, inputDrag, sendSceneInput, steerInput, sendPending, takePendingBack, pendingAt, pressPending, scrollPending, toggleNewestPending, handleInboxKey, setPendingHover, atExpandButton,
-    setExpandHovered, menuHeight, suggestions, suggestionIndex, query, setCompletion, moveSuggestion, complete, stopActor, cancelledInputs,
+    setImageHover, setExpandHovered, menuHeight, suggestions, suggestionIndex, query, setCompletion, moveSuggestion, complete, stopActor, cancelledInputs,
     escArmedUntil, width, screenRows, timelineHeight, theater, setHoveredStageActor, activityHeight, questionHeight, messageRows, view, selection, anchors, setAnchor, scroll,
     presentReading, readingRows, copySelection, clearSelection, stopEdgeScroll, contentSelection, gesture, edgeTimer, edgePointer, statusSelectionRef,
     lastClickRef, foldTimerRef, lastHoverRef, mouseListeners, hoveredFoldIdRef, setHoveredFoldId, hoveredStopRef, setHoveredStop, hoveredPillRef,
@@ -905,6 +924,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
       if (latest.revision === lastRevision) return;
       lastRevision = latest.revision;
       const deps = streamSyncRef.current;
+      if (deps.timelineHeight <= 0) return;
       const nextRows = buildStageRows(latest, deps.sessionId, deps.currentView, deps.timelineWidth, deps.folds, deps.hoveredFoldId, deps.responses, deps.roles, deps.stageControls);
       const nextView = deps.pushStreamRows(nextRows);
       streamFrame.current = {rows: nextRows, height: deps.timelineHeight, anchor: anchors.current[deps.currentView] ?? null, view: nextView};
@@ -960,7 +980,7 @@ export function App({store, savedView, backgroundBusy, backgroundWaiting = 0, pl
       inset={jump} hovered={hoveredFoldId === JUMP_ID}/>}
     <ComposerLines editable={editableComposer} height={inputHeight} width={width} textWidth={composerTextWidth} view={inputView} selection={inputSelection}
       promptWidth={promptWidth} promptGlyph={promptGlyph} promptColor={composerPrompt} active={composerActive} motion={layout?.motion ?? true} editingCustom={editingCustom} showExpandButton={showExpandButton}
-      expandHovered={expandHovered} choiceSummary={choiceSummary}/>
+      imageHover={imageHover} expandHovered={expandHovered} choiceSummary={choiceSummary}/>
     {hairlineHeight > 0 && <ComposerRule color={composerRule} width={width} active={composerActive} motion={layout?.motion ?? true}/>}
     {footerHeight > 0 && <FooterBar height={footerHeight} width={width} hasStatus={Boolean(getStatus)} noticeInline={noticeInline} demoScene={demoScene} notice={notice}
       statusLeft={statusLeft} statusLeftColor={statusLeftColor} statusText={footerStatusText} layout={footerLayout} pills={activePills} pillsWidth={pillsWidth}

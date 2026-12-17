@@ -22,6 +22,7 @@ import {allocateContext, categoryWeights, type ContextBreakdown} from './breakdo
 import {imageCount, imageReference, imagesAsText, ROUTINE_IMAGE_LIMIT} from './images.js';
 
 type Identity = {sessionId: string; ownerId: string; activityId?: string};
+export type RestoredHistory = Awaited<ReturnType<Journal['loadHistory']>> & {records: RoundRecord[]};
 interface Round {start: number; end: number; closed: boolean; record?: RoundRecord}
 interface Pair {callIndex: number; resultIndex: number; call: ToolCall}
 export interface ContextOptions {
@@ -178,12 +179,12 @@ export class ContextManager {
     this.statistics.set(key, {high: marks.high, low: marks.low, window: model.window, output: previous?.output ?? 0, input: total, estimated: false, ...(categories ? {categories} : {})});
   }
   /** Rebuilds a reading for an owner that has stored history but has not run in this process (session resume); always an estimate. */
-  async restoreReading(identity: Identity): Promise<void> {
+  async restoreReading(identity: Identity, history?: RestoredHistory): Promise<void> {
     const key = this.key(identity);
     if (this.statistics.has(key)) return;
     try {
       // Project only the saved state. prepare() would run maintenance, and recovery notices would write to history.
-      const view = await this.buildView(identity, {system: '', tools: []}, 'restore');
+      const view = await this.buildView(identity, {system: '', tools: []}, 'restore', history);
       if (!view.entries.length || this.statistics.has(key)) return;
       const {model, marks} = view, request = view.requestFor(view.state);
       const input = estimateRequest(request), categories = allocateContext(input, categoryWeights(request));
@@ -338,16 +339,15 @@ export class ContextManager {
     return pinned;
   }
   /** The request projection of one owner at this moment: its ledger, rounds, saved view and the closures that turn a candidate view into messages. */
-  private async buildView(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>, mode: 'request' | 'restore' = 'request') {
+  private async buildView(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>, mode: 'request' | 'restore' = 'request', history?: RestoredHistory) {
     const model = this.options.model(identity), {journal} = this.options;
     const policy = typeof this.options.policy === 'function' ? this.options.policy(identity) : this.options.policy;
     const marks = watermarks(model, policy);
-    const entries = await journal.load(identity.sessionId, identity.ownerId);
-    const originalEntries = await journal.loadRaw(identity.sessionId, identity.ownerId);
+    const {entries, raw: originalEntries} = history ?? await journal.loadHistory(identity.sessionId, identity.ownerId);
     const activityIds = [...new Set(originalEntries.filter(entry => entry.role === 'user' && entry.activityId).map(entry => entry.activityId!))];
     const anchors = await this.options.anchors?.(identity) ?? [];
     let records: RoundRecord[];
-    try {records = await journal.rounds(identity.sessionId, identity.ownerId, entries);}
+    try {records = history?.records ?? await journal.rounds(identity.sessionId, identity.ownerId, entries);}
     catch {records = []; if (mode === 'request') this.options.report?.(identity, '[Context] Invalid round memory; falling back to raw history.');}
     const rounds = splitRounds(entries, records), pairs = toolPairs(entries);
     const sourceMessages = entries.map(message);
@@ -356,9 +356,9 @@ export class ContextManager {
     let state: ContextState | undefined;
     try {state = await journal.loadContext(identity.sessionId, identity.ownerId, entries);}
     catch {if (mode === 'request') this.options.report?.(identity, '[Context] Invalid saved view; rebuilding from the raw ledger.');}
-    const empty: ContextState = {version: 1, sessionId: identity.sessionId, ownerId: identity.ownerId, sourceLength: entries.length, sourceHash: digest(entries), folded: [], archives: []};
-    state ??= empty;
-    if (rounds.some(round => !round.closed && (state!.folded.includes(round.start) || state!.memo && round.start < state!.memo.end))) state = empty;
+    if (!state || rounds.some(round => !round.closed && (state!.folded.includes(round.start) || state!.memo && round.start < state!.memo.end))) {
+      state = {version: 1, sessionId: identity.sessionId, ownerId: identity.ownerId, sourceLength: entries.length, sourceHash: digest(entries), folded: [], archives: []};
+    }
     const closed = rounds.filter(round => round.closed);
     const protectedPairs = new Set((policy.keep_recent_tools ? pairs.slice(-policy.keep_recent_tools) : []).map(pair => pair.resultIndex));
     const pairByCall = new Map(pairs.map(pair => [pair.call.id, pair]));
@@ -448,7 +448,7 @@ export class ContextManager {
         ? [createRuntimeContextMessage('ledger', `Round ledger (${identity.ownerId}): ${ledger}`)] : [];
       return {...base, messages: [...projected(candidate), ...withoutMemoryOnlyText(anchors), ...coordinates]};
     };
-    return {model, journal, policy, marks, entries, rounds, pairs, sourceMessages, closed, protectedPairs, projected, requestFor, state, empty, base};
+    return {model, journal, policy, marks, entries, rounds, pairs, sourceMessages, closed, protectedPairs, projected, requestFor, state, base};
   }
   /** `appendOnly` (the provider binds replayed thinking to every earlier message) prevents cache maintenance from dropping thinking or shrinking reads. */
   async prepare(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>, signal: AbortSignal, force = false, routine?: RoundStartFold, appendOnly = false, maxOutputOverride?: number):

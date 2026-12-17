@@ -334,5 +334,5 @@ test('a restored row says Restored and Send; hit regions come from the same layo
   assert.equal(live.badge, 'Queued · '); assert.equal(live.send?.text, 'Send now');
   assert.equal(restored.badge, 'Restored · '); assert.equal(restored.send?.text, 'Send');
   assert.equal(restored.send!.x1 - restored.send!.x0, 4);
-  assert.ok(restored.discard!.x0 > restored.send!.x1 - 1);
+  assert.ok(restored.edit!.x0 > restored.send!.x1 - 1);
 });

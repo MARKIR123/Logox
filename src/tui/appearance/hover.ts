@@ -12,3 +12,8 @@ export function hoverStyle(hovered: boolean, windowColor: string | undefined, re
   if (!hovered) return {...rest};
   return {color: windowColor ?? palette.accent, bold: true};
 }
+
+/** An inline attachment is a link, not a fold control. */
+export function imageLinkStyle(hovered: boolean) {
+  return {color: palette.link, underline: hovered};
+}

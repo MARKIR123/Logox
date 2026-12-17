@@ -73,13 +73,15 @@ export function createShellJobs(deps: ShellJobDeps): ShellJobs {
   const factsOf = (job: BackgroundJob, audience: JobNoticeFacts['audience']): JobNoticeFacts => ({id: job.id, command: job.command,
     starter: job.ownerId ? deps.nameOf(job.ownerId) + (job.ownerId === DIRECTOR_ID ? '' : ` (${job.ownerId})`) : 'unknown', runMs: (job.endedAt ?? Date.now()) - job.startedAt,
     exitCode: job.exitCode, tail: lastLines(job.tail), logPath: job.logPath, audience, ...(job.watch ? {watch: wakeSummaryLine(job.watch.summary())} : {})});
+  const shellNotice = (job: BackgroundJob, state: string): RuntimeNotice => ({kind: 'shell', label: shellLabel(job, state),
+    jobId: job.id, ...(job.callId ? {launchId: job.callId} : {})});
   let inflight = 0;
   const route = async (event: BackgroundJobEvent): Promise<void> => {
     const {job} = event;
     if (deps.closed()) return;
     const text = (audience: JobNoticeFacts['audience']) => (event.kind === 'exit' ? jobEndedNotice : jobStalledNotice)(factsOf(job, audience));
     const summary = event.kind === 'exit' ? `Background job ${job.id} ended` : `Background job ${job.id} may be waiting for input`;
-    const notice: RuntimeNotice = {kind: 'shell', label: shellLabel(job, event.kind === 'exit' ? endedPhrase(job) : 'may be waiting for input')};
+    const notice = shellNotice(job, event.kind === 'exit' ? endedPhrase(job) : 'may be waiting for input');
     try {
       if (job.ownerId && job.activityId && await deps.deliverToTask(job.ownerId, job.activityId, text('owner'), summary, notice)) return;
       if (deps.closed()) return;
@@ -89,7 +91,7 @@ export function createShellJobs(deps: ShellJobDeps): ShellJobs {
   // A wake event interrupts: into the owner's open task (its next step, or the end of a wait), else to the idle Director (it wakes) or into an idle companion's inbox (it does not).
   const routeWake = async ({job, text}: BackgroundJobWake): Promise<void> => {
     if (deps.closed()) return;
-    const notice: RuntimeNotice = {kind: 'shell', label: shellLabel(job, 'wake match')};
+    const notice = shellNotice(job, 'wake match');
     try {
       if (job.ownerId && job.activityId && await deps.deliverToTask(job.ownerId, job.activityId, text, `Background job ${job.id} wake match`, notice)) return;
       if (deps.closed()) return;

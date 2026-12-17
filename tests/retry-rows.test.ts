@@ -23,6 +23,37 @@ import {Resources} from '../src/resources/manager.js';
 import {loadConfig} from '../src/config/config.js';
 import {Tools, toolDefinitions} from '../src/tools/index.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {viewport} from '../src/tui/timeline/viewport.js';
+
+test('a reader partway through a reply keeps the same Markdown rows during backoff, restart and replacement', () => {
+  const f = fixture('director'), first = f.steps.thinking();
+  const text = Array.from({length: 49}, (_, i) => `Paragraph **${i}** in the reply.`).join('\n\n');
+  assert.equal(text.length, 1556);
+  const id = f.store.message('s', 'logox', 'assistant', text, {activityId: 'main'});
+  const initial = f.rows('logox').filter(r => r.messageId === id);
+  const mid = initial.find(row => row.text.includes('Paragraph 25'))!;
+  const anchor = {messageId: id, line: mid.line, sourceOffset: mid.sourceStart!};
+  function reading() {
+    const rows = f.rows('logox');
+    assert.equal(rows.filter(row => row.messageId === id).length, initial.length);
+    assert.equal(viewport(rows, 8, anchor).rows[0]?.text, mid.text);
+    assert.equal(rows.filter(row => row.text.includes('Reply interrupted')).length, 1);
+  }
+  f.steps.interrupted(first); f.steps.endGroup('failed');
+  f.store.updateMessage(id, {droppedByAttempt: first});
+  const resume = f.steps.reconnecting({attempt: 1, max: 3});
+  reading();
+  resume();
+  const second = f.steps.thinking();
+  reading();
+  f.store.message('s', 'logox', 'assistant', 'The replacement.', {activityId: 'main'});
+  reading();
+  f.steps.finish(second, 'completed'); f.steps.endGroup('completed');
+  f.store.activities.update('s', 'main', {status: 'completed'});
+  reading();
+  const shown = lines(f.rows('logox'));
+  assert.ok(shown.findIndex(line => line.includes('Reply interrupted')) < shown.indexOf('The replacement.'));
+});
 
 const retryNotice = (attempt: number): RetryNotice => ({kind: 'retry', attempt, max: 3});
 type Where = 'actor' | 'director';
@@ -160,9 +191,11 @@ test('a streamed partial reply of a dropped attempt is kept for the UI but is ab
     const text = lines(buildStageRows(store.getSnapshot(), 's', 'logox', 140, {}, null));
     assert.ok(text.some(line => /^▮ \[Network\] Request failed · /.test(line)), text.join('\n'));
     assert.ok(text.some(line => /^⎿ Error · stream interrupted \(UND_ERR_SOCKET\) after 2 retries/.test(line)), text.join('\n'));
-    assert.ok(!text.some(line => line.includes('PARTIAL-1')), 'dropped partial reply folds into the retry row instead of dangling in the timeline');
     const expanded = lines(buildStageRows(store.getSnapshot(), 's', 'logox', 140, {[attempts[0]!.id]: true}, null));
-    assert.ok(expanded.some(line => line.includes('discarded') && line.includes('PARTIAL-1')), expanded.join('\n'));
+    for (const rows of [text, expanded]) {
+      assert.deepEqual(rows.filter(line => line.includes('PARTIAL-')), ['PARTIAL-1', 'PARTIAL-2']);
+      assert.equal(rows.filter(line => line.includes('Reply interrupted')).length, 2);
+    }
   } finally {await ensemble.close(); await rm(directory, {recursive: true, force: true});}
 });
 
@@ -224,7 +257,7 @@ test('restore matches live for retry count, wall time, superseded failures, and 
     // Director activity d1: normal turn, then fails after 4 attempts (only final attempt persisted to ledger, 3 retry notices in events.json).
     await journal.append({version: 1, sessionId: 'rs', ownerId: 'logox', activityId: 'd1', role: 'user', text: 'Ship it.', inputKind: 'human', time: t0});
     await journal.append({version: 1, sessionId: 'rs', ownerId: 'logox', activityId: 'd1', role: 'assistant', text: 'Working on it.', message: {role: 'assistant', text: 'Working on it.', reasoning: 'thinking'}, step: {title: 'Thinking', groupId: 'g1', state: 'completed', elapsedMs: 1200}, time: t0 + 1500});
-    await journal.append({version: 1, sessionId: 'rs', ownerId: 'logox', activityId: 'd1', role: 'assistant', text: '', message: {role: 'assistant', text: ''}, step: {title: 'Thinking', groupId: 'g2', state: 'failed', interrupted: true, elapsedMs: 300, retry: {attempt: 4, max: 3, reason: 'HTTP 503 service unavailable', provider: 'workbuddy', model: 'deepseek-v4'}}, time: t0 + 7000});
+    await journal.append({version: 1, sessionId: 'rs', ownerId: 'logox', activityId: 'd1', role: 'assistant', text: 'The final fragment', message: {role: 'assistant', text: 'The final fragment'}, step: {title: 'Thinking', groupId: 'g2', state: 'failed', interrupted: true, elapsedMs: 300, retry: {attempt: 4, max: 3, reason: 'HTTP 503 service unavailable', provider: 'workbuddy', model: 'deepseek-v4'}}, time: t0 + 7000});
     await journal.checkpoint('rs', {activityId: 'd1', ownerId: 'logox', rootActivityId: 'd1', inputKind: 'human', source: 'direct', prompt: 'Ship it.', status: 'failed', time: t0, stopReason: 'error', error: 'Model service temporarily unavailable\nworkbuddy · deepseek-v4 · HTTP 503 · 4 attempts'});
     const systemRetry = (ownerId: string, activityId: string, attempt: number, time: number) => {
       const networkNotice = {...retryNotice(attempt), reason: 'Service unavailable (HTTP 503)'};
@@ -262,6 +295,8 @@ test('restore matches live for retry count, wall time, superseded failures, and 
     const proseIdx = logoxLines.findIndex(line => line.includes('Working on it.'));
     const failIdx = logoxLines.findIndex(line => line.includes('[Network] workbuddy / deepseek-v4'));
     assert.ok(thoughtIdx >= 0 && proseIdx > thoughtIdx && failIdx > proseIdx, logoxLines.join('\n'));
+    assert.equal(logoxLines.filter(line => line === 'The final fragment').length, 1);
+    assert.equal(logoxLines.filter(line => line.includes('Reply interrupted')).length, 1);
     assert.match(logoxLines[failIdx]!, /· 5s$/, logoxLines[failIdx]!);
     assert.match(logoxLines[failIdx + 1]!, /^⎿ Error · HTTP 503 service unavailable after 4 retries/, logoxLines[failIdx + 1]!);
     assert.equal(logoxLines.filter(line => line.includes('Retrying')).length, 0, 'no dangling Retrying rows in director view');

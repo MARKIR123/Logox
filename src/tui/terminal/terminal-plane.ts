@@ -1,5 +1,6 @@
 import {performance} from 'node:perf_hooks';
 import {perf} from '../../runtime/perf.js';
+import {hoverImageLink} from '../timeline/image-links.js';
 import type {SceneRow, SceneSegment} from '../timeline/scene.js';
 import {palette} from '../appearance/theme.js';
 import {canvasBg} from '../appearance/colors.js';
@@ -548,14 +549,14 @@ export class TerminalPlane {
     const levels = new Map<string, number>();
     const result = rows.map(raw => {
       const glow = (raw as SceneRow).glow;
-      if (!glow) return raw;
+      if (!glow) return hoverImageLink(raw as SceneRow, hoveredId);
       let level = levels.get(glow.id);
       if (level === undefined) {
         const step = glowStep(this.glows.get(glow.id), hoveredId === glow.id, this.clock, motion, glow.fadeMs);
         next.set(glow.id, step.state); busy ||= step.busy; level = step.level; levels.set(glow.id, level);
       }
       const segments = glow.paint(level);
-      return {...(raw as SceneRow), segments, displayText: segments.map(segment => segment.text).join('')} as Row;
+      return hoverImageLink({...raw, segments, displayText: segments.map(segment => segment.text).join('')}, hoveredId);
     });
     this.glows = next; this.glowBusy = busy;
     return result;

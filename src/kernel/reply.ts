@@ -3,7 +3,7 @@ import type {Step} from '../runtime/contracts.js';
 import {ECHO_REMINDER, ECHO_STOP_ERROR, LOOP_STOP_ERROR, SYNOPSIS_CLOSING_TOOL_RESULT, TEXT_CALL_RECOVERED_NOTE} from '../prompts/runtime/recovery.js';
 import {LOOP_STREAK} from './repeat-guard.js';
 import {isTextToolCall} from './turn-outcome.js';
-import type {ModelTurnResult} from './model-turn.js';
+import {hasQueuedInput, type ModelTurnResult} from './model-turn.js';
 import {createRuntimeContextMessage} from '../runtime/context-updates.js';
 import {parseSynopsis, synopsisBlock} from '../context/synopsis.js';
 import {isDirector} from '../runtime/director-id.js';
@@ -158,7 +158,7 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
     case 'delivered': {
       await persist(turn.message, thinkingStep);
       // A reply that closes the round without ending in a synopsis gets one follow-up asking only for it; whatever that brings, the round then ends.
-      const needsSynopsis = run.effect() === 'closes' && !parseSynopsis(turn.message.text).synopsis;
+      const needsSynopsis = run.effect() === 'closes' && !parseSynopsis(turn.message.text).synopsis && !hasQueuedInput(run);
       if (await holdClose()) return 'again';
       if (await drainInbox(!needsSynopsis)) return 'again';
       run.context.signal.throwIfAborted();

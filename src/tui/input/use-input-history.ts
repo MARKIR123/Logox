@@ -25,7 +25,7 @@ export function useInputHistory(snapshot: RuntimeSnapshot, sessionId: string) {
     const message = msgs[i]!;
     if (message.sessionId !== sessionId || historyMessages.current.has(message.id)) continue;
     historyMessages.current.add(message.id);
-    if (message.role === 'user' && inputKind(message) === 'human') historyFor(message.ownerId).record(message.text);
+    if (message.role === 'user' && inputKind(message) === 'human') historyFor(message.ownerId).record(message.text, message.attachments);
   }
   return historyFor;
 }

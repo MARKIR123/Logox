@@ -41,6 +41,7 @@ export interface ShellContext {
   // Session, mode and external callbacks.
   store: RuntimeStore;
   sessionId: string;
+  imageDir: string;
   stage: boolean;
   demoScene: boolean;
   scenario: PortfolioActivities | undefined;
@@ -147,6 +148,7 @@ export interface ShellContext {
   handleInboxKey(key: {escape?: boolean; upArrow?: boolean; downArrow?: boolean; pageUp?: boolean; pageDown?: boolean; home?: boolean; end?: boolean; ctrl?: boolean; meta?: boolean; shift?: boolean}): boolean;
   setPendingHover: Setter<{id: string; control: PendingControl} | null>;
   atExpandButton(point: {x: number; y: number}): boolean;
+  setImageHover: Setter<number | undefined>;
   setExpandHovered: Setter<boolean>;
   menuHeight: number;
   suggestions: readonly CommandSuggestion[];

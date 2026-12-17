@@ -4,6 +4,7 @@ import {useEffect, type MutableRefObject} from 'react';
 import type {useStdin, useStdout} from 'ink';
 import {FocusReportFilter, FOCUS_REPORTING_OFF, FOCUS_REPORTING_ON} from './focus.js';
 import {parseSgrMouse, type SgrMouseEvent} from './mouse.js';
+import {perf} from '../../runtime/perf.js';
 import {imageGraphics} from './image-graphics.js';
 import {WIN32_INPUT_MODE_OFF, WIN32_INPUT_MODE_ON, Win32InputTranslator, win32InputModeWanted} from './win32-input.js';
 
@@ -44,6 +45,8 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
       for (;;) {
         const chunk = originalRead(size);
         if (chunk === null || chunk === undefined) return chunk;
+        // Count stages only; never pass input, mouse positions or paste data to diagnostics.
+        if (perf.active) perf.recordRender('input_read', 0);
         const received = typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
         let raw = win32 ? win32.push(received) : received;
         // Strip terminal replies before looking for Escape, including replies split before their terminator.
@@ -62,6 +65,7 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
           } else {
             if (!pointerCapture.current.active() && (event.action === 'drag' || event.action === 'move') &&
                 tokens[i + 1]?.event?.action === event.action) continue;
+            if (perf.active && (event.action === 'wheel_up' || event.action === 'wheel_down')) perf.recordRender('input_wheel', 0);
             mouseHandlerRef.current(event);
           }
         }

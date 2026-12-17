@@ -8,12 +8,13 @@ import {runNoticeAction} from '../input/notice-actions.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
 import type {SceneAction, SceneRow} from './scene.js';
 import {stageFoldIds, stageFoldOpen} from './stage.js';
-import {imageState, retryImage} from '../terminal/image-source.js';
+import {previewState, retryImage} from '../terminal/image-source.js';
+import {pastedImageFile} from '../../context/images.js';
 import {copyToClipboard} from '../terminal/clipboard.js';
 
 /** A click or Ctrl+O on an image preview: a decoded image opens in the lightbox, a failed one is tried again, a loading one waits. */
 export function activateImage(ctx: Pick<ShellContext, 'surfaces'>, path: string): void {
-  const state = imageState(path);
+  const state = previewState(path);
   if (state.status === 'failed') {retryImage(path); return;}
   if (state.status !== 'ready') return;
   try {ctx.surfaces?.openImage(path);} catch {/* another surface is open */}
@@ -26,6 +27,12 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
   // The composer rule and sticky header: back to the latest output, or to the top of the user message pinned above the viewport.
   if (act.kind === 'jump_bottom') {ctx.setAnchor(null); return;}
   if (act.kind === 'jump_message' && act.value) {ctx.setAnchor({messageId: act.value, line: 0, screenOffset: 0}); return;}
+  if (act.kind === 'open_image' && act.imageNumber !== undefined) {
+    const path = pastedImageFile(ctx.imageDir, act.imageNumber);
+    if (!path) ctx.flash('Image unavailable', 2500, 'error');
+    else try {ctx.surfaces?.openImage(path);} catch {/* another surface is open */}
+    return;
+  }
   if (!clickedRow) return;
   if (stage && act.foldId && act.kind !== 'stop_actor') {
     const index = stageFoldIds(ctx.messageRows as readonly SceneRow[]).indexOf(act.foldId);

@@ -23,7 +23,7 @@ export function overlayPage(ctx: ShellContext): ReactElement | null {
       sendSceneInput, setComposerMode, setCursorPosition, setDraft, setNotice, steerInput, subscribeMouse, surface, surfaces,
       width, windowColor, planSidebar, notices, noticeBoard} = ctx;
   if (composerExpanded) return <MouseHost subscribe={subscribeMouse} color={windowColor}>
-    <FullscreenEditor draft={draft} width={width} height={screenRows} disabled={closing} title={'Compose · ' + (roles[currentView]?.name ?? currentView)} notice={notice}
+    <FullscreenEditor imageDir={ctx.imageDir} openImage={path => surfaces?.openImage(path)} flash={flash} draft={draft} width={width} height={screenRows} disabled={closing} title={'Compose · ' + (roles[currentView]?.name ?? currentView)} notice={notice}
       onEdit={update => {setDraft(update); onDraft?.(); exitDeadline.current = 0; if (notice) setNotice('');}}
       onCollapse={() => {setComposerMode(null); exitDeadline.current = 0;}}
       onSubmit={() => sendSceneInput()} onSteer={steerInput}

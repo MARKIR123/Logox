@@ -123,6 +123,7 @@ test('Write run uses the Shell auto-background threshold, metadata and log', {ti
   await writeFile(join(f.cwd, 'release'), '');
   const finished = await waiting;
   assert.deepEqual(finished.facts?.command, {jobId: id, state: 'exited', exitCode: 0});
+  assert.equal(finished.facts?.launchId, job.callId);
   assert.equal(result.facts?.command?.state, 'running', 'the original observation never changes');
   assert.match(finished.text, /exited with code 0[\s\S]*complete/);
   assert.match(await readFile(job.logPath!, 'utf8'), /complete/);

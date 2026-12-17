@@ -237,6 +237,8 @@ export function standsAlone(message: Message, titled = false): boolean {
   if (message.kind !== 'tool') return false;
   const name = messageToolCall(message)?.name;
   if (message.step?.state === 'waiting' || message.step?.auto || message.step?.terminalVisibility === 'notice' || silentTool(message)) return true;
+  // Background commands own independently folding receipts, even under a native heading.
+  if (name === 'Shell' && message.step?.facts?.command?.jobId) return true;
   if (name !== 'Script') return !name || independent.has(name);
   const calls = message.step?.script;
   // A titled Script can share its intent with adjacent tools unless it owns a nested issue.
@@ -337,7 +339,7 @@ export function groupToolMessages(messages: readonly Message[], opts: {screensho
     }
     if (message.kind === 'tool') {
       const category = categorizeToolMessage(message) ?? (memoryKind(message) === 'wrote' ? 'read' : undefined); // a memory write joins the group, counted as memory
-      if (category && !isFailed(message)) {
+      if (category && !isFailed(message) && !message.step?.facts?.command?.jobId) {
         // The screenshot an actor just took and then Reads belongs to the Browser row it follows.
         const shot = runKind === 'browser' && opts.screenshots !== false ? imageReadPath(message) : undefined;
         const kind = category === 'browse' || shot ? 'browser' : 'explore';

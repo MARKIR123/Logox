@@ -3,9 +3,10 @@ import {appendFile, mkdir, readFile, stat} from 'node:fs/promises';
 import {reportText} from '../runtime/envelope.js';
 import {createHash, randomUUID} from 'node:crypto';
 import {join} from 'node:path';
+import {setImmediate as yieldTurn} from 'node:timers/promises';
 import {z} from 'zod';
 import {modelMessageSchema, turnUsageSchema, type ModelMessage} from '../runtime/messages.js';
-import {taskOriginSchema, stepSchema} from '../runtime/contracts.js';
+import {attachmentsSchema, taskOriginSchema, stepSchema} from '../runtime/contracts.js';
 import {inputKindSchema, runtimeNoticeSchema} from '../runtime/provenance.js';
 import {deliverySchema, type Delivery} from '../runtime/delivery.js';
 import {systemEventSchema, type SystemEvent} from '../runtime/system-events.js';
@@ -21,7 +22,7 @@ export const entrySchema = z.strictObject({
   version: z.literal(1), sessionId: z.string(), ownerId: z.string(),
   role: z.enum(['user', 'assistant', 'tool', 'context']), text: z.string(),
   time: z.number().optional(), message: modelMessageSchema.optional(), activityId: z.string().optional(), source: z.string().optional(),
-  inputKind: inputKindSchema.optional(), notice: runtimeNoticeSchema.optional(), step: stepSchema.optional(), deliveryIds: z.array(z.string()).optional(),
+  attachments: attachmentsSchema, inputKind: inputKindSchema.optional(), notice: runtimeNoticeSchema.optional(), step: stepSchema.optional(), deliveryIds: z.array(z.string()).optional(),
   usage: turnUsageSchema.optional(),
   /** On an activity's first user entry: the activity id that opened the round this activity continues (a Director round that stayed open) or joins (a companion aside absorbed into its last round). Absent when the activity starts its own round. */
   roundId: z.string().optional(),
@@ -33,7 +34,7 @@ export function storedMessage(entry: HistoryEntry): ModelMessage {
   if (entry.role === 'context') throw new Error('Runtime history requires its typed context message.');
   return {role: entry.role === 'tool' ? 'user' : entry.role, text: entry.text};
 }
-const heldInputSchema = z.strictObject({id: z.string().min(1), sessionId: z.string(), ownerId: z.string(), windowId: z.string(), text: z.string(), time: z.number()});
+const heldInputSchema = z.strictObject({attachments: attachmentsSchema, id: z.string().min(1), sessionId: z.string(), ownerId: z.string(), windowId: z.string(), text: z.string(), time: z.number()});
 export type HeldInput = z.infer<typeof heldInputSchema>;
 const branchSchema = z.strictObject({version: z.literal(1), id: z.string().regex(/^(?:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?$/), sessionId: z.string(),
   hidden: z.record(z.string(), z.array(z.number().int().nonnegative())), excludedTasks: z.array(z.string()).default([])});
@@ -76,6 +77,19 @@ export interface HistoryStore {
   loadDeliveries?(sessionId: string): Promise<readonly Delivery[]>;
   saveDeliveries?(sessionId: string, deliveries: readonly Delivery[]): Promise<void>;
 }
+// Hash the same JSON array as digest(entries.slice(start, end)), without allocating a second
+// full ledger string or monopolizing the terminal while validating a large saved context.
+async function historyDigest(entries: readonly HistoryEntry[], start: number, end: number): Promise<string> {
+  const hash = createHash('sha256').update('[');
+  let nextYield = performance.now() + 8;
+  for (let index = start; index < end; index++) {
+    if (index > start) hash.update(',');
+    hash.update(JSON.stringify(entries[index]));
+    if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
+  }
+  return hash.update(']').digest('hex');
+}
+
 export class Journal implements HistoryStore {
   private readonly lineMaps = new Map<string, number[]>();
   private readonly validatedFiles = new Map<string, {size: number; mtimeMs: number}>();
@@ -107,8 +121,9 @@ export class Journal implements HistoryStore {
     const text = await this.read(this.path(sessionId, ownerId));
     if (text === undefined) return {entries: []};
     const entries: HistoryEntry[] = [], lines = text.split('\n');
-    let issue: string | undefined;
+    let issue: string | undefined, nextYield = performance.now() + 8;
     for (let index = 0; index < lines.length - 1; index++) {
+      if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
       try {
         const entry = entrySchema.parse(JSON.parse(lines[index]!));
         if (entry.sessionId !== sessionId || entry.ownerId !== ownerId) throw new Error('Identity mismatch');
@@ -126,13 +141,17 @@ export class Journal implements HistoryStore {
     const lines = text.split('\n');
     if (lines.at(-1) === '') lines.pop();
     if (lines.some(line => !line.trim())) throw new Error('Ledger contains blank lines; raw line numbers cannot be guaranteed');
-    return lines.map((line, index) => {
+    const entries: HistoryEntry[] = [];
+    let nextYield = performance.now() + 8;
+    for (const [index, line] of lines.entries()) {
+      if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
       try {
         const entry = entrySchema.parse(JSON.parse(line));
         if (entry.sessionId !== sessionId || entry.ownerId !== ownerId) throw new Error('Actor ledger identity mismatch');
-        return Object.freeze(entry);
+        entries.push(Object.freeze(entry));
       } catch {throw new Error('Ledger record corrupt: ' + this.path(sessionId, ownerId) + ', line ' + (index + 1) + '; original left unmodified');}
-    });
+    }
+    return entries;
   }
   private branchPath(sessionId: string): string {return this.path(sessionId, '$session') + '.branch.json';}
   private async branch(sessionId: string) {
@@ -142,12 +161,16 @@ export class Journal implements HistoryStore {
     return branch;
   }
   async load(sessionId: string, ownerId: string): Promise<readonly HistoryEntry[]> {
+    return (await this.loadHistory(sessionId, ownerId)).entries;
+  }
+  /** Activity ordinals follow the raw ledger; replay and context use its active branch. Read both from one generation. */
+  async loadHistory(sessionId: string, ownerId: string) {
     const entries = await this.loadRaw(sessionId, ownerId), branch = await this.branch(sessionId);
     const hidden = new Set(branch.hidden[ownerId] ?? []);
     if ([...hidden].some(index => index >= entries.length)) throw new Error('Branch line number exceeds the raw ledger');
     const indices = entries.flatMap((_, index) => hidden.has(index) ? [] : [index]);
     this.lineMaps.set(this.path(sessionId, ownerId), indices);
-    return indices.map(index => entries[index]!);
+    return {raw: entries, entries: indices.map(index => entries[index]!)};
   }
   private async statePath(sessionId: string, ownerId: string, kind: string): Promise<string> {
     const branch = await this.branch(sessionId);
@@ -396,8 +419,12 @@ export class Journal implements HistoryStore {
     const raw = await this.read(await this.statePath(sessionId, ownerId, 'rounds'));
     if (raw === undefined) return [];
     const records = z.array(roundSchema).parse(JSON.parse(raw));
-    return records.filter(record => record.end <= entries.length && record.start < record.end &&
-      entries[record.start]?.activityId === record.activityId && digest(entries.slice(record.start, record.end)) === record.sourceHash);
+    const valid: RoundRecord[] = [];
+    for (const record of records) {
+      if (record.end <= entries.length && record.start < record.end && entries[record.start]?.activityId === record.activityId &&
+        await historyDigest(entries, record.start, record.end) === record.sourceHash) valid.push(record);
+    }
+    return valid;
   }
   async finish(sessionId: string, ownerId: string, activityId: string, status: RoundStatus): Promise<RoundSummary> {
     return (await this.finishRecord(sessionId, ownerId, activityId, status)).summary;
@@ -492,7 +519,7 @@ export class Journal implements HistoryStore {
     if (raw === undefined) return undefined;
     const state = contextStateSchema.parse(JSON.parse(raw));
     if (state.sessionId !== sessionId || state.ownerId !== ownerId || state.sourceLength > entries.length ||
-      digest(entries.slice(0, state.sourceLength)) !== state.sourceHash) return undefined;
+      await historyDigest(entries, 0, state.sourceLength) !== state.sourceHash) return undefined;
     const snapshot = contextSnapshot(entries.slice(0, state.sourceLength).map(storedMessage));
     for (const key of ['discoveredTools', 'environmentBaseline', 'environmentCurrent'] as const) {
       if (state[key] !== undefined && JSON.stringify(state[key]) !== JSON.stringify(snapshot[key])) return undefined;

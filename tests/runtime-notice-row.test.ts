@@ -9,6 +9,8 @@ import {RuntimeStore} from '../src/runtime/store.js';
 import {DeliveryQueue} from '../src/actors/delivery-queue.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {actionAt, hoveredCardAt} from '../src/tui/timeline/scene.js';
+import {jobEndedNotice} from '../src/tools/ShellJobTool/prompt.js';
 import {prosocheLabel} from '../src/actors/prosoche.js';
 import type {RuntimeNotice} from '../src/runtime/provenance.js';
 import {createTestApplication, projectData} from './runtime-fixture.js';
@@ -48,6 +50,49 @@ test('Shell exits keep the speaker, show failures in red and separate the follow
   assert.equal(rows.filter(row => row.railGlyph === '◈').length, 1);
   assert.ok(rows.find(row => row.text.includes('job-2'))!.segments!.some(s => s.color === palette.error));
   assert.equal(rows[rows.findIndex(row => row.text === 'Answer') - 1]!.tone, 'spacer');
+});
+
+test('a late receipt hangs under the right Shell, folds independently, and keeps the log literal', () => {
+  const store = new RuntimeStore();
+  const base = {sessionId: sid, ownerId: 'logox', kind: 'director' as const, title: 'Work', status: 'completed' as const, stage: '', detail: ''};
+  store.activities.create({...base, activityId: act});
+  store.message(sid, 'logox', 'user', 'Run', {activityId: act, inputKind: 'human'});
+  const jobId = 'job-3', launchId = 'launch';
+  const launch = store.message(sid, 'logox', 'assistant', 'Shell\nStarted', {activityId: act, kind: 'tool', step: {title: 'Shell', state: 'completed', elapsedMs: 0,
+    call: {id: launchId, name: 'Shell', arguments: '{"command":"npm run build"}'}, facts: {command: {jobId, state: 'running'}}}});
+  const next = store.message(sid, 'logox', 'assistant', 'Other work', {activityId: act});
+  store.activities.create({...base, activityId: 'later'});
+  store.message(sid, 'logox', 'user', 'Next round', {activityId: 'later', inputKind: 'human'});
+  const draw = (folds = {}, hover: string | null = null) => buildStageRows(store.getSnapshot(), sid, 'logox', 96, folds, hover);
+  draw();
+  const query = store.message(sid, 'logox', 'assistant', 'ShellJob\nstill working', {activityId: 'later', kind: 'tool', step: {title: 'ShellJob', state: 'completed', elapsedMs: 0,
+    call: {id: 'query', name: 'ShellJob', arguments: '{"id":"job-3"}'}, facts: {launchId, command: {jobId, state: 'running'}}}});
+  draw();
+  const text = jobEndedNotice({id: jobId, starter: 'Logox', command: 'npm run build', tail: '**literal**', exitCode: 2, runMs: 6300, logPath: undefined, audience: 'owner'});
+  const add = (sourceId: string) => store.message(sid, 'logox', 'user', text, {activityId: 'later', inputKind: 'collaboration', source: 'runtime',
+    notice: {kind: 'shell', jobId, launchId: sourceId, label: 'Shell · job-3 failed (exit 2)'}});
+  const receipt = add(launchId);
+  const folded = draw(), from = folded.findIndex(row => row.messageId === launch);
+  assert.deepEqual(folded.slice(from, from + 3).map(row => row.messageId), [launch, query, receipt]);
+  assert.ok(folded.findIndex(row => row.messageId === next) > from + 2);
+  assert.match(folded[from + 1]!.text, /⎿ job-3 · Job running/);
+  assert.match(folded[from + 2]!.text, /⎿ job-3 failed/);
+  assert.equal(folded.filter(row => row.messageId === receipt).length, 1);
+  assert.equal(folded[from + 2]!.bg, undefined);
+  const open = draw({[receipt]: true});
+  const head = open[from + 2]!, log = open.find(row => row.text.includes('**literal**'))!;
+  assert.ok(head.bg && head.bg === log.bg);
+  assert.ok(head.segments?.some(piece => piece.color === palette.error));
+  assert.equal(actionAt(log, 89)?.foldId, receipt);
+  assert.equal(hoveredCardAt(log, 89), null);
+  assert.doesNotMatch(texts(open).join('\n'), /Continue your task|still working/);
+  assert.match(texts(draw({[query]: true})).join('\n'), /still working/);
+  assert.ok(text.endsWith('Continue your task with this result.'));
+  const unrelated = add('another-call');
+  const orphan = draw({[unrelated]: true});
+  assert.match(orphan.find(row => row.messageId === unrelated)!.text, /◌ Shell/);
+  assert.equal(orphan.filter(row => row.text.includes('⎿ job-3 failed')).length, 1);
+  assert.deepEqual(texts(orphan), texts(buildStageRows(structuredClone(store.getSnapshot()), sid, 'logox', 96, {[unrelated]: true}, null)));
 });
 
 test('label is built from the check facts', () => {

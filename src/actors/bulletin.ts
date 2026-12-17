@@ -8,6 +8,15 @@ This bulletin board is a persistent, shared collaboration and experience-sharing
 Before executing heavy, frontend, or visual tasks, check this board for tested solutions and environment pitfalls.
 When you discover significant environment quirks or successful reusable procedures, append an entry here with your name and timestamp.
 
+For automatic first-answer handoff, link a confirmed shared project decision. Give the topic a unique id. Example:
+
+\`\`\`md
+## [handoff:topic-id] Topic title
+- Aliases: specific phrase, another phrase
+- Decision: [Confirmed by](memory/record-name.md)
+- Open: What remains undecided?
+\`\`\`
+
 ## Format
 ## [YYYY-MM-DD HH:mm] <Actor> · <Topic>
 - **Finding/Pitfall**: ...

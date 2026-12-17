@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, rm, readFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, rm, readFile, writeFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -48,6 +48,42 @@ test('public Queue and Steer survive the managed-session wrapper and reach diffe
     const steering = (await f.app.journal.load('s', 'logox')).find(entry => entry.text.includes('correct the current path'));
     assert.equal(steering?.activityId, target.activityId); assert.equal(steering?.inputKind, 'human');
   } finally {release.resolve(); await f.close();}
+});
+
+test('only staged images survive trim, routing, Queue and Steer; identical typed tags never send a file', {timeout: 15000}, async () => {
+  const started = gate(), release = gate(); const requests: ModelRequest[] = [];
+  const f = await fixture(async request => {
+    requests.push(request);
+    if (requests.length === 1) {started.resolve(); await release.promise; return label();}
+    return done();
+  });
+  const dir = f.app.ensemble.deliveries.pastedImages!;
+  try {
+    await mkdir(dir, {recursive: true});
+    await writeFile(join(dir, 'image-12.png'), 'synthetic-image');
+    const tag = '[Image #12]', body = '🦢 ' + tag + ' ' + tag;
+    const routed = '  @logox： ' + body + '  ';
+    const refs = [{start: body.lastIndexOf(tag), number: 12}];
+    await f.app.submit('typed ' + tag); await started.promise;
+    const activityId = f.app.store.activities.list()[0]!.activityId;
+    await f.app.submit(routed, 'logox', {mode: 'queue', attachments: [{start: routed.lastIndexOf(tag), number: 12}]});
+    assert.deepEqual(f.app.store.getSnapshot().pending[0]?.attachments, refs);
+    await f.app.submit('  ' + tag, 'logox', {mode: 'steer', activityId, attachments: [{start: 2, number: 12}]});
+    await steer(f.app, 'plain ' + tag, activityId);
+    release.resolve(); await idle(f.app);
+    const count = (i: number, tail: string) => {
+      const msg = requests[i]?.messages.find(m => m.role === 'user' && m.text.endsWith(tail));
+      assert.ok(msg?.role === 'user', tail);
+      return msg.images?.length ?? 0;
+    };
+    assert.equal(count(0, 'typed ' + tag), 0);
+    assert.equal(count(1, '\n' + tag), 1);
+    assert.equal(count(1, 'plain ' + tag), 0);
+    assert.equal(count(2, body), 1);
+    const entries = await f.app.journal.load('s', 'logox');
+    assert.deepEqual(entries.find(entry => entry.text === body)?.attachments, refs);
+    assert.deepEqual(f.app.store.getSnapshot().messages.find(m => m.text === body)?.attachments, refs);
+  } finally {release.resolve(); await f.close(); await rm(dir, {recursive: true, force: true});}
 });
 
 test('public steering rejects stale targets and routing commands without queue fallback', {timeout: 10000}, async () => {
@@ -213,6 +249,39 @@ test('an actor window keeps its own pending message and Send now steers that act
   } finally {release.resolve(); await f.close();}
 });
 
+test('replay links only unambiguous numbered images actually carried by that human message', async () => {
+  const f = await fixture(async () => done());
+  const dir = f.app.ensemble.deliveries.pastedImages!;
+  const image = (n: number, folder = dir) => ({path: join(folder, `image-${n}.png`), data: 'eA==', mimeType: 'image/png'});
+  const text = '[Image #17]现在我们来优化图片\n1.[Image #18]输入框\n2.[IMAGE #12]手打\n3.[Image #19]顶部';
+  const ambiguous = '[Image #17] and [Image #17] and [Image #20]';
+  const add = (body: string, images: ReturnType<typeof image>[]) => f.app.journal.append({version: 1, role: 'user', text: body,
+    inputKind: 'human', source: 'direct', activityId: 'round', sessionId: 's', ownerId: 'logox', message: {role: 'user', text: body, images}});
+  try {
+    await add(ambiguous, [image(17), image(20, f.cwd)]);
+    await add('typed [Image #17]', []);
+    await add(text, [image(17), image(18), image(19)]);
+    await f.app.journal.append({version: 1, sessionId: 's', ownerId: 'logox', activityId: 'round', role: 'assistant', text: 'reply\n'.repeat(20)});
+    await f.app.close();
+    const config = await loadConfig(f.cwd, {provider: {model: 'fixture'}}, {}, f.cwd, f.cwd);
+    const again = await createTestApplication({cwd: f.cwd, config, sessionId: 's', provider: {respond: async () => done()}, resourceOptions: {home: f.cwd, boundary: f.cwd}, env: {}, authPath: join(f.cwd, 'auth.json')});
+    try {
+      const snap = again.store.getSnapshot();
+      const row = snap.messages.find(m => m.text === text)!;
+      assert.deepEqual(row.attachments, [17, 18, 19].map(number => ({number, start: text.indexOf(`[Image #${number}]`)})));
+      for (const body of [ambiguous, 'typed [Image #17]']) assert.equal(snap.messages.find(m => m.text === body)!.attachments, undefined);
+      const {buildStageRows} = await import('../src/tui/timeline/stage.js');
+      const {overlayView} = await import('../src/tui/timeline/timeline-overlay.js');
+      const rows = buildStageRows(snap, 's', 'logox', 74, {}, null);
+      const links = rows.filter(r => r.messageId === row.id).flatMap(r => r.hits ?? []).map(hit => hit.action.imageNumber).filter(Boolean);
+      assert.deepEqual(links, [17, 18, 19]);
+      const top = overlayView({rows, width: 74, height: 4, anchor: null}).rows[0] as typeof rows[number];
+      assert.ok(top.hits?.some(hit => hit.action.imageNumber === 17));
+      assert.equal((await again.journal.load('s', 'logox')).find(e => e.text === text)!.attachments, undefined);
+    } finally {await again.close();}
+  } finally {await rm(f.cwd, {recursive: true, force: true});}
+});
+
 test('resume restores the steered message as a steered row with the human text, and the model ledger keeps the notice', {timeout: 15000}, async () => {
   const started = gate(), release = gate(); let calls = 0;
   const f = await fixture(async () => {
@@ -222,7 +291,9 @@ test('resume restores the steered message as a steered row with the human text, 
   let closed = false;
   try {
     await f.app.submit('resume goal'); await started.promise;
-    await f.app.submit('resume correction');
+    const correction = 'resume correction [Image #12]';
+    const attachments = [{number: 12, start: correction.indexOf('[')}];
+    await f.app.submit(correction, 'logox', {mode: 'queue', attachments});
     await f.app.sendPendingNow(f.app.store.getSnapshot().pending[0]!.id);
     release.resolve(); await idle(f.app);
     await f.app.close(); closed = true;
@@ -230,7 +301,8 @@ test('resume restores the steered message as a steered row with the human text, 
     const again = await createTestApplication({cwd: f.cwd, config, sessionId: 's', provider: {respond: async () => done()}, resourceOptions: {home: f.cwd, boundary: f.cwd}, env: {}, authPath: join(f.cwd, 'auth.json')});
     try {
       const row = again.store.getSnapshot().messages.find(message => message.role === 'user' && message.text.includes('resume correction'));
-      assert.equal(row?.text, 'resume correction');
+      assert.equal(row?.text, correction);
+      assert.deepEqual(row?.attachments, attachments);
       assert.equal(row?.source, 'steered');
       const ledger = (await again.journal.load('s', 'logox')).find(entry => entry.text.includes('resume correction'));
       assert.ok(ledger?.message?.text.startsWith('[The user sent this while you were working.'));

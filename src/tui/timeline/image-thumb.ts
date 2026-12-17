@@ -8,11 +8,10 @@ import {faintColor} from '../appearance/colors.js';
 import {hoverStyle} from '../appearance/hover.js';
 import {fitThumbnail, parseHex, renderCrop, type CellGrid, type ImageRow, type ThumbnailFit} from '../terminal/image-raster.js';
 import {imageGraphics} from '../terminal/image-graphics.js';
-import {imageState, memoFor, type DecodedImage} from '../terminal/image-source.js';
+import {previewState, memoFor, type DecodedImage} from '../terminal/image-source.js';
 import {clipLine} from '../terminal/text.js';
 import type {SceneAction, SceneSegment} from './scene.js';
 import type {ToolLine} from './tool-card.js';
-import {pastedImageFile, pastedImageNumbers, pastedImageTag} from '../../context/images.js';
 
 /** The long edge of a thumbnail, in cells. */
 export const THUMB_COLUMNS = 36;
@@ -56,7 +55,7 @@ function box(lines: readonly string[], width: number, color: string): ToolLine[]
  */
 export function imageThumbnailLines(path: string, messageId: string, innerWidth: number): ToolLine[] {
   if (innerWidth < MIN_WIDTH + INDENT) return [];
-  const state = imageState(path), action = openImageAction(messageId, path), foldId = imageFoldId(messageId), target = {foldId, action};
+  const state = previewState(path), action = openImageAction(messageId, path), foldId = imageFoldId(messageId), target = {foldId, action};
   const room = innerWidth - INDENT;
   if (state.status === 'loading') return box(['◌ Loading preview…'], Math.min(room, 24), faintColor());
   if (state.status === 'failed') {
@@ -85,14 +84,4 @@ export function imageThumbnailLines(path: string, messageId: string, innerWidth:
     },
   };
   return [...picture, caption];
-}
-
-/** Preview rows for the `[Image #N]` attachments of a human message: each tag that resolves in `dir` gets its label and a clickable thumbnail. */
-export function pastedImageLines(text: string, dir: string, messageId: string, innerWidth: number): ToolLine[] {
-  return pastedImageNumbers(text).flatMap(number => {
-    const path = pastedImageFile(dir, number);
-    if (!path) return [];
-    const thumb = imageThumbnailLines(path, `${messageId}-pasted-${number}`, innerWidth);
-    return thumb.length ? [{segments: [{text: pastedImageTag(number), color: palette.link}]}, ...thumb] : [];
-  });
 }

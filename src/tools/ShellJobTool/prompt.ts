@@ -71,9 +71,19 @@ export function shellJobWaitText(job: BackgroundJob, reason: JobWaitResult): str
     ...(reason === 'stall' ? [stallAdvice(job.id)] : []),
   ].join('\n');
 }
-const closing = (facts: JobNoticeFacts, ended: boolean): string => facts.audience === 'owner'
+const closing = (facts: Pick<JobNoticeFacts, 'audience'>, ended: boolean): string => facts.audience === 'owner'
   ? ended ? 'Continue your task with this result.' : 'Act on this before using the job further.'
   : `The task that started it has ended. ${ended ? 'Decide who analyses the result, or whether it needs no action.' : 'Decide what to do with the job.'}`;
+
+/** Keep the routing instruction for the model, not the timeline. Never edit the log itself. */
+export function jobNoticeBody(text: string): string {
+  if (!text.startsWith('[Background job ') || text.split('\n', 1)[0]!.includes(': wake match')) return text;
+  for (const audience of ['owner', 'director'] as const) for (const ended of [true, false]) {
+    const suffix = '\n' + closing({audience}, ended);
+    if (text.endsWith(suffix)) return text.slice(0, -suffix.length);
+  }
+  return text;
+}
 
 /** The runtime notice delivered once when a background job ends. */
 export function jobEndedNotice(facts: JobNoticeFacts): string {

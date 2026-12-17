@@ -417,8 +417,7 @@ export interface DerivedPlan extends Omit<Plan, 'nodes'> {
 }
 
 /** The linked work of a node that the runtime knows, in link order. */
-export function linkedWork(node: PlanNode, work: readonly PlanWork[]): {id: string; phase: WorkPhase; fork?: true}[] {
-  const byId = new Map(work.map(item => [item.id, item] as const));
+function linkedWork(node: PlanNode, byId: ReadonlyMap<string, PlanWork>): DerivedNode['work'] {
   return node.links.flatMap(link => {
     const found = byId.get(link.activityId ?? link.automaJob ?? '');
     return found ? [{id: found.id, phase: workPhase(found.status, found.unfinished), ...(found.fork ? {fork: true as const} : {})}] : [];
@@ -438,6 +437,9 @@ function fromWork(items: readonly {phase: WorkPhase}[]): NodeStatus | undefined 
 /** Statuses and roll-ups of a plan from the work its nodes are linked to. Pure: the same plan and records give the same answer. */
 export function derivePlan(plan: Plan, work: readonly PlanWork[]): DerivedPlan {
   const nodes = sortNodes(plan.nodes);
+  // A progress update can reproject the entire session. Resolve each link once for all roll-ups.
+  const workById = new Map(work.map(item => [item.id, item] as const));
+  const resolved = new Map(nodes.map(node => [node, linkedWork(node, workById)] as const));
   const kids = new Map<string | undefined, PlanNode[]>();
   for (const node of nodes) {
     const parent = parentOf(node.id);
@@ -459,7 +461,7 @@ export function derivePlan(plan: Plan, work: readonly PlanWork[]): DerivedPlan {
     visiting.add(id);
     let status: NodeStatus;
     const children = (kids.get(id) ?? []).filter(child => !child.abandoned);
-    const own = fromWork(linkedWork(node, work));
+    const own = fromWork(resolved.get(node)!);
     const open = node.after.filter(ref => !satisfied(ref));
     const idle: NodeStatus = open.length ? 'pending' : 'ready';
     if (node.abandoned) status = 'abandoned';
@@ -488,7 +490,7 @@ export function derivePlan(plan: Plan, work: readonly PlanWork[]): DerivedPlan {
   const since = new Map<string, number>();
   for (const node of nodes) {
     if (node.abandoned) continue;
-    for (const item of linkedWork(node, work)) {
+    for (const item of resolved.get(node)!) {
       const started = startedAt.get(item.id);
       if (item.phase !== 'running' || started === undefined) continue;
       for (let at: string | undefined = node.id; at !== undefined; at = parentOf(at)) since.set(at, Math.min(since.get(at) ?? Infinity, started));
@@ -496,7 +498,7 @@ export function derivePlan(plan: Plan, work: readonly PlanWork[]): DerivedPlan {
   }
   const durations = new Map(work.flatMap(item => item.durationMs === undefined ? [] : [[item.id, item.durationMs] as const]));
   const tookOf = (node: PlanNode): number | undefined => {
-    const ended = linkedWork(node, work).filter(item => item.phase !== 'running' && item.phase !== 'waiting' && durations.has(item.id));
+    const ended = resolved.get(node)!.filter(item => item.phase !== 'running' && item.phase !== 'waiting' && durations.has(item.id));
     return ended.length ? ended.reduce((sum, item) => sum + durations.get(item.id)!, 0) : undefined;
   };
   const leavesOf = (id: string): PlanNode[] => (kids.get(id) ?? []).filter(child => !child.abandoned).flatMap(child => (kids.get(child.id) ?? []).some(grand => !grand.abandoned) ? leavesOf(child.id) : [child]);
@@ -506,10 +508,12 @@ export function derivePlan(plan: Plan, work: readonly PlanWork[]): DerivedPlan {
     const live = children.filter(child => !child.abandoned);
     const counts = (list: readonly PlanNode[]): NodeProgress => ({accepted: list.filter(child => statuses.get(child.id) === 'accepted').length,
       done: list.filter(child => statuses.get(child.id) === 'accepted' || statuses.get(child.id) === 'done').length, total: list.length});
+    const linked = resolved.get(node)!;
+    const took = since.has(node.id) ? undefined : tookOf(node);
     return {...node, status: statusOf(node.id)!, depth: depthOf(node.id), ...(parent !== undefined ? {parent} : {}), children: children.map(child => child.id),
       ...(live.length ? {progress: counts(live), leaves: leafCounts(leavesOf(node.id), statuses)} : {}),
-      blockedBy: node.after.filter(ref => !satisfied(ref)), work: linkedWork(node, work), ...(linkedWork(node, work).some(item => item.fork) ? {forked: true as const} : {}), ...(since.has(node.id) ? {runningSince: since.get(node.id)!} : {}),
-      ...(tookOf(node) !== undefined && !since.has(node.id) ? {took: tookOf(node)!} : {})};
+      blockedBy: node.after.filter(ref => !satisfied(ref)), work: linked, ...(linked.some(item => item.fork) ? {forked: true as const} : {}), ...(since.has(node.id) ? {runningSince: since.get(node.id)!} : {}),
+      ...(took !== undefined ? {took} : {})};
   });
   const top = nodes.filter(node => depthOf(node.id) === 1 && !node.abandoned);
   const topCounts = {accepted: top.filter(node => statuses.get(node.id) === 'accepted').length,

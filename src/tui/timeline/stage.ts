@@ -13,6 +13,7 @@ import {isTimelineMessage} from '../../runtime/system-events.js';
 import {choiceStyle, type QuestionDraft} from '../interactions/choice-style.js';
 import {ownerColor, ownerHeader, type ActorStyles} from '../appearance/actor-style.js';
 import {isFailureNotice, pushNoticeRow, systemNoticeLabel} from './notice-row.js';
+import {pairShellReceipts, pushShellReceipt} from '../../tools/ShellJobTool/receipts.js';
 import {approvalHint, approvalModel, approvalStatus, noteSegments, optionLabelWidth, optionSegments, purposeSegments, riskSegments, targetSegments} from '../interactions/approval-view.js';
 import {palette} from '../appearance/theme.js';
 import {formatElapsed, formatFinishTime, roundFooterText} from '../appearance/animation.js';
@@ -34,13 +35,11 @@ import {estimateText} from '../../context/budget.js';
 import {stepElapsed} from '../../runtime/steps.js';
 import {themeRevision} from '../../config/theme-palette.js';
 import {imageRevision} from '../terminal/image-source.js';
-import {pastedImageLines} from './image-thumb.js';
-import {pushToolBody} from './tool-card.js';
+import {pushImageProse} from './image-links.js';
 import {pushCornerFault, pushCornerText} from './corner-row.js';
 import {pushPeerMessage} from './peer-message.js';
 import {reportReceipt} from './report-receipt.js';
 import {isDelivery, speakerBlocks} from './speaker-blocks.js';
-import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {userLabelRevision} from '../../config/user-profile.js';
 import {groupTimeline, type EditRun, type ToolGroup} from './tool-groups.js';
@@ -222,6 +221,7 @@ interface StageProjection {
   /** A prefix checkpoint needs identity only. Never retain a chain of prior projections. */
   readonly identity: symbol;
   readonly liveCards: readonly Message[];
+  readonly shellReceipts: ReadonlyMap<string, readonly Message[]>;
   readonly staged: ReadonlyMap<string, readonly Message[]>;
   /** Flat overrides for streaming actor transcripts. Never point at an earlier projection. */
   readonly streamed?: ReadonlyMap<string, readonly Message[]>;
@@ -241,7 +241,6 @@ interface StageProjection {
   readonly underAsk: ReadonlySet<string>;
   readonly retryNotices: ReadonlyMap<string, RetryNoticeMessage>;
   readonly retryBurstAt: ReadonlyMap<string, RetryBurst>;
-  readonly droppedPartials: ReadonlyMap<string, readonly Message[]>;
   readonly absorbedFailures: ReadonlySet<string>;
   readonly supersededFailures: ReadonlySet<string>;
   /** The `◌ Recovered <what> after N retries` row of each closed, successful self-heal episode, by the message of the turn that worked (`Step.recovered`). */
@@ -333,20 +332,15 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     checks.add(id);
     return true;
   };
-  const visible = sessionMessages.filter(message => (isDirector(view) || message.ownerId === view) &&
+  const shownMessages = sessionMessages.filter(message => (isDirector(view) || message.ownerId === view) &&
     !(message.activityId && humanRounds.has(message.activityId)) &&
     !(message.role === 'user' && message.activityId && inputKind(message) === 'director' &&
       attempts.has(message.activityId) && attempts.get(message.activityId)![0]!.activityId !== message.activityId) &&
     isTimelineMessage(message) && isVisibleToolMessage(message) && firstCheck(message) &&
     !(message.role === 'system' && message.ownerId === 'anamnesis') &&
     !(isDirector(message.ownerId) && message.role === 'user' && inputKind(message) === 'actor' && !isDelivery(message)));
+  const {visible, shellReceipts} = pairShellReceipts(shownMessages);
   const sessionActivities = new Map(sessionActivityList.map(item => [item.activityId, item]));
-  const droppedPartials = new Map<string, Message[]>();
-  for (const message of visible) {
-    if (!message.droppedByAttempt) continue;
-    const list = droppedPartials.get(message.droppedByAttempt) ?? [];
-    list.push(message); droppedPartials.set(message.droppedByAttempt, list);
-  }
   const {attached, retryNotices, burstNoticesByAttempt, absorbedFailures, attempts: attemptsByActivity} = retryAttachments(visible, sessionActivities, view);
   // A model-facing self-heal draws nothing while it runs and nothing when it fails; once its episode is over and the work went on, one row at the turn that worked.
   const healRows = new Map<string, NonNullable<Step['recovered']>>();
@@ -397,8 +391,8 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
   }
   // Provider-outage wait lines are live state: gone once the outage ended (the ledger and events.json keep them).
   const waits = hiddenOutageNotices(sessionMessages);
-  const candidates = attached.size || waits.size || droppedPartials.size
-    ? visible.filter(message => !attached.has(message.id) && !waits.has(message.id) && !message.droppedByAttempt)
+  const candidates = attached.size || waits.size
+    ? visible.filter(message => !attached.has(message.id) && !waits.has(message.id))
     : visible;
   const messages = candidates.filter(message => !(message.role === 'assistant' && !message.kind && !message.text.trim()));
   const activities = sessionActivities;
@@ -497,7 +491,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       const last = bursts.at(-1);
       const contiguous = last && last.activityId === msg.activityId &&
         !scopeMessages.slice(last.endIdx + 1, i).some(between => between.activityId === msg.activityId &&
-          (between.kind === 'tool' || (between.role === 'assistant' && !between.kind && Boolean(between.text.trim())) ||
+          (between.kind === 'tool' || (between.role === 'assistant' && !between.kind && !between.droppedByAttempt && Boolean(between.text.trim())) ||
             (between.kind === 'thinking' && !thinking.get(between.id)?.step.interrupted)));
       if (contiguous) {
         last.entries.push({item: msg, request: req});
@@ -511,7 +505,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
       const hasLaterInActivity = scopeMessages.slice(burst.endIdx + 1).some(msg => msg.activityId === aid &&
         (msg.kind === 'tool' ||
           (msg.kind === 'thinking' && !thinking.get(msg.id)?.step.interrupted) ||
-          (msg.role === 'assistant' && !msg.kind && Boolean(msg.text.trim()) && activities.get(aid)?.status !== 'failed')));
+          (msg.role === 'assistant' && !msg.kind && !msg.droppedByAttempt && Boolean(msg.text.trim()) && activities.get(aid)?.status !== 'failed')));
       const notices: RetryNoticeMessage[] = [];
       const seenNotices = new Set<string>();
       for (const entry of burst.entries) {
@@ -598,12 +592,23 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     const name = messageToolCall(message)?.name;
     return name && getToolUI(name).layoutKey;
   });
-  return {messages, identity: Symbol(), liveCards, staged, activities, actorsByRoot, tags, anamnesisNotes, harvestCorners, lastMessage, waiting, liveActivities, ungrouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed};
+  return {messages, identity: Symbol(), liveCards, shellReceipts, staged, activities, actorsByRoot, tags, anamnesisNotes, harvestCorners, lastMessage, waiting, liveActivities, ungrouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed};
 }
-/**
- * Fast incremental patch for text-only streaming appends: when only 1..8 existing assistant/thinking messages grew
- * without crossing the empty/non-empty boundary and activities did not change, reuse tool groups, pairings and retry maps.
- */
+/** Actor transcripts are grouped inside their own cards, not in the Director's tool runs.
+ * Only live progress may change here; a state transition or new call needs normal projection. */
+function actorProgress(a: Message, b: Message, projection: StageProjection, view: string): boolean {
+  const before = a.step, after = b.step;
+  if (!isDirector(view) || !a.activityId || projection.activities.get(a.activityId)?.kind !== 'actor' ||
+      before?.state !== 'running' || after?.state !== 'running' || a.reasoningSource !== b.reasoningSource) return false;
+  const field = a.kind === 'thinking' ? 'drafting' : a.kind === 'tool' && before.call?.name === 'Script' && a.text === b.text ? 'script' : undefined;
+  if (!field || before[field] === after[field]) return false;
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)]) as Set<keyof Step>) {
+    if (key !== field && before[key] !== after[key]) return false;
+  }
+  return true;
+}
+
+/** Patch text appends and running actor progress only while group membership stays unchanged. */
 function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProjection}, next: RuntimeSnapshot, sessionId: string, view: string): StageProjection | undefined {
   if (prev.snapshot.activities !== next.activities || prev.snapshot.messages.length !== next.messages.length) return undefined;
   const oldMsgs = prev.snapshot.messages, newMsgs = next.messages;
@@ -617,9 +622,11 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
     if (a === b) continue;
     if (changed.length >= 8) return undefined;
     if (a.id !== b.id || a.sessionId !== b.sessionId || a.ownerId !== b.ownerId || a.role !== b.role || a.kind !== b.kind ||
-        a.activityId !== b.activityId || a.step !== b.step || a.inputKind !== b.inputKind || a.systemPresentation !== b.systemPresentation ||
+        a.activityId !== b.activityId || a.inputKind !== b.inputKind || a.systemPresentation !== b.systemPresentation ||
         a.droppedByAttempt !== b.droppedByAttempt) return undefined;
-    if (a.role !== 'assistant' || (a.kind && a.kind !== 'thinking')) return undefined;
+    if (a.step !== b.step) {
+      if (!actorProgress(a, b, prev.projection, view)) return undefined;
+    } else if (a.role !== 'assistant' || (a.kind && a.kind !== 'thinking')) return undefined;
     if (Boolean(a.text.trim()) !== Boolean(b.text.trim())) return undefined;
     // A streamed heading can close (or reopen) a tool run without changing the message list.
     if (a.kind === 'thinking' && summaryHeading(a)?.title !== summaryHeading(b)?.title) return undefined;
@@ -661,13 +668,14 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
       const existing = prev.projection.thinking.get(newMsg.id);
       if (existing) {
         thinking ??= new Map(prev.projection.thinking);
-        thinking.set(newMsg.id, {...existing, tokens: estimateText(newMsg.text)});
+        thinking.set(newMsg.id, {...existing, step: newMsg.step ?? existing.step, tokens: estimateText(newMsg.text)});
       }
     }
   }
   return {
     ...prev.projection,
     messages,
+    liveCards: replaceList(prev.projection.liveCards),
     identity: Symbol(),
     ...(streamed && {streamed}),
     thinking: thinking ?? prev.projection.thinking,
@@ -750,13 +758,14 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
   const perfStart = perf.active ? performance.now() : 0;
   const viewColor = windowAccent(view, ownerColor(view, roles));
   const builder = createBuilder(width, hovered, roles, viewColor);
-  const pastedImages = pastedImageDir(process.cwd(), sessionId);
   const attempts = actorAttempts(snapshot.activities);
   const projection = messageProjection(snapshot, sessionId, view, controls.toolOutput ?? uiSettings().toolOutput);
   const transcriptFor = (id: string) => projection.streamed?.get(id) ?? projection.staged.get(id);
-  const {messages, activities, actorsByRoot, tags, anamnesisNotes: notes, harvestCorners, lastMessage, waiting, liveActivities, ungrouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, droppedPartials, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed} = projection;
+  const {messages, activities, actorsByRoot, tags, anamnesisNotes: notes, harvestCorners, lastMessage, waiting, liveActivities, ungrouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
-  const rev = themeRevision() + ':' + imageRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(projection.liveCards) + ':' + [...harvestCorners.values()].flat().map(note => note.activityId + note.version).join(',');
+  // A decode invalidates the stage and its prefix, not every settled text, heading and collapsed group.
+  const layoutRev = themeRevision() + ':' + userLabelRevision() + ':' + ui.diffLayout + ':' + (controls.toolOutput ?? ui.toolOutput) + ':' + liveCardState(projection.liveCards) + ':' + [...harvestCorners.values()].flat().map(note => note.activityId + note.version).join(',');
+  const rev = layoutRev + ':' + imageRevision();
   const thinkingDisplay = ui.thinkingDisplay;
   const hasAnyPending = snapshot.interactions.some(request => request.status === 'pending');
   const pending = hasAnyPending ? snapshot.interactions.filter(request => request.sessionId === sessionId && request.status === 'pending' && (isDirector(view) || request.ownerId === view)) : [];
@@ -924,7 +933,8 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const pairKey = pair ? `${pair.answered ? 1 : 0}:${pair.ended ? 1 : 0}:${pair.withdrawn ? 1 : 0}:${pair.question ?? ''}:${pair.answer ?? ''}:${replyKey}` : '';
     const stopKey = stoppable ? `${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}` : '';
     const synOpen = message.role === 'assistant' && open(synopsisId);
-    const key = `${rev}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === message.id ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}|${hovered !== null && isCopyTargetFor(hovered, message.id) ? hovered : ''}`;
+    const messageRev = message.kind === 'tool' && isCardOpen ? rev : layoutRev;
+    const key = `${messageRev}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === message.id ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}|${hovered !== null && isCopyTargetFor(hovered, message.id) ? hovered : ''}`;
     let layouts = messageLayouts.get(message);
     if (!layouts) {layouts = new Map(); messageLayouts.set(message, layouts);}
     const approvals = message.step?.script && pendingPermissions.filter(item =>
@@ -970,22 +980,26 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         open: open(message.id), railColor: rail, ...(frame ? {parentFrame: frame} : {})});
       else if (message.role === 'assistant') {
         // A synopsis ending the reply is round memory: it folds into one row under the text, and while streaming not a character of it shows.
-        chunk.pushMarkdown(message.id, visibleWhileStreaming(message.text), rail, frame, accent);
-        const synopsis = parseSynopsis(message.text).synopsis;
+        const prose = visibleWhileStreaming(message.text);
+        chunk.pushMarkdown(message.id, prose, rail, frame, accent);
+        // Keep the original row IDs and source offsets. Only the boundary after the last received word is new.
+        if (message.droppedByAttempt && prose.trim()) {
+          chunk.pushProse(message.id + '-interrupted', '◌ Reply interrupted', rail, 'body', frame, undefined, palette.warning);
+        }
+        const synopsis = !message.droppedByAttempt && parseSynopsis(message.text).synopsis;
         if (synopsis) pushSynopsis(chunk, synopsisId, synopsis, open(synopsisId), rail, frame);
       }
       else {
-        chunk.pushProse(message.id, message.text, rail, 'body', frame, undefined, isSystem ? palette.system : undefined);
-        // Pasted or dropped images (`[Image #N]`) show as clickable thumbnails under the human message, like an image a tool read.
-        if (isUser && message.text.includes('[Image #')) pushToolBody(chunk, message.id + '-images', rail,
-          frame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: chunk.contentWidth, surfaceColor: viewColor},
-          {head: inner => pastedImageLines(message.text, pastedImages, message.id, inner), lines: []}, false);
+        if (isUser && message.attachments?.length) pushImageProse(chunk, message.id, message.text, message.attachments, rail, frame);
+        else chunk.pushProse(message.id, message.text, rail, 'body', frame, undefined, isSystem ? palette.system : undefined);
       }
       rows = chunk.rows;
       if (layouts.size >= 4) layouts.delete(layouts.keys().next().value!);
       if (!approvals?.length) layouts.set(key, rows);
     }
     for (const row of rows) builder.rows.push(row);
+    const receipts = projection.shellReceipts.get(message.id);
+    if (receipts) for (const receipt of receipts) pushShellReceipt(builder, receipt, rail, frame, open);
   };
   const activeStop = (activityId: string) => ({disabled: controls.stopping?.has(activityId) ?? false,
     focused: controls.focusedStop === activityId, hovered: controls.hoveredStop === activityId});
@@ -1289,14 +1303,6 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
             const r = m?.reason ?? paired?.networkNotice.reason ?? 'connection interrupted';
             const attemptDur = formatDuration(stepElapsed(entry.request.step, now));
             target.pushProse(`${id}-a-${index}`, `${index + 1}. ${attemptDur} · ${r}`, rail, 'body', inner, undefined, palette.muted);
-            const partials = droppedPartials.get(entry.item.id);
-            if (partials?.length) {
-              const combined = partials.map(item => item.text).join('').trim();
-              const chars = m?.partialChars ?? combined.length;
-              const snippet = combined.replace(/\s+/g, ' ').slice(0, 72);
-              const preview = snippet ? `: "${snippet}${combined.length > 72 ? '…' : ''}"` : '';
-              target.pushProse(`${id}-p-${index}`, `   discarded ${chars} chars partial reply${preview}`, rail, 'body', inner, undefined, faintColor());
-            }
           });
         }
         if (topFinalFailure) {
@@ -1384,7 +1390,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     pushThinking(builder, items, frame, ownerId);
   const pushInput = (message: Message, sender: string, state: string, draw: (chunk: RowBuilder) => void) => {
     const role = roles[sender];
-    const key = `${rev}|${width}|${view}|${viewColor}|${sender}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${state}`;
+    const key = `${layoutRev}|${width}|${view}|${viewColor}|${sender}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${state}`;
     let layouts = inputLayouts.get(message);
     if (!layouts) {layouts = new Map(); inputLayouts.set(message, layouts);}
     let rows = layouts.get(key);
@@ -1430,7 +1436,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
     const tone = status === 'failed' ? palette.error : palette.muted;
     const rail = resolveRailColor(viewColor, 'surface', false);
     if (cacheKeyMsg) {
-      const fKey = `${rev}|${width}|${viewColor}|${rail}|${tone}|${id}|${status}|${startAt}|${endAt}`;
+      const fKey = `${layoutRev}|${width}|${viewColor}|${rail}|${tone}|${id}|${status}|${startAt}|${endAt}`;
       let layouts = roundFooterLayouts.get(cacheKeyMsg);
       if (!layouts) {layouts = new Map(); roundFooterLayouts.set(cacheKeyMsg, layouts);}
       let rows = layouts.get(fKey);
@@ -1512,9 +1518,9 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
       const req = thinking.get(m.id);
       const id = m.id;
       const act = m.activityId ? activities.get(m.activityId) : undefined;
-      return `${id}:${m.text.length}:${summaryHeading(m)?.titles.join('\n') ?? ''}:${req?.tokens ?? 0}:${req?.step.elapsedMs ?? 0}:${req?.step.interrupted ? 1 : 0}:${retryNotices.get(id)?.text ?? ''}:${droppedPartials.get(id)?.length ?? 0}:${act?.status ?? ''}:${act?.phase ?? ''}:${act?.detail ?? ''}:${folds[id] ? 1 : 0}:${open(id) ? 1 : 0}:${open(expanderId(id)) ? 1 : 0}:${hovered === id ? 1 : 0}:${hovered === expanderId(id) ? 1 : 0}`;
+      return `${id}:${m.text.length}:${summaryHeading(m)?.titles.join('\n') ?? ''}:${req?.tokens ?? 0}:${req?.step.elapsedMs ?? 0}:${req?.step.interrupted ? 1 : 0}:${retryNotices.get(id)?.text ?? ''}:${act?.status ?? ''}:${act?.phase ?? ''}:${act?.detail ?? ''}:${folds[id] ? 1 : 0}:${open(id) ? 1 : 0}:${open(expanderId(id)) ? 1 : 0}:${hovered === id ? 1 : 0}:${hovered === expanderId(id) ? 1 : 0}`;
     }).join('|');
-    const key = `${rev}|${width}|${viewColor}|${r.who}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${thinkingDisplay}|${thinkingSig}`;
+    const key = `${layoutRev}|${width}|${viewColor}|${r.who}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${thinkingDisplay}|${thinkingSig}`;
     let layouts = roundHeaderLayouts.get(r.firstMessage);
     if (!layouts) {layouts = new Map(); roundHeaderLayouts.set(r.firstMessage, layouts);}
     let rows = layouts.get(key);
@@ -1608,7 +1614,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         const groupOpen = groupExpanded(group);
         if (!group.running && !groupOpen) {
           const anchorMsg = group.headingMessage ?? group.messages[0]!;
-          const key = `${rev}|${width}|${viewColor}|${rail}|${hovered === group.id ? 1 : 0}|${group.id}|${group.sig ?? ''}|${group.messages.length}|${group.messages.at(-1)?.id ?? ''}|${group.elapsedMs}|${group.targets.join(',')}|${group.live ? 1 : 0}`;
+          const key = `${layoutRev}|${width}|${viewColor}|${rail}|${hovered === group.id ? 1 : 0}|${group.id}|${group.sig ?? ''}|${group.messages.length}|${group.messages.at(-1)?.id ?? ''}|${group.elapsedMs}|${group.targets.join(',')}|${group.live ? 1 : 0}`;
           let layouts = toolGroupLayouts.get(anchorMsg);
           if (!layouts) {layouts = new Map(); toolGroupLayouts.set(anchorMsg, layouts);}
           let rows = layouts.get(key);
@@ -1657,7 +1663,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
           const stop = primaryDetail.stop;
           const resultFold = faultFoldId(resultId(primary.activityId));
           const live = primaryDetail.live;
-          const key = `${rev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.heading ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${primaryDetail.tag ?? ''}|${primary.status}:${primary.finishedAt ?? ''}:${isFinished(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${cornerSig}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(expanderId(resultFold)) ? 'm' : '') + (hovered === resultFold || hovered === expanderId(resultFold) ? 'h' : '') : ''}`;
+          const key = `${layoutRev}|${width}|${viewColor}|${anchor}|${primary.activityId}|${role?.name ?? ''}|${role?.symbol ?? ''}|${role?.color ?? ''}|${primaryDetail.title}|${primaryDetail.status}|${live?.heading ?? ''}|${live?.derived ?? ''}|${live?.activity ?? ''}|${live?.clockStart ?? ''}|${primaryDetail.active ? 1 : 0}|${anyHoveredInside ? hovered : ''}|${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}|${primaryDetail.tag ?? ''}|${primary.status}:${primary.finishedAt ?? ''}:${isFinished(primary.status) ? resultParts(primaryDetail)?.join('/') ?? '' : ''}|${cornerSig}|${primary.status === 'failed' ? primary.detail.length + (open(resultFold) ? 'o' : '') + (open(expanderId(resultFold)) ? 'm' : '') + (hovered === resultFold || hovered === expanderId(resultFold) ? 'h' : '') : ''}`;
           let layouts = actorCardLayouts.get(primary);
           if (!layouts) {layouts = new Map(); actorCardLayouts.set(primary, layouts);}
           let rows = layouts.get(key);
@@ -1739,7 +1745,7 @@ export function buildStageRows(snapshot: RuntimeSnapshot, sessionId: string, vie
         if (roundTarget) {
           if (activity) touchRoundActivity(roundTarget, activity);
           if (message.step) roundTarget.stepElapsedMs += stepElapsed(message.step, Date.now());
-          if (message.role === 'assistant' && !message.kind && (!actor || !isDirector(view))) {
+          if (message.role === 'assistant' && !message.kind && !message.droppedByAttempt && (!actor || !isDirector(view))) {
             const parsedSyn = parseSynopsis(message.text).synopsis;
             if (parsedSyn?.summary) roundTarget.synopsis = parsedSyn.summary;
           }

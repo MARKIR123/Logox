@@ -77,7 +77,7 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
   }) {
     const {rail, noticeFrame, open, receipt} = options;
     const notice = (id: string, label: string, text: string) => place(() => pushNoticeRow(builder, {
-      id, label, text, rail, frame: noticeFrame, tone: isFailureNotice(label) ? 'error' : undefined,
+      id, label, text, rail, frame: noticeFrame, shell: message.notice?.kind === 'shell', tone: isFailureNotice(label) ? 'error' : undefined,
       expanded: open?.(noticeFoldId(id)) ?? false, bodyExpanded: open?.(expanderId(id)) ?? false,
     }));
     if (message.notice) {

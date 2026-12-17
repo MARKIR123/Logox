@@ -177,7 +177,7 @@ test('pending messages sit directly above the composer with Queued · Send now c
   try {
     const a = rowOf(f, 'first queued'), b = rowOf(f, 'second queued');
     assert.ok(a >= 0 && b === a + 1, 'one row per message, oldest first');
-    assert.match(f.output.lines[b]!, /Queued · Send now\s+×\s*$/);
+    assert.match(f.output.lines[b]!, /Queued · Send now\s+Edit\s*$/);
     const compose = f.output.lines.findLastIndex(line => line.startsWith('❯'));
     assert.equal(compose - b, 2, 'Only the composer hairline separates the list from the composer');
     const timeline = buildStageRows(store.getSnapshot(), 's', 'logox', 119, {}, null).map(row => row.text).join('\n');
@@ -206,16 +206,34 @@ test('Ctrl+T with an empty composer sends the newest pending message now; a type
   } finally {await f.close();}
 });
 
-test('the x control returns the message to the composer and leaves the list', {timeout: 10000}, async () => {
+test('Edit withdraws only the chosen queued message, preserves its recipient and waits for Enter', async () => {
   const store = new RuntimeStore(); addDirector(store, 'run');
-  addPending(store, 'edit me');
-  const f = await fixture({store, onDiscardPending: pendingId => store.takePending(pendingId)?.text});
+  const first = addPending(store, 'stay here'); addPending(store, 'edit me', 'techne');
+  const sent: string[] = [];
+  const f = await fixture({store, onDiscardPending: id => store.takePending(id)?.text,
+    onSendPending: id => {sent.push(id);}, onSubmit: async text => {sent.push(text);}});
   try {
     const row = rowOf(f, 'edit me');
-    await click(f, f.output.lines[row]!.indexOf('×'), row);
-    assert.equal(rowOf(f, 'Send now'), -1);
-    assert.ok(f.output.lines.some(line => line.startsWith('❯ edit me')), 'The text is back in the composer');
-    assert.equal(store.getSnapshot().pending.length, 0);
+    const x = f.output.lines[row]!.indexOf('Edit'); assert.ok(x > 0);
+    await click(f, x + 3, row);
+    assert.deepEqual(store.getSnapshot().pending.map(item => item.id), [first]);
+    assert.ok(rowOf(f, '@techne edit me') >= 0);
+    await f.key(' again'); assert.deepEqual(sent, []);
+    await f.key('\r'); assert.deepEqual(sent, ['@techne edit me again']);
+  } finally {await f.close();}
+});
+
+test('Edit never combines a draft with a queued message and a complete row never expands twice', async () => {
+  const store = new RuntimeStore(); addDirector(store, 'run'); addPending(store, 'short text');
+  const f = await fixture({store, onDiscardPending: id => store.takePending(id)?.text});
+  try {
+    const row = rowOf(f, 'short text'); await click(f, 3, row);
+    assert.equal(f.output.lines.filter(line => line.includes('short text')).length, 1);
+    await f.key('my draft');
+    const x = f.output.lines[row]!.indexOf('Edit'); assert.ok(x > 0);
+    await click(f, x, row);
+    assert.equal(store.getSnapshot().pending[0]?.text, 'short text');
+    assert.ok(rowOf(f, 'my draft') >= 0); assert.ok(rowOf(f, 'Clear the draft') >= 0);
   } finally {await f.close();}
 });
 
@@ -226,8 +244,8 @@ test('pending rows shrink the timeline by their height, clip on narrow terminals
   try {
     assert.match(f.output.lines[rowOf(f, 'for techne')]!, /^❯ → techne · for techne/i);
     await act(async () => {f.output.resize(27, 12);}); await f.flush();
-    const row = f.output.lines[rowOf(f, 'own thread')]!;
-    assert.ok(row.length <= 27 && /Send now/.test(row), row);
+    const row = f.output.lines[rowOf(f, 'own')]!;
+    assert.ok(row.length <= 27 && /Send now  Edit/.test(row), row);
     await act(async () => {f.output.resize(12, 12);}); await f.flush();
     assert.ok(f.output.lines.every(line => line.length <= 12));
     assert.ok(rowOf(f, 'own') >= 0);

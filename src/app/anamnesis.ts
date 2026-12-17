@@ -447,7 +447,7 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     /** Each actor has a timer at its own cache cliff. */
     harvest,
     /** The `memory-recall` context for this request of `ownerId`, when a selection for its current query has settled (see `recall.ts`). */
-    recall: (ownerId: string, entries: readonly HistoryEntry[]) => recallReady ? recall.next(ownerId, entries) : undefined,
+    recall: (ownerId: string, entries: readonly HistoryEntry[], boardPaths?: readonly string[]) => recallReady ? recall.next(ownerId, entries, boardPaths) : undefined,
     async close() {
       recall.dispose();
       harvest.dispose();

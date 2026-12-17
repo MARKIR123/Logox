@@ -8,8 +8,8 @@ import pngjs from 'pngjs';
 import {
   HALF_BLOCK_GRID, fitScale, fitThumbnail, flatten, halfBlockBackend, parseHex, placeAtScale, renderCrop, resample, shrinkTo, toHex, type Raster,
 } from '../src/tui/terminal/image-raster.js';
-import {clearImages, imageSettled, imageState, retryImage} from '../src/tui/terminal/image-source.js';
-import {thumbnailRows} from '../src/tui/timeline/image-thumb.js';
+import {CACHE_ENTRIES, clearImages, imageSettled, imageState, retryImage} from '../src/tui/terminal/image-source.js';
+import {imageThumbnailLines, thumbnailRows} from '../src/tui/timeline/image-thumb.js';
 
 const raster = (width: number, height: number, pixel: (x: number, y: number) => readonly [number, number, number, number]): Raster => {
   const data = new Uint8Array(width * height * 4);
@@ -136,6 +136,27 @@ test('decoding: a synthetic PNG and JPEG become cached rasters off the call, thu
     retryImage(broken);
     assert.equal(imageState(broken).status, 'loading');
     await imageSettled(broken);
+  });
+});
+
+test('tool previews stay clickable after the lightbox cache evicts their full rasters', async () => {
+  clearImages();
+  await withDir(async dir => {
+    const bytes = png(raster(256, 16, () => [255, 0, 0, 255]));
+    const files = Array.from({length: CACHE_ENTRIES + 2}, (_, i) => join(dir, `image-${i + 1}.png`));
+    for (const file of files) {
+      await writeFile(file, bytes);
+      assert.equal((await imageSettled(file)).status, 'ready');
+    }
+    const captions = () => files.flatMap((file, i) => imageThumbnailLines(file, `read-${i}`, 80))
+      .filter(row => row.paint?.({hovered: false, innerWidth: 80, bg: undefined}).some(segment => segment.text.includes('Click to enlarge')))
+      .map(row => row.target?.action?.value);
+    assert.deepEqual(captions(), files);
+    assert.equal(imageState(files[0]!).status, 'loading', 'only opening the lightbox needs the full raster again');
+    assert.deepEqual(captions(), files);
+    const opened = await imageSettled(files[0]!);
+    assert.ok(opened.status === 'ready' && opened.image.raster.width === 256);
+    assert.deepEqual(captions(), files);
   });
 });
 

@@ -5,7 +5,7 @@ import {FALLBACK_CAPABILITIES, usesAppendOnlyHistory} from '../providers/capabil
 import {ProviderError} from '../providers/http.js';
 import {roleCacheRetention} from '../providers/cache.js';
 import {omitImages} from '../providers/vision-fallback.js';
-import {createRuntimeContextMessage, isTransientContext, recallNotice, withoutAnsweredTransient, type RuntimeContextMessage} from '../runtime/context-updates.js';
+import {createRuntimeContextMessage, isBoardUpdate, isTransientContext, recallNotice, withoutAnsweredTransient, type RuntimeContextMessage} from '../runtime/context-updates.js';
 import {withoutMemoryOnlyText, withoutSynopses} from '../context/round-memory.js';
 import {askOwedWhileWorking, SYNOPSIS_FOLLOW_UP} from '../prompts/runtime/recovery.js';
 import {restoreBrokenReadStubs} from './read-reuse.js';
@@ -46,13 +46,15 @@ export interface ReadyRequest {
 }
 
 /** Appends a host context message unless the same note is already the latest of its kind and slot. */
-export function contextAppender(run: AgentRun, appendOnly: boolean): (value: RuntimeContextMessage) => Promise<boolean> {
-  return async value => {
+export function contextAppender(run: AgentRun, appendOnly: boolean): (value: RuntimeContextMessage, restoreBoard?: boolean) => Promise<boolean> {
+  return async (value, restoreBoard = false) => {
     const {context, messages, options} = run;
     const update = value.kind.startsWith('environment-') || value.kind === 'capability-change' ? value : {...value, data: {...value.data, activityId: context.activityId}};
+    const board = isBoardUpdate(update);
     const previousIndex = messages.findLastIndex(message => message.role === 'context' && message.kind === update.kind &&
-      message.data?.activityId === update.data?.activityId && (message.data?.slot ?? '') === (update.data?.slot ?? ''));
+      (board || message.data?.activityId === update.data?.activityId) && (message.data?.slot ?? '') === (update.data?.slot ?? ''));
     const previous = messages[previousIndex];
+    if (board && !restoreBoard && previous?.role === 'context' && previous.data?.version === update.data?.version) return false;
     // A transient note the model already answered is no longer in its requests, so the same text may be needed again.
     const dropped = !appendOnly && isTransientContext(update) && messages.slice(previousIndex + 1).some(message => message.role === 'assistant');
     if (previous?.role !== 'context' || dropped || previous.text !== update.text || JSON.stringify(previous.data) !== JSON.stringify(update.data)) {
@@ -111,7 +113,14 @@ export async function prepareRequest(run: AgentRun, buildInstruction: (assembly:
     ...(instruction.toolDiscovery ? {toolDiscovery: instruction.toolDiscovery} : {}),
     // Tool fields and validation are unchanged; omits the draft-version URL repeated in every schema.
     tools: definitions.map(tool => {const {$schema: _, ...parameters} = tool.parameters; return {...tool, parameters};})};
-  const prepared = await options.context?.prepare(context, base, context.signal, false, undefined, appendOnly, state.cutoffMaxTokens);
+  const prepare = () => options.context?.prepare(context, base, context.signal, false, undefined, appendOnly, state.cutoffMaxTokens);
+  let prepared = await prepare();
+  // A prior activity's card can be in the journal but absent from this projection after a fold.
+  // Re-budget only on that boundary, not on every match or every tool step.
+  const board = instruction.contextUpdates?.find(isBoardUpdate);
+  if (board && prepared && !prepared.request.messages.some(m => m.role === 'context' && m.data?.slot === board.data?.slot && m.data?.version === board.data?.version)) {
+    if (await appendUpdate(board, true)) prepared = await prepare();
+  }
   if (await run.drainInbox()) return {kind: 'rebuild'};
   if (taskModel && prepared && prepared.model.identity !== taskModel.model().identity) {
     throw new ProviderError('Task model and context budget identity mismatch; wire ContextManager.model to TaskModels.model');

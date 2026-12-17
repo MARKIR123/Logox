@@ -116,7 +116,7 @@ test('Script branches use the native mark, exact click spans, keyboard order and
     const open = {[id]: true}, graph = rows(open);
     for (const layout of [graph, rows()]) {
       const header = layout.find(row => row.messageId === id)!;
-      assert.match(header.text, /^▮ Inspect files/);
+      assert.match(header.text, /^▮ Script · Inspect files/);
       assert.equal(actionAt(header, header.gutterCols)?.foldId, id);
       assert.ok(!header.segments?.find(s => s.text.includes('▮'))?.bold);
     }

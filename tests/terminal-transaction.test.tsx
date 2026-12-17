@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
+import {mkdtemp, readFile, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {perf} from '../src/runtime/perf.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {App} from '../src/tui/app.js';
@@ -37,6 +41,33 @@ test('OSC 52 bypasses the synchronized Ink output and rejects oversized UTF-8 se
     assert.equal(copyToClipboard(ctx, '界'.repeat(35000)), false);
     assert.deepEqual(notices, [COPY_TOO_LARGE]);
     assert.equal(output.text.slice(start), osc52Clipboard('hello'));
+  } finally {ui.unmount(); await ui.waitUntilExit(); input.destroy(); output.destroy();}
+});
+
+test('opt-in input diagnostics count keyboard, paste and wheel routing without input content', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'logox-input-')), log = join(root, 'perf.log');
+  const before = process.env['LOGOX_PERF_FILE'], enabled = perf.active;
+  t.after(async () => {
+    perf.configure(false);
+    if (before === undefined) delete process.env['LOGOX_PERF_FILE']; else process.env['LOGOX_PERF_FILE'] = before;
+    perf.configure(enabled);
+    await rm(root, {recursive: true, force: true});
+  });
+  process.env['LOGOX_PERF_FILE'] = log;
+  perf.configure(true);
+  const output = new TerminalScreen(), input = new Input();
+  const ui = renderTerminal(<App stage store={new RuntimeStore()} sessionId="s" onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
+    {stdout: output, stdin: input, stderr: output, interactive: true, patchConsole: false, exitOnCtrlC: false});
+  try {
+    await ui.waitUntilRenderFlush();
+    input.write('\x1b[O\x1b[I');
+    input.write('x\x1b[200~PRIVATE_MARKER\x1b[201~\x1b[<64;5;4M');
+    await delay(90); await ui.waitUntilRenderFlush();
+    assert.ok(output.lines.some(line => line.includes('xPRIVATE_MARKER')));
+    perf.flush();
+    const data = await readFile(log, 'utf8');
+    assert.doesNotMatch(data, /PRIVATE_MARKER|64;5;4/);
+    for (const name of ['input_read', 'input_key', 'input_paste', 'input_wheel']) assert.ok(data.includes(name), name);
   } finally {ui.unmount(); await ui.waitUntilExit(); input.destroy(); output.destroy();}
 });
 

@@ -18,6 +18,8 @@ export const SCROLLER_NARROW_RESERVE = SCROLLER_GAP + 1;
 export const SCROLLER_NARROW_THRESHOLD = 60;
 /** Number of consecutive 1-round-per-row rows inside the dense-session hover magnifier lens. */
 export const SCROLLER_LENS_ROWS = 7;
+/** Minimum viewport thumb height in rows so a thumb overlapping a `•` dot always retains visible `┃` rows. */
+export const SCROLLER_MIN_THUMB_ROWS = 3;
 
 export const clampInt = (value: number, min: number, max: number): number =>
   max <= min ? min : Math.max(min, Math.min(max, value));
@@ -107,7 +109,8 @@ export function thumbRange(start: number, totalRows: number, height: number, vie
   if (height <= 0 || totalRows <= 0) return {top: 0, bottom: 0, size: 0};
   const vp = Math.max(1, viewportHeight);
   if (totalRows <= vp) return {top: 0, bottom: height - 1, size: height};
-  const size = Math.max(1, Math.min(height, Math.round((vp / totalRows) * height)));
+  const minSize = Math.min(height, SCROLLER_MIN_THUMB_ROWS);
+  const size = Math.max(minSize, Math.min(height, Math.round((vp / totalRows) * height)));
   const maxStart = Math.max(1, totalRows - vp);
   const maxTop = Math.max(0, height - size);
   const top = Math.round((Math.max(0, Math.min(maxStart, start)) / maxStart) * maxTop);

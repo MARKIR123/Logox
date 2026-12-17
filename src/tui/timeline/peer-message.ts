@@ -11,6 +11,8 @@ import {pushExpander, TOOL_BODY_LINES} from './tool-card.js';
 import {lead as cornerLead, pushCornerRow} from './corner-core.js';
 import {isWakeBatch, parsePeerEnvelope, parseWakeEnvelope, splitEvents, type PeerEnvelope} from '../../runtime/envelope.js';
 import {inputKind} from '../../runtime/provenance.js';
+import type {ImageAttachment} from '../../context/images.js';
+import {pushImageProse} from './image-links.js';
 import type {Message} from '../../runtime/contracts.js';
 
 /** The incoming text of a message as peer messages: a wake batch (`[Event …]`) yields one peer block per event. Other input yields one block. */
@@ -63,6 +65,7 @@ export interface PeerBlock {
   readonly tags: readonly string[];
   readonly summary?: string | undefined;
   readonly body: string;
+  readonly attachments?: readonly ImageAttachment[] | undefined;
   /** Open: the body shows under the header (fold `<id>-more`). Ignored for the person's own words (`speaker`), which always show whole. */
   readonly expanded: boolean;
   readonly frame?: FrameWrap | undefined;
@@ -109,9 +112,13 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
     const target = block.to === 'all' ? undefined : ownerStyle(block.to, roles);
     pieces.push({text: ' → ', color: palette.muted}, {text: target?.name ?? block.to, color: block.to === 'all' ? palette.muted : ownerColor(block.to, roles), selectionKey: block.id + ':to', selectionOffset: 0});
   }
+  // Count target tags, but don't reserve an arrow to decide whether the full prompt fits.
+  // A stale open state after resizing must not paint the same words twice.
+  const complete = block.fold && block.speaker?.name === '' && !block.report && block.summary === block.body.trim() &&
+    !/[\r\n\t]/.test(block.body) && displayWidth([...block.tags, block.summary].join(SEPARATOR)) <= headerFrame.innerWidth;
   // A short message between actors (it has a recipient) is read where it lands: no fold, no click (`isShortMessage`). A brief, a report and anything longer fold to the header.
   const short = Boolean(block.to) && !block.speaker && !block.tags.includes('report') && isShortMessage(block.body, frame.innerWidth);
-  const folding = (!block.speaker || block.fold === true) && block.body.trim().length > 0 && !short;
+  const folding = !complete && (!block.speaker || block.fold === true) && block.body.trim().length > 0 && !short;
   const title = block.summary ?? (folding && (!block.to || block.body.trim().includes('\n')) ? block.body.split('\n').map(line => line.trim()).find(Boolean) : undefined);
   // The block is the sender's own (its rail, bar and band are the sender's colour), so its hover lights in the sender's colour, not the hosting window's.
   const foldId = expanderId(block.id), lit = folding && builder.hoveredFoldId === foldId;
@@ -127,7 +134,7 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
     const taken = pieces.reduce((sum, piece) => sum + displayWidth(piece.text), 0) + (pieces.length ? SEPARATOR.length : 0);
     const room = block.fold || block.report ? frame.innerWidth - taken - FOLD_MARK_COLS - (status ? displayWidth(status) + 1 : 0)
       : Math.max(8, frame.innerWidth - 24 - FOLD_MARK_COLS);
-    const fitted = clipLine(title.replace(/\s+/g, ' '), room);
+    const fitted = complete ? title : clipLine(title.replace(/\s+/g, ' '), room);
     if (fitted) push(fitted);
   }
   if (folding) pieces.push(foldMark(block.expanded, lit, color));
@@ -138,7 +145,8 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   builder.pushFramedLine(block.id, color, pieces, headerFrame);
   if (!nested) builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: glyph});
   if (!folding) {
-    if (block.body.trim()) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color, short ? palette.muted : palette.fg);
+    if (!complete && block.attachments?.length) pushImageProse(builder, peerBodyId(block.id), block.body, block.attachments, color, frame);
+    else if (!complete && block.body.trim()) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color, short ? palette.muted : palette.fg);
     return;
   }
   if (block.expanded) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color);

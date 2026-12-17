@@ -9,13 +9,69 @@ import {withoutSynopses} from '../src/context/round-memory.js';
 import {ROUND_SYNOPSIS_CONTRACT} from '../src/prompts/charter.js';
 import {createApplication as production} from '../src/application.js';
 import {RuntimeStore} from '../src/runtime/store.js';
+import {ProviderError} from '../src/providers/http.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {synopsisFoldId} from '../src/tui/timeline/fold-id.js';
 import type {ModelMessage, ModelRequest, Provider} from '../src/runtime/messages.js';
-import {createTestApplication as createApplication} from './runtime-fixture.js';
+import {createTestApplication as createApplication, waitForSnapshot} from './runtime-fixture.js';
 
 const ANSWER = 'The wheels now sit on the ground line; all four phases checked in the browser.';
 const SYNOPSIS = '<synopsis title="Wheel alignment">\nAligned both wheels to y=610 in pelican-bike.html; verified 4 phases; nothing open.\n</synopsis>';
+
+for (const mode of ['queue', 'steer', 'queued before close', 'transport failure'] as const) {
+  test(`optional synopsis yields to ${mode} without losing the delivered answer`, {timeout: 15000}, async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'logox-synopsis-yield-'));
+    const requests: ModelRequest[] = [];
+    let started!: (signal: AbortSignal) => void, release!: () => void;
+    const closing = new Promise<AbortSignal>(done => {started = done;});
+    const released = new Promise<void>(done => {release = done;});
+    const provider: Provider = {async respond(request, _delta, signal) {
+      requests.push(request);
+      if (requests.length === 1) {
+        if (mode === 'queued before close') {started(signal); await released;}
+        return {stop: 'complete', message: {role: 'assistant', text: ANSWER}};
+      }
+      const tail = request.messages.at(-1);
+      if (tail?.role === 'context' && tail.kind === 'finalizer') {
+        if (mode === 'transport failure') throw new ProviderError('Temporary service unavailable', true, 'temporary', {status: 503});
+        started(signal);
+        if (!signal.aborted) await Promise.race([released, new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), {once: true}))]);
+        signal.throwIfAborted();
+        return {stop: 'complete', message: {role: 'assistant', text: SYNOPSIS}};
+      }
+      return {stop: 'complete', message: {role: 'assistant', text: 'Followed up.\n' + SYNOPSIS}};
+    }};
+    const config = await loadConfig(cwd, {permissions: {mode: 'creative'}, provider: {model: 'fixture', context_window: 131072}, kernel: {max_retries: 1}}, {}, cwd, cwd);
+    const app = await production({cwd, resourceOptions: {home: cwd, boundary: cwd}, sessionId: 'yield', config, provider, env: {}, authPath: join(cwd, 'auth.json')});
+    try {
+      await app.submit('Original goal');
+      const failure = mode === 'transport failure';
+      if (!failure) {
+        const signal = await closing;
+        const activityId = app.store.activities.list().find(a => a.status === 'running')!.activityId;
+        app.store.addPending({sessionId: 'yield', ownerId: 'logox', windowId: 'logox', text: 'old draft', restored: true});
+        assert.equal(signal.aborted, false);
+        await app.submit('New direction', 'logox', mode === 'steer' ? {mode, activityId} : {mode: 'queue'});
+        assert.equal(signal.aborted, mode !== 'queued before close', 'interrupt only a pending follow-up, not the primary reply');
+        release();
+      }
+      await waitForSnapshot(app.store, s => s.activities.length === (failure || mode === 'steer' ? 1 : 2) && s.activities.every(a => a.status === 'completed'));
+      assert.equal(requests.length, failure || mode === 'queued before close' ? 2 : 3);
+      const ledger = await app.journal.load('yield', 'logox');
+      const original = ledger.find(e => e.text === ANSWER)!;
+      assert.ok(original);
+      if (failure) assert.equal((await app.journal.lastRound('yield', 'logox'))?.memory?.source, 'runtime');
+      else {
+        const fresh = ledger.filter(e => e.role === 'user' && e.text.includes('New direction'));
+        assert.equal(fresh.length, 1);
+        assert.equal(fresh[0]!.activityId === original.activityId, mode === 'steer');
+        const next = requests.at(-1)!.messages;
+        assert.ok(next.some(m => m.text === ANSWER) && next.some(m => m.text.includes('New direction')));
+        assert.ok(!next.some(m => m.role === 'context' && m.kind === 'finalizer'));
+      }
+    } finally {release(); await app.close(); await rm(cwd, {recursive: true, force: true});}
+  });
+}
 
 test('a reply ending with a synopsis closes the round with no further request, and later requests never carry the block', async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-synopsis-app-'));

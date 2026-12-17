@@ -19,9 +19,8 @@ import {clickNoticeRegion, runNoticeAction} from './notice-actions.js';
 import {JUMP_ID} from '../timeline/timeline-overlay.js';
 import {copyToClipboard} from '../terminal/clipboard.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
-import {cursorAt, imageTagAt} from './editor.js';
+import {cursorAt, imageLinkAt} from './editor.js';
 import {pastedImageFile} from '../../context/images.js';
-import {pastedImageDir} from '../../kernel/scratchpad.js';
 import type {ShellContext} from './shell-context.js';
 
 /**
@@ -292,7 +291,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       if (drag.key === inputKey && editableComposer) {
         const row = Math.max(0, Math.min(inputLayout.lines.length - 1, inputView.start + event.y - inputY));
         const cursor = cursorAt(inputLayout, row, Math.max(0, Math.min(inputColumns, event.x - promptWidth)));
-        edit(current => ({text: current.text, cursor, anchor: drag.anchor}));
+        edit(current => ({...current, cursor, anchor: drag.anchor}));
       }
       if (event.action === 'release') inputDrag.current = null;
       return;
@@ -304,6 +303,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       return;
     }
     if (event.action === 'move') {
+      ctx.setImageHover(event.y >= inputY && event.y < inputY + inputHeight ? imageLinkAt(inputLayout, inputView.start + event.y - inputY, event.x - promptWidth) : undefined);
       const nextExpandHover = atExpandButton(event);
       setExpandHovered(previous => previous === nextExpandHover ? previous : nextExpandHover);
       const overPending = underCritter ? undefined : pendingAt(event);
@@ -437,10 +437,10 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
           if (focus === 'plan') setFocus('input');
           const cursor = cursorAt(inputLayout, inputView.start + event.y - inputY, Math.max(0, event.x - promptWidth));
           // A click on an `[Image #N]` attachment opens its preview in the lightbox.
-          const tag = imageTagAt(activeDraft.text, cursor), image = tag === undefined ? undefined : pastedImageFile(pastedImageDir(process.cwd(), sessionId), tag);
+          const tag = imageLinkAt(inputLayout, inputView.start + event.y - inputY, event.x - promptWidth), image = tag === undefined ? undefined : pastedImageFile(ctx.imageDir, tag);
           if (image) {clearSelection(); try {surfaces?.openImage(image);} catch {/* another surface is open */} return;}
           inputDrag.current = {key: inputKey, anchor: cursor};
-          edit(current => ({text: current.text, cursor, anchor: cursor}));
+          edit(current => ({...current, cursor, anchor: cursor}));
         } else { setEditingCustom(false); setFocus('input'); }
         clearSelection();
         return;

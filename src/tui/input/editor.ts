@@ -1,7 +1,9 @@
 import stringWidth from 'string-width';
 import {segmenter} from '../terminal/text.js';
 
-export interface Draft {readonly text: string; readonly cursor: number; readonly preferredColumn?: number; readonly anchor?: number}
+import {pastedImageTag, validAttachments, type ImageAttachment} from '../../context/images.js';
+
+export interface Draft {readonly text: string; readonly attachments?: readonly ImageAttachment[]; readonly cursor: number; readonly preferredColumn?: number; readonly anchor?: number}
 export function draftSelection(draft: Draft): {start: number; end: number} | undefined {
   if (draft.anchor === undefined || draft.anchor === draft.cursor) return undefined;
   const length = graphemes(draft.text).length;
@@ -13,9 +15,7 @@ export function selectedText(draft: Draft): string {
 }
 export function removeDraftSelection(draft: Draft): Draft {
   const range = draftSelection(draft);
-  if (!range) return {text: draft.text, cursor: draft.cursor};
-  const parts = graphemes(draft.text);
-  return {text: parts.slice(0, range.start).concat(parts.slice(range.end)).join(''), cursor: range.start};
+  return range ? insert(draft, '') : move(draft, 0);
 }
 export function navigateDraft(draft: Draft, update: (draft: Draft) => Draft, selecting: boolean): Draft {
   const next = update(draft);
@@ -30,17 +30,21 @@ export function moveWord(draft: Draft, direction: -1 | 1): Draft {
     while (cursor < parts.length && !/\s/u.test(parts[cursor]!)) cursor++;
     while (cursor < parts.length && /\s/u.test(parts[cursor]!)) cursor++;
   }
-  return {text: draft.text, cursor};
+  return placeCursor(draft, cursor);
 }
 
 /** A window's accepted inputs and an exact scratch draft to return to after browsing. */
 export class InputHistory {
-  private entries: string[] = [];
+  private entries: Pick<Draft, 'text' | 'attachments'>[] = [];
   private index: number | undefined;
   private scratch: Draft = {text: '', cursor: 0};
-  record(text: string): void {
+  record(text: string, attachments?: readonly ImageAttachment[]): void {
     if (!text.trim()) return;
-    if (this.entries.at(-1) !== text) this.entries.push(text);
+    const prev = this.entries.at(-1);
+    if (prev?.text !== text || (prev.attachments?.length ?? 0) !== (attachments?.length ?? 0) ||
+      attachments?.some((a, i) => prev.attachments?.[i]?.number !== a.number || prev.attachments[i]?.start !== a.start)) {
+      this.entries.push({text, ...(attachments?.length ? {attachments} : {})});
+    }
     this.index = undefined;
   }
   browse(current: Draft, direction: -1 | 1): Draft {
@@ -48,34 +52,51 @@ export class InputHistory {
     if (this.index === undefined) {this.scratch = current; this.index = this.entries.length;}
     this.index = Math.max(0, Math.min(this.entries.length, this.index + direction));
     if (this.index === this.entries.length) {this.index = undefined; return this.scratch;}
-    const text = this.entries[this.index]!;
-    return {text, cursor: graphemes(text).length};
+    const entry = this.entries[this.index]!;
+    return {...entry, cursor: graphemes(entry.text).length};
   }
 }
-export interface InputLine {readonly text: string; readonly start: number; readonly end: number}
+export interface InputLine {readonly text: string; readonly start: number; readonly end: number; readonly links?: readonly ImageAttachment[]}
 export interface InputLayout {readonly lines: readonly InputLine[]; readonly cursorRow: number; readonly cursorColumn: number}
 export function graphemes(text: string): string[] {
   return [...segmenter.segment(text)].map(part => part.segment);
 }
 export const emptyDraft: Draft = {text: '', cursor: 0};
-export function insert(draft: Draft, text: string): Draft {
-  draft = removeDraftSelection(draft);
-  text = text.replace(/\r\n?/g, '\n').replace(/\t/g, '  ').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
-  const parts = graphemes(draft.text);
-  const prefix = parts.slice(0, draft.cursor).join('') + text;
-  parts.splice(draft.cursor, 0, text);
-  return {text: parts.join(''), cursor: graphemes(prefix).length};
+/** Edits replace a known range. Never infer an attachment by comparing the old and new text. */
+export function insert(draft: Draft, text: string, attachments?: readonly ImageAttachment[]): Draft {
+  const range = draftSelection(draft), parts = graphemes(draft.text);
+  const before = parts.slice(0, range?.start ?? draft.cursor).join('');
+  const end = before.length + (range ? parts.slice(range.start, range.end).join('').length : 0);
+  const clean = (s: string) => s.replace(/\r\n?/g, '\n').replace(/\t/g, '  ').replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+  const prefix = before + clean(text);
+  const kept: ImageAttachment[] = [];
+  for (const a of draft.attachments ?? []) {
+    if (a.start + pastedImageTag(a.number).length <= before.length) kept.push(a);
+    else if (a.start >= end) kept.push({...a, start: a.start + prefix.length - end});
+  }
+  for (const a of validAttachments(text, attachments)) {
+    kept.push({...a, start: before.length + clean(text.slice(0, a.start)).length});
+  }
+  return {text: prefix + draft.text.slice(end), cursor: graphemes(prefix).length,
+    ...(kept.length ? {attachments: kept.sort((a, b) => a.start - b.start)} : {})};
 }
 export function move(draft: Draft, amount: number): Draft {
-  return {text: draft.text, cursor: Math.max(0, Math.min(graphemes(draft.text).length, draft.cursor + amount))};
+  return placeCursor(draft, Math.max(0, Math.min(graphemes(draft.text).length, draft.cursor + amount)));
+}
+function placeCursor({anchor, preferredColumn, ...rest}: Draft, cursor: number): Draft {
+  return {...rest, cursor};
 }
 export function erase(draft: Draft, backward: boolean): Draft {
   if (draftSelection(draft)) return removeDraftSelection(draft);
   const parts = graphemes(draft.text);
   const index = backward ? draft.cursor - 1 : draft.cursor;
   if (index < 0 || index >= parts.length) return draft;
-  parts.splice(index, 1);
-  return {text: parts.join(''), cursor: backward ? draft.cursor - 1 : draft.cursor};
+  if (backward && draft.attachments) {
+    const end = parts.slice(0, draft.cursor).join('').length;
+    const tag = draft.attachments.find(a => a.start + pastedImageTag(a.number).length === end);
+    if (tag) return removeDraftSelection({...draft, anchor: draft.cursor - pastedImageTag(tag.number).length});
+  }
+  return removeDraftSelection({...draft, anchor: draft.cursor + (backward ? -1 : 1)});
 }
 
 // Display rows retain source grapheme indices. Soft wraps never change the draft.
@@ -101,6 +122,18 @@ export function layoutInput(draft: Draft, columns: number): InputLayout {
     text += part; used += size;
   }
   lines.push({text, start, end: parts.length});
+  // Convert attachment starts to grapheme indices once, retaining links across soft wraps.
+  if (draft.attachments?.length) {
+    let offset = 0, index = 0;
+    const links = validAttachments(draft.text, draft.attachments).map(a => {
+      while (offset < a.start && index < parts.length) offset += parts[index++]!.length;
+      return {...a, start: index};
+    });
+    for (const [i, line] of lines.entries()) {
+      const visible = links.filter(a => a.start < line.end && a.start + pastedImageTag(a.number).length > line.start);
+      if (visible.length) lines[i] = {...line, links: visible};
+    }
+  }
   const cursor = Math.max(0, Math.min(parts.length, draft.cursor));
   let cursorRow = 0;
   for (let row = 0; row < lines.length; row++) {
@@ -137,19 +170,26 @@ export function moveVertical(draft: Draft, direction: -1 | 1, columns: number): 
   const target = Math.max(0, Math.min(layout.lines.length - 1, layout.cursorRow + direction));
   if (target === layout.cursorRow) return draft;
   const preferredColumn = draft.preferredColumn ?? layout.cursorColumn;
-  return {text: draft.text, cursor: cursorAt(layout, target, preferredColumn), preferredColumn};
+  return {...placeCursor(draft, cursorAt(layout, target, preferredColumn)), preferredColumn};
 }
 
 export function moveToLineEdge(draft: Draft, end: boolean, columns: number): Draft {
   const layout = layoutInput(draft, columns);
   const row = layout.lines[layout.cursorRow]!;
-  return {text: draft.text, cursor: end ? cursorAt(layout, layout.cursorRow, Infinity) : row.start};
+  return placeCursor(draft, end ? cursorAt(layout, layout.cursorRow, Infinity) : row.start);
 }
 
 
-/** The number of the `[Image #N]` tag the grapheme at `index` belongs to, or undefined. */
-export function imageTagAt(text: string, index: number): number | undefined {
-  const offset = graphemes(text).slice(0, index).join('').length;
-  for (const match of text.matchAll(/\[Image #(\d+)\]/g)) if (offset >= match.index && offset < match.index + match[0].length) return Number(match[1]);
-  return undefined;
+/** Mouse hits must be on actual cells, not the prompt or the padding after a soft wrap. */
+export function imageLinkAt(layout: InputLayout, row: number, column: number): number | undefined {
+  const line = layout.lines[row];
+  if (!line?.links || column < 0 || column >= stringWidth(line.text)) return undefined;
+  return linkNumberAt(line.links, cursorAt(layout, row, column));
+}
+export function imageTagAt(draft: Draft, index: number): number | undefined {
+  if (!draft.attachments || index < 0) return undefined;
+  return linkNumberAt(draft.attachments, graphemes(draft.text).slice(0, index).join('').length);
+}
+export function linkNumberAt(links: readonly ImageAttachment[] | undefined, index: number): number | undefined {
+  return links?.find(a => index >= a.start && index < a.start + pastedImageTag(a.number).length)?.number;
 }

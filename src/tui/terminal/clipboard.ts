@@ -2,7 +2,7 @@ import {execFile} from 'node:child_process';
 import {existsSync, statSync} from 'node:fs';
 import {copyFile, mkdir, readdir, rename, writeFile} from 'node:fs/promises';
 import {dirname, extname, isAbsolute, join} from 'node:path';
-import {PASTED_IMAGE_FILE, pastedImageTag} from '../../context/images.js';
+import {PASTED_IMAGE_FILE, pastedImageTag, type ImageAttachment} from '../../context/images.js';
 import {fileURLToPath} from 'node:url';
 
 /** Read plain text only after an explicit paste gesture. */
@@ -149,20 +149,33 @@ let lastStaged = 0;
  * in that directory, copied otherwise) and returns its composer tag `[Image #N]`, which sends the image with the message.
  */
 export async function stagePastedImage(source: string, dir: string): Promise<string> {
+  return pastedImageTag(await stageImage(source, dir));
+}
+async function stageImage(source: string, dir: string): Promise<number> {
   await mkdir(dir, {recursive: true});
   const taken = (await readdir(dir)).map(name => Number(PASTED_IMAGE_FILE.exec(name)?.[1] ?? 0));
   const number = lastStaged = Math.max(lastStaged, ...taken) + 1;
   const target = join(dir, `image-${number}${extname(source).toLowerCase() || '.png'}`);
   if (dirname(source) === dir) await rename(source, target); else await copyFile(source, target);
-  return pastedImageTag(number);
+  return number;
 }
-/** Clipboard content as composer text: images become `[Image #N]` tags, other files paths (quoted when they hold spaces), text keeps its lines. */
 export async function clipboardInsertText(content: ClipboardContent, dir: string): Promise<string> {
-  if (content.kind === 'image') return stagePastedImage(content.path, dir);
-  if (content.kind === 'text') return content.text.replace(/\r\n?/g, '\n');
-  const parts: string[] = [];
-  for (const path of content.paths) parts.push(IMAGE_FILE.test(path) ? await stagePastedImage(path, dir) : /\s/.test(path) ? `"${path}"` : path);
-  return parts.join(' ');
+  return (await clipboardInsertion(content, dir)).text;
+}
+/** Only actual files carry attachment identity; clipboard text can contain arbitrary lookalikes. */
+export async function clipboardInsertion(content: ClipboardContent, dir: string): Promise<{text: string; attachments?: readonly ImageAttachment[]}> {
+  if (content.kind === 'text') return {text: content.text.replace(/\r\n?/g, '\n')};
+  const attachments: ImageAttachment[] = [];
+  let text = '';
+  for (const path of content.kind === 'image' ? [content.path] : content.paths) {
+    if (text) text += ' ';
+    if (content.kind === 'image' || IMAGE_FILE.test(path)) {
+      const number = await stageImage(path, dir);
+      attachments.push({start: text.length, number});
+      text += pastedImageTag(number);
+    } else text += /\s/.test(path) ? '"' + path + '"' : path;
+  }
+  return {text, ...(attachments.length ? {attachments} : {})};
 }
 /** A bracketed paste that is exactly one existing local image file (a file dropped on the terminal), or null. */
 export function pastedImagePath(text: string): string | null {
@@ -177,11 +190,12 @@ export function pastedImagePath(text: string): string | null {
  * The composer's paste gesture: reads the clipboard and hands the text to insert (`[Image #N]` for an image) to `insert`. `notify` reports
  * an empty clipboard or an attached image.
  */
-export function pasteClipboard(dir: string, insert: (text: string) => void, notify: (text: string, tone: 'warning' | 'success') => void): void {
+export function pasteClipboard(dir: string, insert: (text: string, attachments?: readonly ImageAttachment[]) => void, notify: (text: string, tone: 'warning' | 'success') => void): void {
   const empty = () => notify('Clipboard is empty or unreadable', 'warning');
   void readClipboardContent(dir).then(async content => {
     if (!content) {empty(); return;}
-    insert(await clipboardInsertText(content, dir));
+    const value = await clipboardInsertion(content, dir);
+    insert(value.text, value.attachments);
     if (content.kind !== 'text') notify(content.kind === 'image' ? 'Image attached' : 'Files attached', 'success');
   }).catch(empty);
 }

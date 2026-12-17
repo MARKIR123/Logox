@@ -4,12 +4,12 @@
 import {stripEventHeader} from '../../runtime/envelope.js';
 import {faintColor} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
-import {hoverStyle} from '../appearance/hover.js';
-import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
-import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
-import {patchRow, type createBuilder, type FrameWrap, type SceneAction} from './scene.js';
+import {type createBuilder, type FrameWrap} from './scene.js';
 import {pushPeerBody} from './peer-message.js';
 import {noticeFoldId} from './fold-id.js';
+import {CORNER, CORNER_INDENT, hostFrame, indented} from './corner-core.js';
+import {pushToolBody, receiptBody} from './tool-card.js';
+import {jobNoticeBody} from '../../tools/ShellJobTool/prompt.js';
 
 export const NOTICE_GLYPH = '◌';
 /** A runtime system text as a row label: `[Context] Compacted ~9k to ~3k` reads `Context · Compacted ~9k to ~3k`; first line only. */
@@ -33,21 +33,23 @@ export interface NoticeRowBlock {
   readonly frame?: FrameWrap | undefined;
   /** `error`: a failure the row reports, drawn in the error colour. */
   readonly tone?: 'error' | undefined;
+  readonly shell?: boolean | undefined;
+  readonly attached?: boolean;
 }
 
 export function pushNoticeRow(builder: ReturnType<typeof createBuilder>, block: NoticeRowBlock): void {
-  const frame: FrameWrap = block.frame ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth, surfaceColor: builder.surfaceColor};
+  const frame = hostFrame(builder, block.frame);
   const foldId = noticeFoldId(block.id);
-  const hovered = builder.hoveredFoldId === foldId, windowColor = frame.surfaceColor ?? builder.surfaceColor;
-  const rest = block.tone === 'error' ? palette.error : faintColor();
-  const label = clipLine(block.label.replace(/\s+/g, ' '), Math.max(4, frame.innerWidth - stringWidth(NOTICE_GLYPH + ' ') - FOLD_MARK_COLS));
-  const action: SceneAction = {kind: 'toggle_fold', foldId};
-  const first = builder.rows.length;
-  builder.pushFramedLine(block.id, block.rail, [{text: NOTICE_GLYPH + ' ', color: palette.muted, selectionOffset: 0}, {text: label, ...hoverStyle(hovered, windowColor, {color: rest}), selectionOffset: 2},
-    {...foldMark(block.expanded, hovered, windowColor), selectionOffset: 2 + label.length}], frame, action);
-  for (let index = first; index < builder.rows.length; index++) {
-    const row = builder.rows[index]!, endCol = row.gutterCols + stringWidth(row.text.trimEnd());
-    builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: row.gutterCols, endCol}, hits: [{startCol: row.gutterCols, endCol, action}]});
-  }
-  if (block.expanded) pushPeerBody(builder, {id: block.id, body: stripEventHeader(block.text.trimStart()).trim(), expanded: block.bodyExpanded, color: palette.muted, frame});
+  const title = block.label.replace(/\s+/g, ' ');
+  const color = block.tone === 'error' ? palette.error : faintColor();
+  builder.pushOrdinaryCard({id: foldId, kind: 'Tool', title, railColor: block.rail,
+    parentFrame: block.attached ? indented(frame, CORNER_INDENT) : frame,
+    mark: block.attached ? CORNER : NOTICE_GLYPH, markColor: palette.muted,
+    titleSegments: [{text: title, color: builder.hoveredFoldId === foldId && !block.tone ? frame.surfaceColor ?? builder.surfaceColor : color,
+      ...(builder.hoveredFoldId === foldId ? {bold: true} : {})}],
+    open: block.expanded, bodyLines: [], renderBody(inner) {
+      const body = stripEventHeader(block.text.trimStart()).trim();
+      if (block.shell) pushToolBody(builder, block.id, block.rail, inner, receiptBody(jobNoticeBody(body)), block.bodyExpanded);
+      else pushPeerBody(builder, {id: block.id, body, expanded: block.bodyExpanded, color: palette.muted, frame: inner});
+    }});
 }

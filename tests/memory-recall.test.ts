@@ -115,6 +115,21 @@ test('a newer query cancels the one in flight; records already surfaced are not 
   } finally {await r.close();}
 });
 
+test('a board source excludes a stale selection without hiding unrelated memory', async () => {
+  const r = await rig('{"selected":["ship-day.md","tabs.md"]}');
+  try {
+    const prompt = [human('When do we ship the release?')];
+    const path = (await r.memory.list()).find(record => record.name === 'ship-day')!.filePath!;
+    r.recall.next('logox', prompt);
+    await settle();
+    assert.equal(r.recall.next('logox', prompt, [path]), undefined, 'the old result must not escape');
+    await settle();
+    assert.ok(!r.seen.at(-1)!.messages[0]!.text.includes('ship-day.md'));
+    const result = r.recall.next('logox', prompt, [path]);
+    assert.ok(result?.text.includes('Tabs.') && !result.text.includes('Ship on Fridays.'));
+  } finally {r.recall.dispose(); await r.close();}
+});
+
 test('an old record is offered with its age; a failed or empty selection adds nothing', async () => {
   const r = await rig('no json at all');
   try {

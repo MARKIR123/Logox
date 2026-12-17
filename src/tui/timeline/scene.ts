@@ -40,6 +40,7 @@ export interface SceneSegment {
   readonly separator?: true;
   readonly selectionKey?: string;
   readonly selectionOffset?: number;
+  readonly imageLink?: SceneAction;
 }
 
 export interface SceneAction {
@@ -73,6 +74,7 @@ export interface SceneAction {
   readonly value?: string;
   /** What a `copy_text` action copied, for its notice: `code`, `table`, `math` or `mermaid`. */
   readonly label?: string;
+  readonly imageNumber?: number;
   readonly noticeAction?: import('../../runtime/notices.js').NoticeAction;
 }
 
@@ -923,6 +925,8 @@ export function contentSpan(row: Pick<SceneRow, 'gutterCols' | 'text'>, cols?: n
 }
 
 export function hoveredCardAt(row: SceneRow | undefined, x: number): string | null {
+  const link = row?.hits?.find(hit => hit.action.imageNumber !== undefined && x >= hit.startCol && x < hit.endCol);
+  if (link) return link.action.foldId ?? null;
   if (row?.hover && x >= row.hover.startCol && x < row.hover.endCol) return row.hover.foldId;
   const hit = row?.controls?.some(item => x >= item.startCol && x < item.endCol) ? undefined : row?.hits?.find(item => x >= item.startCol && x < item.endCol);
   return hit && !hit.clickOnly && FOLD_KINDS.has(hit.action.kind) && hit.action.foldId ? hit.action.foldId : null;

@@ -11,13 +11,12 @@ import type {TaskModels} from '../actors/task-models.js';
 import {actorUsage, stageStatus, type StageStatusOptions} from '../application-status.js';
 import type {Config} from '../config/config.js';
 import type {StatusbarPreferences} from '../config/statusbar-preferences.js';
-import type {ContextManager} from '../context/manager.js';
+import type {ContextManager, RestoredHistory} from '../context/manager.js';
 import {turnUsageOf} from '../context/cost.js';
 import type {UsageLedger} from '../context/usage.js';
 import {GitStatusSource} from '../extensions/git-status.js';
 import type {PermissionEngine} from '../permissions/engine.js';
 import type {ProviderRegistry} from '../providers/registry.js';
-import {DIRECTOR_ID} from '../runtime/director-id.js';
 import type {RuntimeStore} from '../runtime/store.js';
 
 export interface SessionStatusDeps {
@@ -73,16 +72,16 @@ export function createSessionStatus(deps: SessionStatusDeps) {
     }
     return ready;
   }
-  // A resumed session shows its totals and context readings before any actor runs.
-  const meterRestore = Promise.all([DIRECTOR_ID, ...actors.list().map(item => item.id)].map(async ownerId => {
-    await configureMeter(ownerId);
-    await contexts.restoreReading({sessionId: session, ownerId});
-  })).then(bumpStatus).catch(() => {});
+  // Replay already has each owner's validated branch and round records. Don't start a second reader for the footer.
+  const readings: Promise<void>[] = [];
+  function restoreReading(ownerId: string, history: RestoredHistory) {
+    if (history.entries.length) readings.push(contexts.restoreReading({sessionId: session, ownerId}, history).then(bumpStatus).catch(() => {}));
+  }
   /** The one set of inputs every status reading (footer, pages, /ensemble usage) is computed from. */
   const options: StageStatusOptions = {sessionId: session, cwd, store, actors, registry, taskModels, contexts, permissions, config,
     subscriptions: () => subscriptionProviders, git: () => gitStatus.get()};
   return {
-    bumpStatus, refreshSubscriptions, configureMeter, meterRestore, options,
+    bumpStatus, refreshSubscriptions, configureMeter, restoreReading, meterRestore: () => Promise.all(readings), options,
     status: (ownerId: string) => stageStatus(options, ownerId),
     actorUsage: (ownerId: string) => actorUsage(options, ownerId),
     sessionUsageRecords: () => [...contexts.sessionMeters(session).values()].flatMap(meter => meter.usageRecords()),

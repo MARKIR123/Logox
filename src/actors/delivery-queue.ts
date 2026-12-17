@@ -130,9 +130,9 @@ export class DeliveryQueue {
         const text = human ? first.text : body;
         // The ledger stores exactly what the model saw (notice included) so resume reproduces it; the timeline strips the notice with `steeredText()`.
         const modelText = human ? steeredModelText(text) : text;
-        const images = human ? await loadReferencedImages(text, this.pastedImages) : undefined;
+        const images = human ? await loadReferencedImages(text, this.pastedImages, first.attachments) : undefined;
         await this.history.append({version: 1, sessionId: this.sessionId, ownerId, activityId, source, inputKind: kind,
-          ...(human ? {time: first.time} : {}), ...(first.notice ? {notice: first.notice} : {}),
+          ...(human ? {time: first.time, attachments: first.attachments} : {}), ...(first.notice ? {notice: first.notice} : {}),
           role: 'user', text: modelText, message: images ? {role: 'user', text: modelText, images} : {role: 'user', text: modelText}, deliveryIds: group.map(item => item.id)});
         messages.push(inputMessage(modelText, {ownerId, source, inputKind: kind}, images));
         // A targeted notification was already drawn by injectTaskMessage at admission.

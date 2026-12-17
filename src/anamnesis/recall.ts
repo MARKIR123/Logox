@@ -67,7 +67,7 @@ export function recallSection(record: MemoryRecord, mtimeMs: number, now: number
   return ['## ' + path + ' (' + record.type + ', saved ' + age(days) + ')', ...days > 1 ? [recallStaleNote(days)] : [], body, ...cut ? [recallTruncatedNote(path)] : []].join('\n');
 }
 
-interface Pending {readonly index: number; readonly controller: AbortController; result?: RuntimeContextMessage | null}
+interface Pending {readonly index: number; readonly excluded: string; readonly controller: AbortController; result?: RuntimeContextMessage | null}
 export interface RecallDeps {
   readonly memory: Pick<MemoryStore, 'list'>;
   readonly model: () => Promise<ResolvedModel>;
@@ -85,16 +85,19 @@ export class MemoryRecall {
    * message until the history holds it (the kernel stores what it sends, and other callers may assemble without sending), never for a query the
    * history already answered, and nothing once the session budget is spent.
    */
-  next(owner: string, entries: readonly HistoryEntry[]): RuntimeContextMessage | undefined {
+  next(owner: string, entries: readonly HistoryEntry[], boardPaths: readonly string[] = []): RuntimeContextMessage | undefined {
     const query = recallQuery(entries);
+    // A topic can be added or redirected while selection is in flight. Never emit a second copy from that stale selection.
+    const excluded = JSON.stringify(boardPaths);
     let current = this.pending.get(owner);
-    if (current && current.index !== query?.index) {current.controller.abort(); this.pending.delete(owner); current = undefined;}
+    if (current && (current.index !== query?.index || current.excluded !== excluded)) {current.controller.abort(); this.pending.delete(owner); current = undefined;}
     if (!query) return undefined;
     const surfaced = surfacedMemory(entries);
     if (surfaced.answered.has(query.index)) return undefined;
     if (!current) {
       if (surfaced.bytes >= RECALL_SESSION_BYTES) return undefined;
-      const started: Pending = {index: query.index, controller: new AbortController()};
+      for (const path of boardPaths) surfaced.paths.add(path);
+      const started: Pending = {index: query.index, excluded, controller: new AbortController()};
       this.pending.set(owner, started);
       void this.select(query, surfaced.paths, started.controller.signal).then(result => {started.result = result;}, () => {started.result = null;});
       return undefined;

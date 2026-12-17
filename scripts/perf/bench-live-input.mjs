@@ -1,4 +1,4 @@
-// Offline, real terminal compositor. Build first, then run npm run perf:live [-- --stress --theater --quick --long --background].
+// Offline, real terminal compositor. Build first, then run npm run perf:live [-- --stress --theater --quick --long --background --workers].
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -17,6 +17,8 @@ import {buildStageRows} from '../../dist/src/tui/timeline/stage.js';
 import {TerminalScreen} from '../../dist/tests/terminal-screen.js';
 import {createIsolatedEnv, MockInput, percentile, populateTimelineStore, summarize} from './utils.mjs';
 
+// Compare thinking alone with two visible actor cards: one drafting arguments, one updating a Script.
+const workers = process.argv.includes('--workers');
 const theater = process.argv.includes('--theater');
 const background = process.argv.includes('--background');
 const quick = process.argv.includes('--quick');
@@ -119,7 +121,7 @@ async function run(history, streams, kibPerSec) {
   const stageMs = [], record = perf.recordRender;
   let lastSnapshot, repeated = 0, reusedStream = 0;
   const present = TerminalPlane.prototype.present;
-  let streamPresents = 0, otherPresents = 0;
+  let streamPresents = 0, otherPresents = 0, activeFrames = 0;
   const observe = entries => {for (const e of entries) gc.push({start: e.startTime, ms: e.duration, major: e.detail.kind === constants.NODE_PERFORMANCE_GC_MAJOR});};
   const observer = new PerformanceObserver(list => observe(list.getEntries()));
   const oldLog = process.env.LOGOX_PERF_FILE;
@@ -146,12 +148,23 @@ async function run(history, streams, kibPerSec) {
       return rows;
     }, columns - 3);
     assert.ok(loaded.rows >= history);
-    const live = ['logox', 'techne', 'kalon', 'aletheia'].slice(0, streams).map((ownerId, i) => {
-      if (hidden) hiddenIds.push(hidden.store.message(hidden.sessionId, ownerId, 'assistant', 'Live: '));
+    const owners = workers ? ['logox', 'techne', 'aletheia'] : ['logox', 'techne', 'kalon', 'aletheia'];
+    const live = owners.slice(0, streams).map((ownerId, i) => {
+      if (hidden) hiddenIds.push(hidden.store.message(hidden.sessionId, ownerId, 'assistant', workers ? '' : 'Live: '));
       const activityId = 'live-' + ownerId;
       store.activities.create({sessionId, ownerId, activityId, kind: i ? 'actor' : 'director',
         status: 'running', title: 'Live ' + ownerId, stage: 'Replying', detail: '',
         ...(i ? {parentActivityId: 'live-logox', rootActivityId: 'live-logox', batchId: 'live-batch', inputKind: 'director'} : {inputKind: 'human'})});
+      if (workers) {
+        store.message(sessionId, ownerId, 'user', 'Inspect active worker ' + ownerId, {activityId, inputKind: i ? 'director' : 'human'});
+        const tool = i === 2, call = {id: 'worker-call', name: 'Script', arguments: JSON.stringify({description: 'Inspect live changes', code: 'return 1'})};
+        const step = {title: tool ? 'Script' : 'Thinking', state: 'running', elapsedMs: 0, runningSince: Date.now(),
+          ...(tool ? {call, callId: call.id} : {groupId: activityId})};
+        const text = tool ? 'Script\n' + call.arguments : 'Inspecting history. ';
+        if (hidden) hidden.store.updateMessage(hiddenIds[i], {text});
+        const id = store.message(sessionId, ownerId, tool ? 'notice' : 'assistant', text, {activityId, kind: tool ? 'tool' : 'thinking', step});
+        return {id, text, step};
+      }
       return {id: store.message(sessionId, ownerId, 'assistant', 'Live: ', {activityId}), text: 'Live: '};
     });
     instance = renderTerminal(createElement(ApplicationStage, {application: app}), {
@@ -165,6 +178,7 @@ async function run(history, streams, kibPerSec) {
     global.gc?.();
     const heap = process.memoryUsage().heapUsed;
     TerminalPlane.prototype.present = function (frame) {
+      if (workers && streams === 3 && frame.rows.filter(row => row.animation?.active || row.animation?.step?.state === 'running').length >= 3) activeFrames++;
       if (frame.streaming) streamPresents++;
       else otherPresents++;
       return present.call(this, frame);
@@ -196,6 +210,12 @@ async function run(history, streams, kibPerSec) {
       ...live.map(async (stream, index) => {
         for (let n = 0; n < chunks; n++) {
           await waitUntil(start + n * 1000 / 150 + index);
+          if (workers && index > 0) {
+            if (index === 1 && n % 38 === 0) store.updateMessage(stream.id, {step: {...stream.step, drafting: {tool: 'Write', chars: n * 10}}});
+            if (index === 2 && n % 15 === 0) store.updateMessage(stream.id, {step: {...stream.step, script: [{wave: 0, state: 'running', elapsedMs: n * 6,
+              call: {name: 'Read', id: 'read', arguments: '{"file_path":"file.ts"}'}, text: ''}]}});
+            continue;
+          }
           const piece = stress && n % 20 === 19 ? '\n' : pieces[(n + index) % pieces.length];
           stream.text += piece;
           store.appendMessage(stream.id, piece);
@@ -240,7 +260,8 @@ async function run(history, streams, kibPerSec) {
     assert.ok(stage.count && plane.count, 'Missing timeline or compositor measurements');
     assert.equal(stage.count, stageMs.length);
     assert.equal(perch.count > 0, theater, 'Theater visibility did not match the requested scenario');
-    return {history, streams, backgroundStreams: hiddenIds.length, attentionUpdates, loaded, builds, chunks, theater, kibPerSec, elapsedMs: round(end - start), ...samples, writes,
+    if (workers && streams === 3) assert.ok(activeFrames > 1, 'Both workers and thinking must animate together');
+    return {history, streams, ...(workers && {activeFrames}), backgroundStreams: hiddenIds.length, attentionUpdates, loaded, builds, chunks, theater, kibPerSec, elapsedMs: round(end - start), ...samples, writes,
       gc: {...distribution(pauses.map(e => e.ms)), major: pauses.filter(e => e.major).length},
       loopP99: round(loop.percentile(99) / 1e6), loopMax: round(loop.max / 1e6),
       stage: {...stage, repeated, reusedStream}, stageLatency: distribution(stageMs), plane: {...plane, streamPresents, otherPresents}, perch, heapDeltaMiB};
@@ -262,7 +283,7 @@ async function run(history, streams, kibPerSec) {
   }
 }
 
-const scenarios = long ? [[100000, 4, 0], [100000, 4, 256]]
+const scenarios = workers ? [[15000, 1, 0], [15000, 3, 0]] : long ? [[100000, 4, 0], [100000, 4, 256]]
   : stress ? [[5000, 4, 0], [5000, 4, 256]] : [[80, 1, 0], [80, 4, 0], [5000, 1, 0], [5000, 4, 0]];
 for (const [history, streams, kibPerSec] of scenarios) {
   console.error('Live input' + (theater ? ' (half-block theater)' : '') + ': ' + history + ' rows, ' + streams + ' streams, ' + (kibPerSec ? kibPerSec + ' KiB/s' : 'immediate writes'));

@@ -18,6 +18,16 @@ function sample(): Plan {
 }
 const ids = (plan: Plan) => plan.nodes.map(node => node.id);
 
+test('deriving a busy sidebar indexes work once rather than scanning the session for each node', () => {
+  const plan = sample();
+  let reads = 0;
+  const work = Array.from({length: 128}, (_, i) => ({get id() {reads++; return 'w' + i;}, status: 'running', startedAt: i}));
+  const nodes = work.map((_, i) => ({...plan.nodes[0]!, id: String(i + 1), links: [{activityId: 'w' + i}]}));
+  const result = derivePlan({...plan, nodes}, work);
+  assert.equal(result.nodes.at(-1)?.runningSince, 127);
+  assert.ok(reads <= 8 * work.length, 'work id accesses: ' + reads);
+});
+
 test('ids are assigned by the runtime in document order and never exceed three levels', () => {
   const plan = sample();
   assert.deepEqual(ids(plan), ['1', '1.1', '1.2', '1.2.1', '2']);

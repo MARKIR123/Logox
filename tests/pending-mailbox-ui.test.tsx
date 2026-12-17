@@ -70,7 +70,7 @@ test('the Inbox rule carries the title and Send all (from two items); inbox rows
     assert.match(f.output.lines[r]!, /^\S+ Techne · report · Fix the parser\s+Send now\s*$/u, 'the header of the released block, as in the timeline');
     assert.match(f.output.lines[m]!, /^\S+ Kalon · message · heads up\s+Send now\s*$/u);
     assert.doesNotMatch(f.output.lines[r]!, /×/); assert.doesNotMatch(f.output.lines[m]!, /×/);
-    assert.match(f.output.lines[q]!, /^❯ my queued message\s+Queued · Send now\s+×$/u, 'the user\'s row keeps its controls; folded and not hovered it shows no fold mark');
+    assert.match(f.output.lines[q]!, /^❯ my queued message\s+Queued · Send now\s+Edit$/u, 'the user\'s row keeps its controls; folded and not hovered it shows no fold mark');
   } finally {await f.close();}
 });
 
@@ -108,7 +108,7 @@ test('a row click unfolds it in place like the released block in the timeline: t
   } finally {await f.close();}
 });
 
-test('a queued message unfolds to its full text and keeps Send now and Discard on its row', {timeout: 10000}, async () => {
+test('a queued message unfolds to its full text and keeps Send now and Edit on its row', {timeout: 10000}, async () => {
   const f = await fixture([], 30, ['first line of the queued text\nsecond line hidden when folded']);
   try {
     assert.equal(f.output.lines.filter(line => line.includes('second line hidden')).length, 1, 'folded: one flattened row');
@@ -146,11 +146,14 @@ test('the open list covers the timeline: the timeline keeps its place instead of
   const f = await fixture([item('r1', {bodies: [bullets(30, 'report')]})], 30);
   try {
     f.store.message('s', 'logox', 'assistant', bullets(60, 'timeline'), {activityId: 'run'}); await f.flush();
-    const before = f.output.lines.slice(2, 4).join('\n');
+    // The visible viewport shrinks under the list, so its scrollbar thumb can change independently of the text.
+    const topRows = () => f.output.lines.slice(2, 4).map(line => line.replace(/[│┃]$/, ''));
+    const before = topRows();
+    assert.ok(before.every(line => line.includes('timeline ')));
     assert.ok(f.row('timeline 60') >= 0, 'following the end');
     await f.click(8, f.row('Techne · '));
     assert.ok(f.row('report 1 ') >= 0);
-    assert.equal(f.output.lines.slice(2, 4).join('\n'), before, 'the top of the timeline did not move');
+    assert.deepEqual(topRows(), before, 'the top of the timeline did not move');
     assert.equal(f.row('timeline 60'), -1, 'its bottom is covered');
     await f.click(8, f.row('Techne · '));
     assert.ok(f.row('timeline 60') >= 0, 'folded: the end shows again');
@@ -231,11 +234,11 @@ test('pure layout: the list takes the rule plus up to five lines; the rule stays
 
 test('a queued row folds like a mailbox row: hover lights the title and shows the mark, a click anywhere on it toggles, open it carries the band; its controls never toggle', () => {
   const entries = pendingEntries([{id: 'q1', time: 1, ownerId: 'logox', text: 'first line of it\nsecond line of it'}], []);
-  const base = {entries, width: 80, currentView: 'logox', roles: cast, hover: null as {id: string; control: 'open' | 'send' | 'discard'} | null, windowColor: '#88aaff', status: 'x', summaries: new Map<string, string>(), open: new Set<string>()};
+  const base = {entries, width: 80, currentView: 'logox', roles: cast, hover: null as {id: string; control: 'open' | 'send' | 'edit'} | null, windowColor: '#88aaff', status: 'x', summaries: new Map<string, string>(), open: new Set<string>()};
   const text = (line: {segments: readonly {text: string}[]}) => line.segments.map(segment => segment.text).join('');
   const folded = pendingList(base).lines;
   assert.equal(folded.length, 1);
-  assert.match(text(folded[0]!), /^❯ first line of it ↵ second line of it\s+Queued · Send now {2}×$/u, 'no name, the title flattened, no mark at rest');
+  assert.match(text(folded[0]!), /^❯ first line of it ↵ second line of it\s+Queued · Send now {2}Edit$/u, 'no name, the title flattened, no mark at rest');
   assert.ok(!text(folded[0]!).includes('▸'));
   const title = (line: typeof folded[0]) => line!.segments.find(segment => segment.text.includes('first line'))!;
   const restColor = title(folded[0]!).color;
@@ -249,11 +252,11 @@ test('a queued row folds like a mailbox row: hover lights the title and shows th
   assert.ok(open.every(line => line.segments.some(segment => segment.bg)), 'every line carries the expanded band');
   assert.deepEqual(open.slice(1).map(line => line.hits), [[{x0: 0, x1: 80, control: 'open', id: 'q1'}], [{x0: 0, x1: 80, control: 'open', id: 'q1'}]], 'a body line toggles at every column');
   const hits = folded[0]!.hits;
-  const send = hits.find(hit => hit.control === 'send')!, discard = hits.find(hit => hit.control === 'discard')!;
-  assert.ok(send && discard && send.x1 <= discard.x0);
+  const send = hits.find(hit => hit.control === 'send')!, edit = hits.find(hit => hit.control === 'edit')!;
+  assert.ok(send && edit && send.x1 <= edit.x0);
   assert.deepEqual(hits.filter(hit => hit.control === 'open').map(hit => hit.x0), [0, send.x1], 'text, badge and the gap between the controls toggle');
   const covered = Array.from({length: 80}, (_, x) => hits.find(hit => x >= hit.x0 && x < hit.x1)?.control);
-  assert.ok(covered.slice(0, send.x0).every(control => control === 'open') && covered[send.x0] === 'send' && covered[discard.x0] === 'discard');
+  assert.ok(covered.slice(0, send.x0).every(control => control === 'open') && covered[send.x0] === 'send' && covered[edit.x0] === 'edit');
   // Narrow: the controls drop first; the fold mark's two cells stay.
   const narrow = pendingList({...base, width: 12, hover: {id: 'q1', control: 'open'}}).lines[0]!;
   assert.match(text(narrow), / ▸\s*$/u, 'the mark survives the narrow width');

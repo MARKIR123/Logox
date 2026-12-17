@@ -98,7 +98,7 @@ interface SchemaError {readonly text: string; readonly plain?: true}
 async function validateBatch(run: AgentRun, ready: ReadyRequest, calls: readonly ToolCall[], nested = false): Promise<Map<string, SchemaError>> {
   const {options} = run;
   const schemaErrors = new Map<string, SchemaError>();
-  const current = options.requestBase ? await options.requestBase(run.context, {capabilities: ready.assembly.capabilities, history: run.messages}) : ready.instruction;
+  const current = options.requestBase ? await options.requestBase(run.context, {capabilities: ready.assembly.capabilities, history: run.messages, validationOnly: true}) : ready.instruction;
   for (const call of calls) {
     if (nested && current.refuseTools) {schemaErrors.set(call.id, {text: current.refuseTools}); continue;}
     const canonical = canonicalToolName(call.name);

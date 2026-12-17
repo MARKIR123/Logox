@@ -259,6 +259,21 @@ export function teamMembers(events: readonly TeamEvent[]): string[] {
 /** Whether a member took part in an event (as the sender, a recipient, or the dispatcher of a worker). */
 export const involves = (event: TeamEvent, member: string): boolean => event.from === member || event.to.includes(member) || event.dispatcher === member;
 
+/** Sidebar and team events depend on message membership, conversations and swarms, not
+ * running tool internals or thinking text. Check the entire delta even after skipped publications. */
+export function sameTeamInputs(before: RuntimeSnapshot, after: RuntimeSnapshot): boolean {
+  if (before.activities !== after.activities || before.interactions !== after.interactions || before.messages.length !== after.messages.length) return false;
+  if (before.messages === after.messages) return true;
+  for (let i = 0; i < before.messages.length; i++) {
+    const a = before.messages[i]!, b = after.messages[i]!;
+    if (a === b) continue;
+    if (a.id !== b.id || a.time !== b.time || a.sessionId !== b.sessionId || a.activityId !== b.activityId || a.ownerId !== b.ownerId ||
+        a.kind !== b.kind || a.role !== b.role || (a.kind !== 'tool' && a.kind !== 'thinking') || a.step?.swarm !== b.step?.swarm ||
+        a.step?.state !== 'running' || b.step?.state !== 'running') return false;
+  }
+  return true;
+}
+
 /**
  * Memoises the projection: the same events (the same array) while the store revision, the session and the pending deliveries are unchanged, and also while
  * a new revision projects to an identical list, so a view that lays the stream out again only when it changes never does for an unrelated store change.

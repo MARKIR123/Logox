@@ -2,6 +2,7 @@
 // drafts, card focus, window switching, scrolling, steering and the two-level Esc stop. It reads `App` state through the
 // per-render `ShellContext` and calls back into `App`'s setters; the branch order below is the original priority order.
 import {demoActorFoldId, demoQuestionFoldId, demoSampleFoldIds, isFoldRow} from '../timeline/fold-id.js';
+import {perf} from '../../runtime/perf.js';
 import {useInput} from 'ink';
 import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import {inputKind} from '../../runtime/provenance.js';
@@ -12,13 +13,12 @@ import {uiSettings} from '../../config/ui-settings.js';
 import {approvalModel, optionIndex} from '../interactions/approval-view.js';
 import {reduceResponse} from '../interactions/response-draft.js';
 import {completionQuery} from '../commands/completion.js';
-import {pastedImageDir} from '../../kernel/scratchpad.js';
 import {copyToClipboard, pasteClipboard} from '../terminal/clipboard.js';
 import type {SceneRow} from '../timeline/scene.js';
 import {stageFoldIds, stageFoldOpen} from '../timeline/stage.js';
 import {imagePathAt} from '../timeline/image-thumb.js';
 import {activateImage} from '../timeline/timeline-click.js';
-import {draftSelection, emptyDraft, erase, graphemes, insert, move, moveToLineEdge, moveVertical, moveWord, navigateDraft, removeDraftSelection, selectedText} from './editor.js';
+import {draftSelection, emptyDraft, erase, insert, move, moveToLineEdge, moveVertical, moveWord, navigateDraft, removeDraftSelection, selectedText} from './editor.js';
 import type {ShellContext} from './shell-context.js';
 import {scrolledUp} from '../timeline/timeline-overlay.js';
 
@@ -35,6 +35,7 @@ const foldableDemoCards: readonly {id: string; owner?: ActorId}[] = [
 
 export function useKeyboard(ctx: ShellContext): void {
   useInput((input, key) => {
+    if (perf.active) perf.recordRender('input_key', 0);
     const {query, focus, close, scroll, activeDraft, activities, activity, actorNameOf, cancelledInputs, cardCursor, changeResponse, choosePermission, clearSelection,
       closing, commitAnswer, complete, composerExpanded, confirmScenePermission, confirmSceneStyle, currentView, demoScene, detailMax,
       draft, latestDrafts, edit, editableComposer, editingCustom, escArmedUntil, exitDeadline, flash, focusedStop, foldActivityId, freeAnswer,
@@ -75,11 +76,11 @@ export function useKeyboard(ctx: ShellContext): void {
     if (ctx.handleInboxKey(key)) return;
     if (key.ctrl && input === 't') {steerInput(); return;}
     if (key.meta && input === 't' && !draft.text) {ctx.toggleNewestPending(); return;}
-    if (editableComposer && key.ctrl && input === 'a') {edit(current => ({text: current.text, cursor: graphemes(current.text).length, anchor: 0})); return;}
+    if (editableComposer && key.ctrl && input === 'a') {edit(current => ({...move(current, Infinity), anchor: 0})); return;}
     // Ctrl+V / Alt+V reads the clipboard itself: a screenshot becomes an `[Image #N]` tag that sends the image with the message, copied files
     // insert their paths. (Windows Terminal keeps Ctrl+V for its own paste, so Alt+V is the sure key there.)
     if (editableComposer && input === 'v' && (key.ctrl || key.meta) && !key.shift) {
-      pasteClipboard(pastedImageDir(process.cwd(), sessionId), text => edit(current => insert(current, text)), (text, tone) => flash(text, 2500, tone));
+      pasteClipboard(ctx.imageDir, (text, attachments) => edit(current => insert(current, text, attachments)), (text, tone) => flash(text, 2500, tone));
       return;
     }
     if (editableComposer && key.ctrl && input === 'x') {
@@ -94,7 +95,7 @@ export function useKeyboard(ctx: ShellContext): void {
         return removeDraftSelection({...current, anchor: edge});
       }); return;
     }
-    if (key.escape && editableComposer && draftSelection(activeDraft)) {edit(current => ({text: current.text, cursor: current.cursor})); return;}
+    if (key.escape && editableComposer && draftSelection(activeDraft)) {edit(current => move(current, 0)); return;}
     if (menuHeight && !key.ctrl && !key.meta && !key.shift) {
       if (key.upArrow || key.downArrow) {
         moveSuggestion(key.upArrow ? -1 : 1);
@@ -280,7 +281,7 @@ export function useKeyboard(ctx: ShellContext): void {
         cancelledInputs.current.add(running.activityId);
         onCancel(running.activityId, willRecall ? {recall: true} : undefined);
         if (others.length) escArmedUntil.current = Date.now() + ESC_STOP_WINDOW_MS;
-        setDraft(current => recall && !current.text ? insert(emptyDraft, original!.text) : current);
+        setDraft(current => recall && !current.text ? insert(emptyDraft, original!.text, original!.attachments) : current);
         if (others.length) flash(logoxStoppedNotice(names), ESC_STOP_WINDOW_MS, 'warning');
         else if (recall && currentDraftText) flash('■ Logox stopped · your current draft was kept; use Up for earlier input', 3500, 'warning');
         else flash(logoxStoppedNotice([]), 2000, 'warning');
@@ -406,17 +407,13 @@ export function useKeyboard(ctx: ShellContext): void {
       else if (draft.text.trim()) sendSceneInput();
       return;
     }
-    // Backspace right after an `[Image #N]` tag removes the whole tag.
-    if (key.backspace) { edit(current => {
-      const tag = draftSelection(current) ? null : /\[Image #\d+\]$/.exec(graphemes(current.text).slice(0, current.cursor).join(''));
-      return tag ? removeDraftSelection({...current, anchor: current.cursor - tag[0].length}) : erase(current, true);
-    }); return; }
+    if (key.backspace) { edit(current => erase(current, true)); return; }
     if (key.delete) { edit(current => erase(current, false)); return; }
     if (key.leftArrow || key.rightArrow) {
       const direction = key.leftArrow ? -1 : 1;
       edit(current => navigateDraft(current, value => {
         const range = draftSelection(value);
-        if (!key.shift && range) return {text: value.text, cursor: direction < 0 ? range.start : range.end};
+        if (!key.shift && range) return move(value, (direction < 0 ? range.start : range.end) - value.cursor);
         return key.ctrl || key.meta ? moveWord(value, direction) : move(value, direction);
       }, Boolean(key.shift))); return;
     }

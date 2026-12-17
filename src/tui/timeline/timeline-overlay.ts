@@ -6,6 +6,7 @@ import {accentFor} from '../appearance/accent.js';
 import {palette} from '../appearance/theme.js';
 import {displayWidth as stringWidth, safeText, segmenter as graphemes} from '../terminal/text.js';
 import {railCell, rowSegments} from './row-presentation.js';
+import {imageHits} from './image-links.js';
 import type {SceneRow, SceneSegment} from './scene.js';
 import {viewport, type Anchor, type Row} from './viewport.js';
 
@@ -59,7 +60,7 @@ function merge(parts: readonly SceneSegment[]): SceneSegment[] {
   for (const part of parts) {
     if (!part.text) continue;
     const last = out.at(-1);
-    if (last && last.color === part.color && last.bg === part.bg && last.bold === part.bold && last.italic === part.italic && last.underline === part.underline) out[out.length - 1] = {...last, text: last.text + part.text};
+    if (last && last.imageLink === part.imageLink && last.color === part.color && last.bg === part.bg && last.bold === part.bold && last.italic === part.italic && last.underline === part.underline) out[out.length - 1] = {...last, text: last.text + part.text};
     else out.push(part);
   }
   return out;
@@ -116,12 +117,32 @@ export function stickyIndex(rows: readonly Row[], start: number, active?: {speak
   while (end + 1 < rows.length && rows[end + 1]!.messageId === body) end++;
   return end >= start ? -1 : head;
 }
-/** The pinned message as one line of text: the body rows joined, whitespace collapsed. */
-function messageText(rows: readonly Row[], head: number): string {
+/** Preserve the original link identities through soft wraps, whitespace collapse and clipping. */
+function messageParts(rows: readonly Row[], head: number, room: number): SceneSegment[] {
+  if (room < 4) return [];
   const body = turnMessageId(rows[head]!.messageId);
-  const parts: string[] = [];
-  for (let i = head + 1; i < rows.length && rows[i]!.messageId === body && parts.length < 8; i++) parts.push(rows[i]!.text);
-  return safeText(parts.join(' ')).replace(/\s+/g, ' ').trim();
+  const parts: SceneSegment[] = [];
+  let space = false, used = 0;
+  for (let i = head + 1; i < rows.length && rows[i]!.messageId === body && i <= head + 8; i++) {
+    const row = rows[i] as SceneRow;
+    for (const part of row.segments ?? [{text: row.text}]) {
+      for (const {segment} of graphemes.segment(safeText(part.text))) {
+        if (/^\s+$/.test(segment)) {space = used > 0; continue;}
+        const cols = stringWidth(segment);
+        if (used + Number(space) + cols > room) {
+          if (used === room) parts.pop();
+          if (parts.at(-1)?.text === ' ') parts.pop();
+          return merge([...parts, {text: '…'}]);
+        }
+        if (space) parts.push({text: ' ', ...(part.imageLink && parts.at(-1)?.imageLink === part.imageLink ? {imageLink: part.imageLink} : {})});
+        used += Number(space) + cols;
+        space = false;
+        parts.push(part.imageLink ? {text: segment, imageLink: part.imageLink} : {text: segment});
+      }
+    }
+    if (!row.softWrap) space = used > 0;
+  }
+  return merge(parts);
 }
 function stickyRow(rows: readonly Row[], head: number, width: number, speaker?: SceneRow): Row {
   const header = rows[head] as SceneRow;
@@ -137,18 +158,13 @@ function stickyRow(rows: readonly Row[], head: number, width: number, speaker?: 
   const tag = actor && glyph && glyph !== '❯' && glyph !== '»'
     ? [glyph + ' ' + actor.text.trim(), glyph].find(value => stringWidth(value) + 28 <= dockRoom) : undefined;
   const tagWidth = tag ? stringWidth(tag) + 2 : 0;
+  const room = width - widthOf(name) - stringWidth(railCell(header).text) - 2 - tagWidth - (hint ? stringWidth(hint) + 2 : 0);
+  const preview = messageParts(rows, head, room);
   const paint = (level: number): readonly SceneSegment[] => {
     const bg = mixHex(tint, palette.bg, 0.1 + 0.12 * level);
     const lead = [railCell(header), ...name].map(segment => ({...segment, bg}));
-    const room = width - widthOf(lead) - 2 - tagWidth - (hint ? stringWidth(hint) + 2 : 0);
-    let text = messageText(rows, head);
-    if (room < 4) text = '';
-    else if (stringWidth(text) > room) {
-      let clipped = '';
-      for (const {segment} of graphemes.segment(text)) {if (stringWidth(clipped + segment) > room - 1) break; clipped += segment;}
-      text = clipped.replace(/\s+$/, '') + '…';
-    }
-    const body: SceneSegment[] = text ? [{text: '  ', bg}, {text, color: mixHex(palette.fg, bg, 0.7 + 0.3 * level), bg}] : [];
+    const body: SceneSegment[] = preview.length ? [{text: '  ', bg}, ...preview.map(part => ({...part, bg,
+      color: part.imageLink ? palette.link : mixHex(palette.fg, bg, 0.7 + 0.3 * level)}))] : [];
     const used = widthOf(lead) + widthOf(body);
     const tail: SceneSegment[] = [];
     if (tag) tail.push({text: tag, color: actor?.color ?? speaker!.railColor, bg, bold: true}, {text: '  ', bg});
@@ -157,10 +173,11 @@ function stickyRow(rows: readonly Row[], head: number, width: number, speaker?: 
     }
     return merge([...lead, ...body, {text: ' '.repeat(Math.max(0, width - used - widthOf(tail))), bg}, ...tail]);
   };
+  const segments = paint(0);
   return {
     messageId: STICKY_ID, line: 0, text: '', railColor: '', gutterCols: 0, softWrap: false, noSelect: true, tone: 'body',
-    segments: paint(0), hover: {foldId: STICKY_ID, startCol: 0, endCol: width},
-    hits: [{startCol: 0, endCol: width, action: {kind: 'jump_message', value: header.messageId}}],
+    segments, hover: {foldId: STICKY_ID, startCol: 0, endCol: width},
+    hits: [...imageHits(segments), {startCol: 0, endCol: width, action: {kind: 'jump_message', value: header.messageId}}],
     glow: {id: STICKY_ID, fadeMs: NAV_FADE_MS, paint},
   } as SceneRow;
 }
