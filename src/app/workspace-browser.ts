@@ -1,5 +1,4 @@
 import {isWorking} from '../runtime/activity-status.js';
-import {resolve} from 'node:path';
 import type {WorkspaceSessionSummary} from '../host/contracts.js';
 import type {WorkspaceHub} from '../host/workspace-hub.js';
 import type {SessionApplication} from '../project-host.js';
@@ -96,13 +95,14 @@ export async function openWorkspaceBrowser(options: BrowserOptions) {
     signal.addEventListener('abort', hub.subscribe(refresh), {once: true});
   }, async value => {
     const item = picker().items.find(row => row.id === value);
-    if (item?.session?.workspaceKey) await options.open(item.session.workspaceKey, item.detail);
+    const key = item?.session?.workspaceKey;
+    if (key) await options.open(key, item.detail ?? hub.blankSession(key)?.id);
     return {};
   }, {
     previewWorkspace,
     async addWorkspace(path) {
       assertCurrent();
-      const entry = await hub.addWorkspace(resolve(source.projectRoot, path));
+      const entry = await hub.addWorkspace(path);
       surfaces.refreshWorkspaces(picker().id, snapshot(), update);
       return entry;
     },

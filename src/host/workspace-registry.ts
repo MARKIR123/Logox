@@ -1,9 +1,9 @@
 import {homedir} from 'node:os';
-import {basename, isAbsolute, join} from 'node:path';
+import {basename, join} from 'node:path';
 import {readdir, readFile, stat} from 'node:fs/promises';
 import {z} from 'zod';
 import {StateFile} from '../config/model-preferences.js';
-import {canonicalPath, normalizeForHash, samePath, workspaceDataDir, workspaceKeyFor, projectKey} from '../config/project-data.js';
+import {canonicalPath, isWorkspacePath, normalizeForHash, samePath, workspaceDataDir, workspaceKeyFor, projectKey} from '../config/project-data.js';
 import {workspaceEntrySchema, WorkspaceHubError, type WorkspaceEntry} from './contracts.js';
 
 const registryFile = z.strictObject({
@@ -16,7 +16,7 @@ export async function recover(data: string, signal?: AbortSignal): Promise<strin
   async function field(file: string, name: string) {
     try {
       const path = JSON.parse(await readFile(file, {encoding: 'utf8', signal}))[name];
-      if (typeof path === 'string' && isAbsolute(path)) return path;
+      if (typeof path === 'string' && isWorkspacePath(path)) return path;
     } catch {signal?.throwIfAborted();}
     return undefined;
   }
@@ -69,6 +69,7 @@ export class WorkspaceRegistry {
   }
 
   async register(input: string, opts: {name?: string; touch?: boolean; historyKey?: string} = {}): Promise<WorkspaceEntry> {
+    if (!isWorkspacePath(input)) throw new Error('Workspace path must be absolute, including the drive or network share on Windows.');
     const path = await canonicalPath(input);
     if (!(await stat(path)).isDirectory()) throw new WorkspaceHubError('WORKSPACE_MISSING', 'Not a project directory: ' + path);
     return this.update(async entries => {

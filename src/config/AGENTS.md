@@ -6,6 +6,8 @@
 - **Design rationale**: [docs/USAGE.md](../../docs/USAGE.md) (load order, keys); [docs/COLORS.md](../../docs/COLORS.md) (theme files and tokens); [docs/modules/task-models.md](../../docs/modules/task-models.md) (model selection).
 
 ## 2. Start Here
+Workspace registration checks `project-data.ts:isWorkspacePath()` before resolving the directory. On Windows include the drive or network share.
+
 | If you need to... | Start at | Then check |
 |---|---|---|
 | Resolve project identity and allocate a collision-safe workspace folder | `project-data.ts:canonicalPath()`, `project-data.ts:workspaceKeyFor()` | Pass `project-data.ts:workspaceDataDir()` through the host and config. See `tests/workspace-key.test.ts`. |

@@ -2,7 +2,13 @@ import {createHash} from 'node:crypto';
 import {realpathSync} from 'node:fs';
 import {realpath} from 'node:fs/promises';
 import {homedir} from 'node:os';
-import {join, resolve, win32} from 'node:path';
+import {isAbsolute, join, resolve, win32} from 'node:path';
+
+/** On Windows a rooted path without a drive still depends on the caller's current drive. */
+export function isWorkspacePath(input: string): boolean {
+  if (process.platform !== 'win32') return isAbsolute(input);
+  return /^(?:[a-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)/i.test(input);
+}
 
 function normalized(path: string): string {
   if (process.platform !== 'win32') return resolve(path);

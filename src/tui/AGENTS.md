@@ -6,6 +6,8 @@
 - **Design rationale**: [docs/UI-SPEC.md](../../docs/UI-SPEC.md); [docs/modules/README.md](../../docs/modules/README.md); every UI change follows the interface principles in [docs/DESIGN-PRINCIPLES.md](../../docs/DESIGN-PRINCIPLES.md#界面与交互).
 
 ## 2. Start Here
+Foreground title changes use `terminal/title.ts:setTerminalTitle()` from `application.tsx:ApplicationStage()`. Reset OSC 0 on unmount.
+
 | If you need to... | Start at | Then check |
 |---|---|---|
 | Trace application wiring, windows, focus, Queue/Steer | `app.tsx`, `application.tsx` | `input/input-delivery.ts`, `input/shell-context.ts:ShellContext` |

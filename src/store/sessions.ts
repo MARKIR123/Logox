@@ -21,6 +21,13 @@ type IndexedJournal = {sessionId: string; ownerId: string; created: number; upda
 export type SessionInfo = z.infer<typeof metadataSchema>;
 export interface SessionLease {release(): Promise<void>}
 function key(id: string): string {return createHash('sha256').update(id).digest('hex');}
+const graphemes = new Intl.Segmenter(undefined, {granularity: 'grapheme'});
+function rawTitle(text: string): string {
+  const clean = text.replace(/\s+/g, ' ');
+  if (clean.length <= 100) return clean;
+  const last = graphemes.segment(clean).containing(99)!;
+  return clean.slice(0, last.index + last.segment.length === 100 ? 100 : last.index);
+}
 async function readOptional(path: string): Promise<string | undefined> {
   try {return await readFile(path, 'utf8');}
   catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error;}
@@ -176,7 +183,7 @@ export class SessionManager {
           record ??= {sessionId: entry.sessionId, ownerId: entry.ownerId, created: entry.time ?? info.birthtimeMs,
             updated: info.mtimeMs, submitted: false, uncertain: false};
           if (entry.role === 'user') {
-            record.submitted = true; record.title = entry.text.replace(/\s+/g, ' ').slice(0, 100); break;
+            record.submitted = true; record.title = rawTitle(entry.text); break;
           }
         }
         if (preview && info.size > PREVIEW_BYTES && !record?.submitted) {
@@ -240,7 +247,7 @@ export class SessionManager {
     this.assertWritable();
     await withFileLock(this.metadataPath(id), async () => {
       const previous = await this.info(id), now = Date.now();
-      const summary = title?.replace(/\s+/g, ' ').slice(0, 100);
+      const summary = title && rawTitle(title);
       const keep = previous?.title && (previous.title !== 'New session' || (previous.titleSource ?? 'raw') !== 'raw');
       await atomicWrite(this.metadataPath(id), Buffer.from(JSON.stringify({version: 1, id, project: this.project,
         created: previous?.created ?? now, updated: now, title: keep ? previous.title : summary || 'New session',

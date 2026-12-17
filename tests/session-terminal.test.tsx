@@ -17,6 +17,7 @@ import {sessionLayout} from '../src/tui/panels/session-picker-layout.js';
 import {planSplitPane} from '../src/tui/components/split-pane.js';
 import {MouseHost, type SgrMouseEvent} from '../src/tui/terminal/mouse.js';
 import {palette} from '../src/tui/appearance/theme.js';
+import {setTerminalTitle} from '../src/tui/terminal/title.js';
 import {displayWidth} from '../src/tui/terminal/text.js';
 import {projectDataDir} from '../src/config/project-data.js';
 import {loadTerminalExtensions} from '../src/terminal-extensions.js';
@@ -729,6 +730,74 @@ test('a screen handoff enters once on the first mount and restores only on the l
   } finally {await f.cleanup();}
 });
 
+test('OSC 0 strips controls, preserves complete graphemes and skips redirected output', () => {
+  const output = new TerminalScreen(), raw: string[] = [];
+  const plane = {writeRaw(text: string) {raw.push(text);}};
+  setTerminalTitle('A\x00\x07\x1b\x7f\x9b\x9cB\nC', output, plane);
+  setTerminalTitle('Temporary session · abc01234', output, plane);
+  setTerminalTitle('中'.repeat(27) + '👩‍💻' + '中文', output, plane);
+  output.isTTY = false;
+  setTerminalTitle('Ignored', output, plane);
+  assert.deepEqual(raw, ['\x1b]0;AB C — Logox\x07', '\x1b]0;Logox\x07', '\x1b]0;' + '中'.repeat(27) + '… — Logox\x07']);
+  assert.equal(output.text, '');
+  output.destroy();
+});
+
+test('terminal titles follow the foreground writer across rename and switch, then reset', async t => {
+  const f = await fixture(), {app} = f;
+  t.after(f.cleanup);
+  const input = new Input(), output = new TerminalScreen();
+  const titles = () => [...output.text.matchAll(/\x1b\]0;([^\x07]*)\x07/g)].map(match => match[1]);
+  let instance!: ReturnType<typeof renderTerminal>;
+  await act(async () => {instance = renderTerminal(<ApplicationStage application={app}/>, {stdout: output, stdin: input,
+    stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false});});
+  try {
+    await act(async () => {
+      await app.submit('/rename');
+      await app.surfaces.choose(picker(app).id, 'First');
+    });
+    await act(async () => app.submit('/new'));
+    await act(async () => app.submit('/resume first'));
+    assert.deepEqual(titles(), ['Logox', 'First — Logox', 'Logox', 'First — Logox']);
+  } finally {
+    await act(async () => {instance.unmount();});
+    await instance.waitUntilExit();
+    input.destroy(); output.destroy();
+  }
+  assert.equal(titles().at(-1), 'Logox');
+});
+
+test('browser New session reuses a live blank writer but preserves drafts and explicit creation', async t => {
+  const f = await fixture(), {app} = f;
+  t.after(f.cleanup);
+  const hub = app.workspaceHub!, key = app.getSessionSnapshot().workspaceKey;
+  const create = async () => {
+    await app.submit('/resume');
+    const surface = picker(app);
+    await app.surfaces.choose(surface.id, surface.items.find(row => row.session?.state === 'new')!.id);
+    return app.sessionId;
+  };
+  assert.equal(await create(), 'first');
+  assert.equal(await create(), 'first');
+  assert.equal([...hub.applications(key)].length, 1);
+  app.bindViews((_, id) => id === 'first', () => {}, () => {});
+  const next = await create();
+  assert.notEqual(next, 'first');
+  assert.equal(await create(), next);
+  assert.notEqual((await hub.createSession(key)).id, next);
+  await assert.rejects(hub.addWorkspace('relative/path'), /must be absolute/);
+});
+
+test('raw titles keep whole graphemes at the 100 character boundary', async t => {
+  const f = await fixture(), {app} = f;
+  t.after(f.cleanup);
+  const prefix = '中'.repeat(99);
+  await app.sessions.touch('joined', prefix + '👩‍💻');
+  assert.equal((await app.sessions.info('joined'))?.title, prefix);
+  await app.sessions.touch('combining', prefix + 'e\u0301');
+  assert.equal((await app.sessions.info('combining'))?.title, prefix);
+});
+
 test('/rename confirms an explicit title and keeps blank sessions temporary', async t => {
   const {app, cleanup, gate} = await fixture();
   t.after(cleanup);
@@ -793,6 +862,7 @@ test('the terminal opens left at 90 columns and edits live and cold titles in pl
     for (const key of ['新甲乙名', '\x1b[D', '\x1b[D', '\x1b[3~', '\x1b[C', '\x7f', '\x7f', '标题']) await press(key);
     await press('\r', () => item(app, 'first').label === '新标题');
     assert.match(output.lines[row]!, /❯ ★ 新标题/);
+    assert.ok(output.text.includes('\x1b]0;新标题 — Logox\x07'));
     assert.equal((await app.sessions.info('first'))?.titleSource, 'user');
 
     await act(async () => app.surfaces.previewWorkspace(picker(app).id, cold.key));

@@ -26,6 +26,15 @@ async function fixture(t: test.TestContext) {
   return {home, registry, catalog: new WorkspaceCatalog(registry), project, file: join(home, '.logox', 'workspaces.json')};
 }
 
+test('registration requires a fully qualified project path before filesystem lookup', async t => {
+  const {home, registry} = await fixture(t);
+  for (const input of ['', ' ', '.', 'relative/path', './bar', '../baz', '\\foo', 'C:foo']) {
+    await assert.rejects(registry.register(input), /Workspace path must be absolute/);
+  }
+  assert.deepEqual(await registry.read(), []);
+  assert.equal((await registry.register(home)).path, home);
+});
+
 test('locked registration deduplicates concurrent writes, reserves hidden keys and preserves invalid files', async t => {
   const {home, registry, catalog, project, file} = await fixture(t);
   const other = new WorkspaceRegistry(home);

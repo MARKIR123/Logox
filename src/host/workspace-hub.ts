@@ -447,6 +447,20 @@ export class WorkspaceHub {
     this.application(key, id)?.store.setStreamCadence(STREAM_COALESCE_MS);
   }
   createSession(key: string, id?: string) {return this.startSession(key, id, true);}
+  /** Only the browser reuses a writer. Explicit creation always allocates a separate session. */
+  blankSession(key: string): WorkspaceSessionHandle | undefined {
+    for (const app of this.applications(key)) {
+      const id = app.sessionId;
+      if (app.isPersistent() || app.isBusy() || this.options.hasDraft?.(key, id) ||
+          app.shellJobs.running() || app.shellJobs.undelivered() || app.authentication.getSnapshot()) continue;
+      const state = app.store.getSnapshot();
+      if (state.pending.length || state.activities.some(item => isOpen(item.status)) ||
+          state.interactions.some(item => item.status === 'pending')) continue;
+      const handle = this.session(key, id);
+      if (handle) return handle;
+    }
+    return undefined;
+  }
   async persistSession(key: string, id: string) {
     await this.perform(key, hub => hub.persist(id));
     this.catalog.invalidate(key);
@@ -474,6 +488,19 @@ export class WorkspaceHub {
 
   sessionTitle(key: string, id: string) {
     return this.active.get(key)?.hub.getSnapshot().sessions.find(row => row.id === id)?.title;
+  }
+  subscribeTitle(key: string, id: string, listener: (title: string) => void) {
+    let last: string | undefined;
+    const update = () => {
+      const title = this.sessionTitle(key, id);
+      if (title !== undefined && title !== last) listener(last = title);
+    };
+    update();
+    return this.active.get(key)!.hub.subscribe(update);
+  }
+  async touchSession(key: string, id: string, text: string) {
+    await this.perform(key, hub => hub.touch(id, text));
+    this.catalog.invalidate(key);
   }
   cachedSessions(key: string) {return this.catalog.cached(this.entry(key));}
   async sessions(key: string, options: BrowseSessions = {}): Promise<readonly WorkspaceSessionSummary[]> {

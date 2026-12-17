@@ -4,6 +4,8 @@
 User services shared by multiple project hosts. The ownership model is described in [usage](../../docs/USAGE.md).
 
 ## 2. Start Here
+Use `workspace-hub.ts:WorkspaceHub.blankSession()` only for browser creation. Skip drafts and pending work. Explicit creation always allocates a writer.
+
 | If you need to... | Start at | Then check |
 |---|---|---|
 | Limit stdio and browser children | `child-budget.ts:ChildBudget` | `src/extensions/mcp-client.ts:McpClient`, `tests/child-budget.test.ts` |

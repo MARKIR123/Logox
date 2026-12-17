@@ -6,6 +6,8 @@
 - **Design rationale**: [docs/USAGE.md](../../docs/USAGE.md) (Anamnesis section), [docs/modules/README.md](../../docs/modules/README.md).
 
 ## 2. Start Here
+Title length guidance lives in the shared line in `prompts.ts`. Keep the harvest request prefix unchanged.
+
 | If you need to... | Start at | Then check |
 |---|---|---|
 | Exclude growth exams from both manual and automatic work | `service.ts:Anamnesis` | The exam process flag and persistent session ID prefix independently block harvest, recap and dream. See `tests/eval-growth-runner.test.ts`. |

@@ -88,6 +88,7 @@ export interface SessionHub {
   stopSession(id: string): Promise<void>;
   create(id?: string): Promise<SessionHandle>;
   persist(id: string): Promise<void>;
+  touch(id: string, text: string): Promise<void>;
   rebuild(id: string, commit: () => Promise<void>): Promise<void>;
   open(id: string): Promise<SessionHandle>;
   getSession(id: string): SessionHandle | undefined;
@@ -356,6 +357,12 @@ export async function createSessionHubForHost(host: ProjectHost, terminal?: Term
       for (const job of app.shellJobs.list()) if (job.state === 'running') app.shellJobs.stop(job.id);
     },
     async persist(id) {await (await ready(id)).persistence.save();},
+    async touch(id, text) {
+      const entry = await ready(id);
+      await manager.touch(id, text);
+      await rememberInfo(entry);
+      publish();
+    },
     async rebuild(id, commit) {
       const entry = await ready(id);
       const next = await build(entry);
@@ -457,7 +464,7 @@ export async function createSessionHubForHost(host: ProjectHost, terminal?: Term
       try {await app.submit(raw, source, delivery);}
       catch (error) {await app.recordError(error, source); throw error;}
       if (delivery.mode === 'queue' && entry.state === 'open' && raw && !raw.startsWith('/') && entry.persistence.saved) {
-        try {await manager.touch(id, raw); await rememberInfo(entry); publish();}
+        try {await hub.touch(id, raw);}
         catch (error) {await app.recordError(error, source);}
       }
       publish();

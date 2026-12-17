@@ -6,6 +6,8 @@
 - **Design rationale**: [docs/modules/system-history.md](../../docs/modules/system-history.md) (system events, presentation, environment changes); every runtime and persistence change follows the principles in [docs/DESIGN-PRINCIPLES.md](../../docs/DESIGN-PRINCIPLES.md#运行时与持久化).
 
 ## 2. Start Here
+The managed terminal calls `src/host/workspace-hub.ts:WorkspaceHub.touchSession()` after a submission to publish the raw title to the same subscribers as manual and automatic renames.
+
 
 `src/app/shell-jobs.ts:createShellJobs` passes the same structured notice to open tasks and idle recipients.
 

@@ -1,5 +1,8 @@
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
-import {useSyncExternalStore} from 'react';
+import {useContext, useEffect, useSyncExternalStore} from 'react';
+import {useStdout} from 'ink';
+import {TerminalPlaneContext} from './terminal/terminal.js';
+import {setTerminalTitle} from './terminal/title.js';
 import type {createApplication} from '../application.js';
 import {InputRejected} from '../runtime/input-rejected.js';
 import {App, type SessionViewState} from './app.js';
@@ -115,6 +118,12 @@ export function withBuildReload(app: Terminal, version: () => string | undefined
 
 export function ApplicationStage({application, registerInterrupt}: {application: Terminal; registerInterrupt?: (handler: () => void) => () => void}) {
   const session = useSyncExternalStore(application.subscribeSession, application.getSessionSnapshot);
+  const {stdout} = useStdout(), plane = useContext(TerminalPlaneContext), hub = application.workspaceHub;
+  useEffect(() => hub?.subscribeTitle(session.workspaceKey, session.sessionId, title => setTerminalTitle(title, stdout, plane)),
+    [hub, session.workspaceKey, session.sessionId, stdout, plane]);
+  useEffect(() => {
+    if (hub) return () => setTerminalTitle('', stdout, plane);
+  }, [hub, stdout, plane]);
   useSyncExternalStore(application.subscribeStatus, application.getStatusSnapshot);
   const waiting = useSyncExternalStore(application.subscribeAttention, application.getBackgroundWaiting);
   const active = application.activeSession();

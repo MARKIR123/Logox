@@ -458,7 +458,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
     async submit(raw: string, source = DIRECTOR_ID, delivery: SubmitDelivery = {mode: 'queue'}): Promise<void> {
       // Serialize only the entry checks and call start; long tasks stay protected by each module's busy state.
       // The async pending read must not let a later /new overtake the previous setting save.
-      const active = current, previous = entry, {manager, journal} = host;
+      const active = current, previous = entry, {manager, journal} = host, key = focus.workspaceKey;
       let release!: () => void;
       entry = new Promise<void>(resolve => {release = resolve;});
       await previous;
@@ -490,7 +490,10 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       } catch (error) {await active.recordError(error, source); throw error;}
       if (delivery.mode === 'queue' && text && !text.startsWith('/') && !/^@[a-z][a-z0-9_-]*$/.test(text) && active.isPersistent()) {
         // Initial registration completed before dispatch; a title update failure must not turn an accepted task into a failed submission.
-        try {await manager.touch(active.sessionId, text);}
+        try {
+          if (hub) await hub.touchSession(key, active.sessionId, text);
+          else await manager.touch(active.sessionId, text);
+        }
         catch (error) {await active.recordError(error, source);}
       }
     },
