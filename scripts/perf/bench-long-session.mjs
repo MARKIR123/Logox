@@ -19,6 +19,7 @@ export function longSessionFailures(metrics) {
   check('script-step', 'p95', 15);
   check('hover', 'p95', 5);
   check('plan', 'p95', 25);
+  check('team-plans', 'p95', 10);
   check('plan-heap', 'max', 10);
   check('stream', 'p95', 5);
   check('warm-prep', 'max', 30);
@@ -138,6 +139,73 @@ async function render(metrics) {
   return initial.length;
 }
 
+// Combine the runtime frame, real plan files and mounted cards. A settled
+// interaction and an activity spanning two rounds must not disable tail reuse.
+async function teamPlans(metrics, root) {
+  const {RuntimeStore} = await import('../../dist/src/runtime/store.js');
+  const {messageFrame} = await import('../../dist/src/runtime/message-frame.js');
+  const {renderPlan} = await import('../../dist/src/runtime/plan-file.js');
+  const {createPlans} = await import('../../dist/src/app/plans.js');
+  const {buildStageDocument} = await import('../../dist/src/tui/timeline/stage.js');
+  const {setLivePlans} = await import('../../dist/src/tui/timeline/live-plan.js');
+  const sessionId = 'team-plans', store = new RuntimeStore();
+  const dir = join(root, '.logox', 'plans');
+  await mkdir(dir, {recursive: true});
+  for (let n = 1; n <= 32; n++) {
+    const plan = {id: 'p' + n, sessionId, title: 'Plan ' + n, status: 'closed', createdAt: n, updatedAt: n,
+      nodes: [{id: '1', title: 'Inspect', owner: 'techne', after: [], links: [{activityId: 'task' + n}],
+        acceptance: [], accepted: {by: 'logox', at: n}}]};
+    await writeFile(join(dir, plan.id + '.md'), renderPlan(plan));
+  }
+  const streams = store.batch(() => {
+    for (let n = 1; n <= 128; n++) {
+      const activityId = 'task' + n;
+      store.activities.create({sessionId, activityId, ownerId: 'logox', kind: 'director', title: 'Inspect',
+        stage: '', detail: '', status: 'completed'});
+      store.message(sessionId, 'logox', 'user', 'Review ' + n, {activityId, inputKind: 'human'});
+      if (n <= 32) store.message(sessionId, 'logox', 'notice', 'Plan', {activityId, kind: 'tool', step: {
+        title: 'Plan', state: 'completed', elapsedMs: 1, planOutline: 'Plan p' + n + ' "Inspect" [active] 0/1 accepted',
+        call: {name: 'Plan', id: activityId, arguments: '{"op":"create","title":"Inspect"}'}}});
+      for (let j = 0; j < 90; j++) store.message(sessionId, 'logox', 'assistant', 'Checked ' + j, {activityId});
+    }
+    const ticket = store.interactions.open({sessionId, ownerId: 'logox', activityId: 'task128',
+      kind: 'permission', title: 'Allow?', tool: 'edit', arguments: {}, reason: 'Edit', mode: 'auto'});
+    store.interactions.cancel(ticket.requestId);
+    store.message(sessionId, 'logox', 'user', 'Review current work', {inputKind: 'human'});
+    store.message(sessionId, 'logox', 'assistant', 'Previous report', {activityId: 'task128'});
+    return ['techne', 'kalon', 'aletheia'].map(ownerId => {
+      const activityId = 'live-' + ownerId;
+      store.activities.create({sessionId, ownerId, activityId, kind: 'actor', inputKind: 'director',
+        title: 'Review', stage: '', detail: '', status: 'running'});
+      store.message(sessionId, ownerId, 'user', 'Check', {activityId, inputKind: 'director'});
+      return store.message(sessionId, ownerId, 'assistant', 'Reading', {activityId});
+    });
+  });
+  const board = createPlans({cwd: root, session: sessionId, store, notice: assert.fail});
+  await board.load();
+  assert.equal(board.plans().length, 32);
+  setLivePlans(board);
+  try {
+    const draw = previous => buildStageDocument(store.getSnapshot(), sessionId, 'logox', 100, {}, null, {}, undefined, {}, previous);
+    let doc = draw();
+    const first = doc.blocks[0], times = [];
+    for (let i = 0; i < 50; i++) {
+      const start = performance.now();
+      for (const id of streams) store.appendMessage(id, ' more');
+      if (i % 4 === 0) store.message(sessionId, 'techne', 'notice', 'Read', {activityId: 'live-techne', kind: 'tool',
+        step: {title: 'Read', state: 'completed', elapsedMs: 1, call: {id: 'read' + i, name: 'Read', arguments: '{}'}}});
+      store.flush();
+      board.signature();
+      doc = draw(doc);
+      doc.sliceRows(Math.max(0, doc.length - 30), 30);
+      if (i >= 5) times.push(performance.now() - start);
+      assert.equal(doc.blocks[0], first);
+      assert.equal(messageFrame(store.getSnapshot()).materialized, false);
+    }
+    metrics['long:team-plans'] = summarize(times);
+  } finally {setLivePlans(undefined);}
+}
+
 async function prep(metrics, root) {
   const {Journal} = await import('../../dist/src/store/journal.js');
   const {ContextManager} = await import('../../dist/src/context/manager.js');
@@ -188,6 +256,7 @@ if (process.argv[1] === script) {
   try {
     const metrics = {};
     const rows = await render(metrics);
+    await teamPlans(metrics, root);
     await prep(metrics, root);
     process.stdout.write(JSON.stringify({metrics, details: {rows, messages: 4000, scripts: 300, pairs: 50, archives: 1000, tail: 250}}));
   } finally {

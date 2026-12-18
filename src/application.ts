@@ -280,8 +280,13 @@ export async function createSessionApplication(options: SessionApplicationOption
   const contexts = new ContextManager({journal, pricing: config, cwd,
     compacted: identity => systems.recordAction('compaction', identity.ownerId),
     // Plan segments for the routine fold and the cliff compaction: the newest plan's root, the open plan's root and the digest line of an ended plan.
-    segments: () => ({planRoot: plans.peek()?.root, openRoot: plans.openPlanRoot(),
-      digest: root => { const plan = plans.plans().find(item => item.root === root && (item.status === 'closed' || item.status === 'abandoned')); return plan && formatPlanDigest(plan); }}),
+    segments: () => {
+      const ended = new Map<string, string>();
+      for (const plan of plans.inMemory()) {
+        if (plan.root && !ended.has(plan.root) && (plan.status === 'closed' || plan.status === 'abandoned')) ended.set(plan.root, formatPlanDigest(plan));
+      }
+      return {planRoot: plans.peek()?.root, openRoot: plans.openPlanRoot(), digest: root => ended.get(root)};
+    },
     // A cliff compaction is neither requested nor applied while the owner waits on peers: any companion activity of the session for the Director, an open ask for any actor.
     peerWork: identity => waitsOnPeers(store.getSnapshot(), deliveries.snapshot(), identity, asksFor(store)),
     cacheLifetime: identity => {

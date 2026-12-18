@@ -1,6 +1,7 @@
 // The keyboard router: one `useInput` subscription that maps every key to the composer, command menu, question and approval
 // drafts, card focus, window switching, scrolling, steering and the two-level Esc stop. It reads `App` state through the
 // per-render `ShellContext` and calls back into `App`'s setters; the branch order below is the original priority order.
+import {messageFrame} from '../../runtime/message-frame.js';
 import {RowDocument} from '../timeline/row-document.js';
 import {demoActorFoldId, demoQuestionFoldId, demoSampleFoldIds, isFoldRow} from '../timeline/fold-id.js';
 import {perf} from '../../runtime/perf.js';
@@ -284,11 +285,12 @@ export function useKeyboard(ctx: ShellContext): void {
       escArmedUntil.current = 0;
       if (running) {
         // First Esc: only the Logox round. Its companions keep going; the notice says so and arms the second Esc.
-        const original = snapshot.messages.findLast(message => message.sessionId === sessionId && message.activityId === running.activityId &&
+        const messages = messageFrame(snapshot).forActivity(running.activityId);
+        const original = messages.findLast(message => message.sessionId === sessionId && message.activityId === running.activityId &&
           message.role === 'user' && inputKind(message) === 'human' && message.source !== 'steered');
         // Check the updater's draft, not the render's: typing and Esc can be batched.
         // Bumping the revision also protects it from a pending submission acknowledgment.
-        const recall = original !== undefined && canRecallInput(snapshot.messages, original, Date.now());
+        const recall = original !== undefined && canRecallInput(messages, original, Date.now());
         const currentDraftText = (latestDrafts.current[currentView] ?? draft).text;
         const willRecall = recall && !currentDraftText;
         cancelledInputs.current.add(running.activityId);

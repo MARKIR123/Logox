@@ -382,7 +382,7 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
   const locateRef = useRef<(ownerId: string) => void>(() => {});
   // Progress inside an existing tool or thought changes the live cards and theater labels,
   // not the task graph or event stream. Keep changes/usage on the full structure revision.
-  const teamStream = useMemo(() => new TeamStream(), [store]);
+  const teamStream = useMemo(() => TeamStream.forStore(store), [store]);
   const changes = useMemo(() => new FileChangeStream(sessionId), [store, sessionId]);
   const closes = useMemo(() => new DirectorCloseStream(sessionId), [store, sessionId]);
   const teamSource = useRef(snapshot);
@@ -391,7 +391,7 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     return teamSource.current;
   }, [snapshot]);
   const events = useMemo(() => teamStream.get({snapshot: teamSnapshot, sessionId}), [teamStream, teamSnapshot, sessionId]);
-  const planSidebar = useTeamSidebar({board: plans, surfaces, revision: structureRev, teamRevision: teamSnapshot.revision, sessionId, delegations: () => teamStream.delegations,
+  const planSidebar = useTeamSidebar({board: plans, surfaces, revision: structureRev, teamRevision: teamStream.computed, sessionId, delegations: () => teamStream.delegations,
     team: () => events, closes: () => closes.get(teamSnapshot.activities),
     changes: () => changes.get(frame), usage: () => usageEntries(getStatus, roles), columns, width, screenRows, roles, themeVersion, motion: layout?.motion ?? true, welcome: Boolean(welcome), focus, windowColor: windowAccent(currentView, ownerColor(currentView, roles)),
     setFocus, flash});
@@ -617,7 +617,7 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
     id = activityLookupId(id);
     const direct = activities.find(item => item.activityId === id);
     if (direct) return direct.activityId;
-    return snapshot.messages.findLast(message => message.id === id || message.step?.groupId === id)?.activityId ?? '';
+    return frame.findLast(message => message.id === id || message.step?.groupId === id)?.activityId ?? '';
   };
   const footerNote = useMemo(() => footerNoteSegments({hoveredPill, activePills, jobs: jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
     width, footerHeight, own, queuedHere, menuHeight, closing, persistent: demoScene ? [] : persistentList, hoveredNotice,

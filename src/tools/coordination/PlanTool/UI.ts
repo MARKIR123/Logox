@@ -216,10 +216,15 @@ function callOps(args: Record<string, unknown>): CallOp[] {
   return typeof record.op === 'string' ? [{op: record.op, raw: record}] : [];
 }
 
+const parsedOps = new WeakMap<Message, CallOp[]>();
 /** The ops of a Plan message's call (empty for a read, or when the call cannot be read). */
 function messageOps(message: Message): CallOp[] {
+  const hit = parsedOps.get(message);
+  if (hit) return hit;
   const call = messageToolCall(message);
-  return call ? callOps(callArgs(call)) : [];
+  const ops = call ? callOps(callArgs(call)) : [];
+  if (Object.isFrozen(message)) parsedOps.set(message, ops);
+  return ops;
 }
 
 /** Whether a call draws in a timeline at all (a failed call always draws its one quiet row, decided by the host): the Director's `create` and any `abandon`. */
@@ -255,12 +260,18 @@ export function planView(outline: string): ToolView {
   };
 }
 
+const outlines = new WeakMap<object, string>();
 /** The outline the plan card draws: the plan as it stands now (read from the live board by id), else the outline the call returned. */
 export function planCardOutline(message: Message): string {
   const recorded = message.step?.planOutline ?? resultText(message);
   const id = outlinePlanId(recorded);
   const live = id ? livePlan(id) : undefined;
-  return live ? renderOutline(live) : recorded;
+  if (!live) return recorded;
+  const cached = outlines.get(live);
+  if (cached !== undefined) return cached;
+  const outline = renderOutline(live);
+  outlines.set(live, outline);
+  return outline;
 }
 
 /**

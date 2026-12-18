@@ -20,14 +20,18 @@ export function useNotices({store, sessionId, currentView, snapshot}: {store: Ru
   };
   useEffect(() => () => {if (noticeTimer.current) clearTimeout(noticeTimer.current);}, []);
   // Baseline every record already present at mount or session change. Replays and window switches never re-toast history.
-  const observedSystems = useRef<{store: RuntimeStore; sessionId: string; view: string; checkedLength: number; lastId: string; ids: Set<string>} | null>(null);
+  const baseline = () => {
+    const frame = messageFrame(snapshot);
+    return {store, sessionId, view: currentView, checkedLength: frame.length, lastId: frame.at(-1)?.id ?? '', initial: frame, ids: new Set<string>()};
+  };
+  const observedSystems = useRef<{store: RuntimeStore; sessionId: string; view: string; checkedLength: number; lastId: string; initial: ReturnType<typeof messageFrame>; ids: Set<string>} | null>(null);
   if (observedSystems.current === null) {
-    observedSystems.current = {store, sessionId, view: currentView, checkedLength: snapshot.messages.length, lastId: snapshot.messages.at(-1)?.id ?? '', ids: new Set(snapshot.messages.map(message => message.id))};
+    observedSystems.current = baseline();
   }
   useEffect(() => {
     const previous = observedSystems.current!;
     if (previous.store !== store || previous.sessionId !== sessionId) {
-      observedSystems.current = {store, sessionId, view: currentView, checkedLength: snapshot.messages.length, lastId: snapshot.messages.at(-1)?.id ?? '', ids: new Set(snapshot.messages.map(message => message.id))};
+      observedSystems.current = baseline();
       if (noticeTimer.current) clearTimeout(noticeTimer.current);
       setNotice('');
       return;
@@ -48,9 +52,9 @@ export function useNotices({store, sessionId, currentView, snapshot}: {store: Ru
     let latest = '', latestTone: NoticeTone = 'info';
     for (let i = startIndex; i < msgs.length; i++) {
       const message = msgs.at(i)!;
-      if (previous.ids.has(message.id)) continue;
+      if (message.role !== 'system' || previous.initial.byId(message.id) || previous.ids.has(message.id)) continue;
       previous.ids.add(message.id);
-      if (message.role === 'system' && message.systemPresentation === 'status' && !message.systemReplay &&
+      if (message.systemPresentation === 'status' && !message.systemReplay &&
           message.sessionId === sessionId && (isDirector(currentView) || message.ownerId === currentView)) {
         latest = message.text;
         latestTone = message.systemEventKind === 'command_error' || message.systemEventKind === 'model_error' ? 'error' : message.systemEventKind === 'command_result' ? 'success' : 'info';

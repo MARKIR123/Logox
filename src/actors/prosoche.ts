@@ -1,5 +1,6 @@
 // The prosoche: after a companion activity has worked a long time it looks, mechanically and without a model call, at what the activity did since
 // the last check and asks the Director to take a look only when it seems stuck. It never stops, pauses or limits anything (natural loop).
+import {messageFrame} from '../runtime/message-frame.js';
 import {isFinished} from '../runtime/activity-status.js';
 import type {Activity, Message, RuntimeSnapshot} from '../runtime/contracts.js';
 import {isDirector} from '../runtime/director-id.js';
@@ -186,7 +187,7 @@ export class Prosoche {
     for (const id of [...this.watched.keys()]) if (!live.has(id)) this.watched.delete(id);
   }
   private check(activity: Activity, entry: Watched, snapshot: RuntimeSnapshot): void {
-    const calls = callsOf(snapshot.messages, activity.activityId);
+    const calls = callsOf(messageFrame(snapshot).forActivity(activity.activityId), activity.activityId);
     const shellAll = this.deps.shellFiles(activity.activityId), shellFiles = shellAll.filter(path => !entry.shell.has(path));
     const result = checkActivity({window: calls.slice(entry.seen), before: calls.slice(0, entry.seen), shellFiles, jobs: this.deps.jobs(activity.ownerId)});
     entry.seen = calls.length; entry.shell = new Set(shellAll); entry.threshold *= 2;

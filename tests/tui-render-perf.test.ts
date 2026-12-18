@@ -53,7 +53,7 @@ test('long-session gate checks tail latency and rejects missing, non-finite or b
   const {longSessionFailures} = await import(new URL('../../scripts/perf/bench-long-session.mjs', import.meta.url).href) as {
     longSessionFailures(metrics: Record<string, Record<string, number>>): string[];
   };
-  const limits = {'tool-step': 15, 'script-step': 15, hover: 5, plan: 25, 'plan-heap': 10, stream: 5, 'warm-prep': 30, rss: 50};
+  const limits = {'tool-step': 15, 'script-step': 15, hover: 5, plan: 25, 'team-plans': 10, 'plan-heap': 10, stream: 5, 'warm-prep': 30, rss: 50};
   const metrics = Object.fromEntries(Object.keys(limits).map(name => ['long:' + name, {p50: 0, p95: 0, max: 0}]));
   assert.deepEqual(longSessionFailures(metrics), []);
   assert.equal(longSessionFailures({}).length, Object.keys(limits).length);

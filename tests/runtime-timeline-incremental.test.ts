@@ -116,6 +116,25 @@ function concurrentSession(id: string) {
   return {store, send, delivery, check, launch, receipt, begin, compare};
 }
 
+test('a late report keeps its earlier turn in the tail after a settled approval', () => {
+  const id = 'late-report';
+  const {store, begin, compare} = concurrentSession(id);
+  store.message(id, ownerId, 'user', 'Another turn', {activityId: 'middle', inputKind: 'human'});
+  const ticket = store.interactions.open({sessionId: id, ownerId, activityId: 'middle', kind: 'permission',
+    title: 'Allow edit?', tool: 'edit', arguments: {}, reason: 'Changes files', mode: 'auto'});
+  store.interactions.cancel(ticket.requestId);
+  begin();
+  store.message(id, ownerId, 'assistant', 'Delayed report', {activityId: 'middle'});
+  const stream = store.message(id, 'techne', 'assistant', 'Inspecting', {activityId: 'work'});
+  const first = compare().blocks[0];
+  store.appendMessage(stream, ' entry points');
+  store.flush();
+  assert.equal(compare().blocks[0], first);
+  store.message(id, 'techne', 'notice', 'Read', {activityId: 'work', kind: 'tool', step: {title: 'Read', state: 'completed',
+    elapsedMs: 1, call: {id: 'call', name: 'Read', arguments: '{}'}}});
+  assert.equal(compare().blocks[0], first);
+});
+
 test('folded and open companion cards patch only their own rows amid concurrent sends, reports and tools', t => {
   t.mock.method(Date, 'now', () => 1800000000000);
   const id = 'live-cards';

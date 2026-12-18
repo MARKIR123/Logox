@@ -77,6 +77,8 @@ For a complete task in the real TUI, run `npm run ui:cases:build` once after cha
 - Tests: `tests/extensions.test.ts`
 
 ## 4. Hard Boundaries
+
+- The long-session gate also runs 32 plans with three live companions, a late report and a settled permission in `scripts/perf/bench-long-session.mjs`. It checks block identity, lazy message publication and p95 update time.
 - **Tests never touch the real home or credentials**: always pass a temp `home` and `boundary`; use fake or local providers so no API credits are spent. *Unenforced* (convention; a test that forgets reads the real `~/.logox/`).
 - **Async assertions wait on conditions, never fixed sleeps**: UI frames, store state, files and cross-process effects are awaited with `tests/wait-for.ts:waitFor` (or `runtime-fixture.ts:waitForSnapshot`), which polls with a generous deadline and reports the last observed value; only scheduling timeouts may be widened, never semantic assertions. *Unenforced*.
 - **Temp roots are deterministic**: `mkdtemp` under `tmpdir()` with cleanup in `finally`; dynamic ports only. *Unenforced*.

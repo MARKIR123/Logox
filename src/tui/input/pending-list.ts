@@ -4,6 +4,7 @@
 // timeline), only the right-docked controls act on their own (`blockLines` is the one conversion to lines). Open rows
 // grow the list upward over the timeline, up to a cap, and the list scrolls inside. Layout, hit regions and scroll windows live here; `App` owns which
 // rows are open and what a hit does (`pending-rows.tsx` only draws).
+import {messageFrame} from '../../runtime/message-frame.js';
 import {actorAttempts, isUnfinished, isWorking, workingTime} from '../../runtime/activity-status.js';
 import stringWidth from 'string-width';
 import type {MailboxItem} from '../../runtime/mailbox.js';
@@ -82,8 +83,7 @@ export function reportSummary(item: MailboxItem, snapshot: {readonly activities:
     const activity = entry.activityId ? snapshot.activities.find(candidate => candidate.activityId === entry.activityId) : undefined;
     if (!activity) continue;
     const attempts = actorAttempts(snapshot.activities).get(activity.activityId) ?? [activity];
-    const ids = new Set(attempts.map(item => item.activityId));
-    uses += snapshot.messages.filter(message => message.activityId && ids.has(message.activityId) && message.ownerId === activity.ownerId && message.step?.call &&
+    for (const id of new Set(attempts.map(item => item.activityId))) uses += messageFrame(snapshot).forActivity(id).filter(message => message.ownerId === activity.ownerId && message.step?.call &&
       (message.kind === 'tool' || (message.role as string) === 'tool')).length;
     elapsed += workingTime(attempts);
   }

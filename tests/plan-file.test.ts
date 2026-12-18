@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, readdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {applyPlanOp, type Plan, type PlanEnv} from '../src/runtime/plan.js';
@@ -23,6 +23,32 @@ function sample(): Plan {
   assert.ok(result.ok);
   return result.plan;
 }
+
+test('many plan cards share one work revision and the hub reads edits only at refresh', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'lx-board-'));
+  let calls = 0, revision = 0;
+  const board = new PlanBoard({cwd, sessionId: env.sessionId, workRevision: () => revision,
+    work: () => {calls++; return [{id: 'act_123', status: revision ? 'completed' : 'running'}];}});
+  try {
+    await mkdir(board.dir, {recursive: true});
+    const plan = sample();
+    for (let i = 1; i <= 32; i++) await writeFile(join(board.dir, 'p' + i + '.md'), renderPlan({...plan, id: 'p' + i}));
+    await board.load();
+    const first = board.signature();
+    assert.equal(calls, 1);
+    await writeFile(join(board.dir, 'p2.md'), renderPlan({...plan, id: 'p2', title: 'Updated'}));
+    assert.equal(board.signature(), first);
+    revision++;
+    for (let i = 1; i <= 32; i++) assert.ok(board.mine('p' + i));
+    assert.equal(calls, 2);
+    board.refresh();
+    assert.match(board.signature(), /Updated/);
+    await writeFile(join(board.dir, 'p2.md'), renderPlan({...plan, id: 'p2', title: 'Request refresh'}));
+    await board.changesForRequest('logox');
+    assert.match(board.signature(), /Request refresh/);
+    assert.equal(calls, 2);
+  } finally {await board.flush(); await rm(cwd, {recursive: true, force: true});}
+});
 
 test('render and parse round-trip: ids, owners, links, prerequisites, acceptance, evidence, notes, marks', () => {
   const plan = sample();

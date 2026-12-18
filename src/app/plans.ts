@@ -7,7 +7,7 @@ import {isUnfinished} from '../runtime/activity-status.js';
 import {isAbsolute, relative, sep} from 'node:path';
 import type {ActorCatalog} from '../actors/catalog.js';
 import {ledgerFacts} from '../context/round-memory.js';
-import {projectDelegations} from '../runtime/delegations.js';
+import {TeamStream} from '../runtime/team-events.js';
 import {isDirector} from '../runtime/director-id.js';
 import type {PlanNode} from '../runtime/plan.js';
 import {PLAN_ABANDONED_STOP} from '../prompts/runtime/plan.js';
@@ -31,6 +31,15 @@ export function createPlans(deps: PlansDeps): PlanBoard {
     return (inside && !inside.startsWith('..') && !isAbsolute(inside) ? inside : path).split(sep).join('/');
   };
   const name = (ownerId: string) => actors.find(ownerId)?.name ?? ownerId;
+  const stream = TeamStream.forStore(store);
+  let observed = -1;
+  const work = () => {
+    if (observed !== store.structureRevision) {
+      stream.get({snapshot: store.getSnapshot(), sessionId: session});
+      observed = store.structureRevision;
+    }
+    return stream.delegations;
+  };
   return new PlanBoard({
     cwd, sessionId: session, notice: deps.notice,
     // Abandoning the whole plan ends the companion work that carries it out (everything on the plan's root, the Director's own activity excepted).
@@ -39,11 +48,11 @@ export function createPlans(deps: PlansDeps): PlanBoard {
         if (item.sessionId === session && item.rootActivityId === root && !isDirector(item.ownerId) && isUnfinished(item.status)) deps.cancel(item.activityId, PLAN_ABANDONED_STOP);
       }
     },
-    work: () => projectDelegations({snapshot: store.getSnapshot(), sessionId: session}),
-    workRevision: () => store.getSnapshot().revision,
+    work,
+    workRevision: () => {work(); return stream.computed;},
     knownOwners: () => actors.list().map(actor => actor.id),
     evidence: async (node: PlanNode) => {
-      const records = projectDelegations({snapshot: store.getSnapshot(), sessionId: session});
+      const records = work();
       const lines: string[] = [];
       for (const link of node.links) {
         const record = records.find(item => item.id === (link.activityId ?? link.automaJob));

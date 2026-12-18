@@ -81,8 +81,6 @@ export const CHIP_HINT = 'Team stage · click or Ctrl+B shows it';
 /** The one key of the team layout cache: everything `buildTeamLayout` reads, compared by `shallow`. The layout memo deps spread it too. */
 const teamLayoutKey = (events: readonly TeamEvent[], acts: ActModel, width: number, filter: string | undefined, ownersKey: string): readonly unknown[] => [events, acts, width, filter, ownersKey];
 const shallow = (a: readonly unknown[], b: readonly unknown[]) => a.length === b.length && a.every((value, index) => value === b[index]);
-/** Everything the sidebar shows of a graph: equal signatures keep the same graph object. */
-const signature = (graph: TaskGraph) => JSON.stringify([graph.planned, graph.plan.id, graph.plan.title, graph.plan.status, graph.plan.nodes, [...graph.delegationOf], [...graph.synthetic]]);
 
 export function useTeamSidebar(input: TeamSidebarInput) {
   const {windowColor = palette.accent, motion = true, board, surfaces, revision, teamRevision, sessionId, delegations, team, columns, width, roles, themeVersion, welcome, focus, setFocus, flash} = input;
@@ -91,16 +89,9 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   const wide = columns >= DOCK_MIN_COLUMNS;
   /** The plan of this session the sidebar follows (what visibility rules look at); `peek()` never reads files. */
   const boardPlan = useMemo(() => board?.peek(), [board, boardRevision, teamRevision]);
-  // The session's task graph, as the same object while its picture is unchanged.
-  const graphCache = useRef<{key: string; graph: TaskGraph} | undefined>(undefined);
-  const graph = useMemo((): TaskGraph | undefined => {
-    const next = taskGraph(boardPlan, delegations(), sessionId);
-    if (!next) {graphCache.current = undefined; return undefined;}
-    const key = signature(next);
-    if (graphCache.current?.key === key) return graphCache.current.graph;
-    graphCache.current = {key, graph: next};
-    return next;
-  }, [board, boardRevision, teamRevision, boardPlan, sessionId]);
+  // TeamStream advances this revision only when its projection inputs change.
+  const graph = useMemo((): TaskGraph | undefined => taskGraph(boardPlan, delegations(), sessionId),
+    [board, boardRevision, teamRevision, boardPlan, sessionId]);
 
   // The team event stream, the acts it falls into and the view state of the stage.
   const events = useMemo(() => team(), [teamRevision, sessionId]);

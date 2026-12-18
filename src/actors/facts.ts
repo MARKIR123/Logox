@@ -1,3 +1,4 @@
+import {messageFrame} from '../runtime/message-frame.js';
 import {isFinished, isOpen, isRunnable, isUnfinished, isWorking} from '../runtime/activity-status.js';
 import type {AskBoard} from '../runtime/asks.js';
 import {isDirector} from '../runtime/director-id.js';
@@ -6,7 +7,7 @@ import type {Delivery} from '../runtime/delivery.js';
 import {ENSEMBLE_RECORD_HEADER, reportProgress, TEAMMATES_FOOTER, TEAMMATES_HEADER} from '../prompts/runtime/director.js';
 
 function extractRecentFiles(snapshot: RuntimeSnapshot, activityId: string): string[] {
-  const tools = snapshot.messages.filter(message => message.activityId === activityId && message.step?.call);
+  const tools = messageFrame(snapshot).forActivity(activityId).filter(message => message.step?.call);
   const edits: string[] = [];
   const reads: string[] = [];
   for (let i = tools.length - 1; i >= 0; i--) {
@@ -32,7 +33,7 @@ function extractRecentFiles(snapshot: RuntimeSnapshot, activityId: string): stri
 }
 
 export function toolFacts(snapshot: RuntimeSnapshot, activityId: string, now = Date.now()) {
-  const tools = snapshot.messages.filter(message => message.activityId === activityId && message.step &&
+  const tools = messageFrame(snapshot).forActivity(activityId).filter(message => message.step &&
     (message.kind === 'tool' || message.step.callId));
   const current = tools.findLast(message => message.step && ['running', 'waiting'].includes(message.step.state));
   const step = current?.step;

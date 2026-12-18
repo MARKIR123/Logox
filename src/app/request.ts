@@ -15,7 +15,8 @@ import type {Config} from '../config/config.js';
 import {minimalThinkingEffort} from '../config/model-preferences.js';
 import {turnUsageOf} from '../context/cost.js';
 import {estimateText} from '../context/budget.js';
-import {sessionLanguage} from '../context/language.js';
+import {messageFrame} from '../runtime/message-frame.js';
+import {detectConversationLanguage} from '../context/language.js';
 import {EnvironmentState, environmentVersion} from '../context/environment.js';
 import type {ContextManager} from '../context/manager.js';
 import type {ProjectExtensions} from '../extensions/runtime.js';
@@ -101,7 +102,8 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     search: searchOptions,
     humanInput(context) {
       const root = context.rootActivityId ?? context.activityId;
-      const humanMessages = store.getSnapshot().messages.filter(message => message.sessionId === context.sessionId && message.role === 'user' &&
+      const frame = messageFrame(store.getSnapshot());
+      const humanMessages = frame.forActivities(new Set([root, context.activityId])).filter(message => message.sessionId === context.sessionId && message.role === 'user' &&
         message.inputKind === 'human' && (message.activityId === context.activityId || message.activityId === root));
       return [...humanMessages.map(message => message.text), ...context.humanInputs?.() ?? []].join('\n');
     },
@@ -191,8 +193,9 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     const permissionRules = permissions.snapshot(session).map(rule => rule.decision + ' ' + rule.tool + ' ' + rule.pattern).join(', ') || 'none';
     const {entries} = await journal.loadHistory(context.sessionId, context.ownerId), history = entries.map(storedMessage);
     const memory = await memoryPrompt(context.ownerId, contexts.cacheExpired(context, entries.findLast(entry => entry.role === 'assistant')?.time));
-    const language = sessionLanguage(store.getSnapshot().messages
-      .filter(message => message.role === 'user' && message.inputKind === 'human').map(message => message.text));
+    let language: ReturnType<typeof detectConversationLanguage>;
+    messageFrame(store.getSnapshot()).findLast(message => message.sessionId === context.sessionId && message.role === 'user' &&
+      message.inputKind === 'human' && Boolean(language = detectConversationLanguage(message.text)));
     const effective = environment.plan({model: model.provider + '/' + model.model,
       effort: thinking.levels.length > 1 ? thinking.effort : 'unsupported', permission: permissions.skipChecks ? SKIPPED_PERMISSIONS_DESCRIPTION
         : permissions.mode + ' · ' + permissionModes[permissions.mode].description + '\nExplicit rules (still adjudicated per call): ' + permissionRules,
@@ -217,7 +220,7 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
       else contextUpdates.push(createRuntimeContextMessage('task-state', record, {slot: 'ensemble'}));
     }
     // What others changed in the plan since the Director last looked: one update, changed nodes only, and nothing at all when nothing changed.
-    const planChange = isDirector(context.ownerId) ? plans.peekChanges(context.ownerId) : undefined;
+    const planChange = isDirector(context.ownerId) ? await plans.changesForRequest(context.ownerId) : undefined;
     // Select only from this activity's own prompt or steering, never an old goal, peer report or tool output.
     const goal = !assembly.validationOnly && entries.findLast(entry => entry.activityId === context.activityId && entry.role === 'user' &&
       (entry.inputKind === 'human' || entry.inputKind === 'director'));

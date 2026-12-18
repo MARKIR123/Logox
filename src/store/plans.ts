@@ -102,8 +102,7 @@ export class PlanBoard {
    * Reconciles one entry with its file: an edit on disk is read, a runtime change not yet written is kept, both are merged. True when the file differs
    * from the merged plan and should be written.
    */
-  private reconcile(entry: Entry): boolean {
-    const disk = this.diskText(entry.path);
+  private reconcile(entry: Entry, disk: string | undefined): boolean {
     if (disk === entry.text) return false;
     if (disk === undefined) return false;
     const parsed = parsePlan(disk, entry.path, this.now());
@@ -120,21 +119,36 @@ export class PlanBoard {
   }
   /** Reads the files again before a use: edits made by people since the last use are honoured. */
   refresh(): void {
-    for (const [id, entry] of [...this.entries]) {
-      if (entry.text !== undefined && this.diskText(entry.path) === undefined) {
-        this.entries.delete(id);
-        this.notify(planFileGone(id));
-        this.changed();
-        continue;
+    for (const [id, entry] of [...this.entries]) this.applyFile(id, entry, this.diskText(entry.path));
+  }
+  private applyFile(id: string, entry: Entry, disk: string | undefined): void {
+    if (entry.text !== undefined && disk === undefined) {
+      this.entries.delete(id);
+      this.notify(planFileGone(id));
+      this.changed();
+    } else if (this.reconcile(entry, disk)) void this.write(entry);
+  }
+  /** Keep request assembly responsive. A concurrent write or refresh wins over a stale read. */
+  async changesForRequest(actor: string) {
+    if (!isDirector(actor)) return undefined;
+    const files = await Promise.all([...this.entries].map(async ([id, entry]) => {
+      const text = entry.text;
+      try {return {id, entry, text, disk: await readFile(entry.path, 'utf8')};}
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {id, entry, text, disk: undefined};
+        return undefined;
       }
-      if (this.reconcile(entry)) void this.write(entry);
+    }));
+    for (const file of files) {
+      if (file && this.entries.get(file.id) === file.entry && file.entry.text === file.text) this.applyFile(file.id, file.entry, file.disk);
     }
+    return this.changes(actor, this.inMemory());
   }
   private write(entry: Entry): Promise<void> {
     const run = this.writes.then(async () => {
       await mkdir(this.dir, {recursive: true});
       for (let attempt = 0; attempt < 4; attempt++) {
-        this.reconcile(entry);
+        this.reconcile(entry, this.diskText(entry.path));
         const body = renderPlan(entry.plan);
         if (body === entry.text) return;
         const temporary = `${entry.path}.${process.pid}.${++this.counter}.tmp`;
@@ -154,17 +168,31 @@ export class PlanBoard {
   flush(): Promise<void> {return this.writes;}
 
   // ------------------------------------------------------------------------------------------------------------------------------ reading
+  private workCache?: {revision: number; byId: ReadonlyMap<string, PlanWork>};
+  private picture?: {key: string; signature: string};
   private derive(plan: Plan): DerivedPlan {
-    const key = this.revision + ':' + (this.options.workRevision?.() ?? 'x') + ':' + plan.updatedAt;
+    const revision = this.options.workRevision?.();
+    const key = this.revision + ':' + (revision ?? 'x') + ':' + plan.updatedAt;
     const hit = this.memo.get(plan.id);
     if (hit?.key === key) return hit.plan;
-    const derived = derivePlan(plan, this.options.work());
+    const byId = revision !== undefined && revision === this.workCache?.revision ? this.workCache.byId
+      : new Map(this.options.work().map(item => [item.id, item]));
+    if (revision !== undefined) this.workCache = {revision, byId};
+    const linked: PlanWork[] = [];
+    for (const node of plan.nodes) for (const link of node.links) {
+      const item = byId.get(link.activityId ?? link.automaJob ?? '');
+      if (item) linked.push(item);
+    }
+    const derived = derivePlan(plan, linked);
     this.memo.set(plan.id, {key, plan: derived});
     return derived;
   }
   /** The plans of this session, oldest first, with statuses derived from the linked work. */
   plans(): DerivedPlan[] {
     this.refresh();
+    return this.inMemory();
+  }
+  inMemory(): DerivedPlan[] {
     return [...this.entries.values()].map(entry => entry.plan).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)).map(plan => this.derive(plan));
   }
   /** The plan still open: `active`, or `done` and awaiting its close. */
@@ -200,7 +228,12 @@ export class PlanBoard {
   }
   /** A signature of everything a viewer of the plans shows (statuses included); it changes when and only when the picture does. */
   signature(): string {
-    return JSON.stringify(this.plans().map(plan => [plan.id, plan.title, plan.status, plan.nodes.map(node => [node.id, node.title, node.owner, node.status, node.accepted ? 1 : 0, node.links.length, node.after.join(',')])]));
+    if (!this.entries.size) return '[]';
+    const key = this.revision + ':' + (this.options.workRevision?.() ?? 'x');
+    if (this.picture?.key === key) return this.picture.signature;
+    const signature = JSON.stringify(this.inMemory().map(plan => [plan.id, plan.title, plan.status, plan.nodes.map(node => [node.id, node.title, node.owner, node.status, node.accepted ? 1 : 0, node.links.length, node.after.join(',')])]));
+    this.picture = {key, signature};
+    return signature;
   }
   /** A plan of this session by id with live statuses, or undefined (it never reads files or the disk). */
   mine(id: string): DerivedPlan | undefined {
@@ -314,8 +347,11 @@ export class PlanBoard {
    */
   peekChanges(actor: string): {readonly text: string; readonly token: string} | undefined {
     if (!isDirector(actor)) return undefined;
+    return this.changes(actor, this.plans());
+  }
+  private changes(actor: string, plans: readonly DerivedPlan[]) {
     const blocks: string[] = [], pending = new Map<string, Map<string, string>>();
-    for (const plan of this.plans()) {
+    for (const plan of plans) {
       if (plan.status === 'abandoned') continue;
       const known = this.baseline(actor, plan);
       const lines = planChanges(plan, known);

@@ -186,10 +186,10 @@ export async function createSessionHubForHost(host: ProjectHost, terminal?: Term
     }
     sessions.sort((a, b) => b.updated - a.updated || a.id.localeCompare(b.id));
     // Plans are part of the picture only for open sessions that have any: the signature is empty otherwise, so a session without a plan costs nothing here.
-    const plansNow = JSON.stringify([...live.values()].flatMap(entry => {
+    const plansNow = [...live.values()].flatMap(entry => {
       if (!entry.app) return [];
-      try {const plans = entry.app.plans.signature(); return plans === '[]' ? [] : [[entry.id, plans]];} catch {return [];}
-    }));
+      try {const plans = entry.app.plans.signature(); return plans === '[]' ? [] : [entry.id + ':' + plans];} catch {return [];}
+    }).join('|');
     if (plansNow !== plansSignature) {plansSignature = plansNow; plansRevision += 1;}
     // The team stream is memoised per session on its store revision, so this is a lookup unless something changed.
     const teamNow = [...live.values()].flatMap(entry => {
@@ -249,15 +249,8 @@ export async function createSessionHubForHost(host: ProjectHost, terminal?: Term
   function attach(entry: Live, app: SessionApplication) {
     entry.app = app;
     const detach = terminal?.attach(app);
-    // Pure assistant deltas go only to the session handle.
-    const store = app.store;
-    let structure = store.structureRevision;
-    const stop = store.subscribe(() => {
-      if (structure === store.structureRevision) return;
-      structure = store.structureRevision;
-      publish();
-    });
-    entry.stopData = () => {stop(); detach?.();};
+    // subscribeStatus already observes structural store publications and skips pure text deltas.
+    entry.stopData = () => detach?.();
     entry.stopStatus = app.subscribeStatus(publish);
     entry.stopPlans = app.plans.subscribe(publish);
   }
@@ -423,6 +416,7 @@ export async function createSessionHubForHost(host: ProjectHost, terminal?: Term
       catalog.clear();
       for (const info of listed.sessions) catalog.set(info.id, {title: info.title, created: info.created, updated: info.updated});
       issues = listed.issues;
+      for (const entry of live.values()) entry.app?.plans.refresh();
       publish();
       return hub.getSnapshot();
     },

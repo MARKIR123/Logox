@@ -755,16 +755,30 @@ function freezeRounds(raw: MessageFrame, messages: readonly Message[], activitie
     view: string, sessionId: string, liveIndex: Map<Message, number>, all: readonly ActorActivity[]): SettledPrefix | undefined {
   let splitIdx = 0;
   const attempts = actorAttempts(all);
+  // A report or resumed attempt can span several user turns. Keep that whole activity
+  // in the tail by selecting the latest boundary no earlier activity crosses.
+  const ends = new Map<string, number>();
+  const positions = new Map<Message, number>();
+  for (let i = 0; i < raw.length; i++) {
+    const m = raw.at(i)!;
+    if (m.sessionId !== sessionId) continue;
+    if (startsRound(m)) positions.set(m, i);
+    if (m.activityId) ends.set(m.activityId, i);
+  }
+  let through = -1;
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i]!, id = m.activityId ?? '';
     const activity = (isDirector(view) ? attempts.get(id)?.at(-1) : undefined) ?? activities.get(id);
-    if (startsRound(m) && !(isDirector(view) && activity?.kind === 'actor')) splitIdx = i;
+    if ((positions.get(m) ?? -1) > through && !(isDirector(view) && activity?.kind === 'actor')) splitIdx = i;
+    if (id) {
+      through = Math.max(through, ends.get(id) ?? -1);
+      for (const attempt of attempts.get(id) ?? []) through = Math.max(through, ends.get(attempt.activityId) ?? -1);
+    }
     if (activity && !isFinished(activity.status) || m.step?.state === 'waiting' || m.step?.state === 'running') break;
   }
   if (!splitIdx) return;
   const boundary = messages[splitIdx]!;
-  let start = raw.length - 1;
-  while (start >= 0 && raw.at(start) !== boundary) start--;
+  const start = positions.get(boundary)!;
   if (start <= 0) return;
   const activityIds = new Set<string>(), roots = new Set<string>();
   const launches = new Map<string, Message>(), checks = new Set<string>(), waits = new Set<string>();
@@ -898,7 +912,7 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
     return copy ?? list;
   };
   if (isDirector(view) && relevant.every(({oldMsg: m, regroup}) => !regroup && m.activityId &&
-      prev.projection.staged.has(m.activityId) && m.kind && m.step?.state === 'running' && !prev.projection.liveIndex.has(m))) {
+      prev.projection.staged.has(m.activityId) && ((!m.kind && !m.step) || m.kind && m.step?.state === 'running') && !prev.projection.liveIndex.has(m))) {
     // The top-level entries serve only as actor anchors. Keep their identity
     // and patch the transcript, never clone a cold session's messages or token map.
     const cards = new Map<string, boolean>();
@@ -1187,9 +1201,12 @@ export function buildStageDocument(...args: [...StageArgs, previous?: RowDocumen
   const policy = controls.toolOutput ?? ui.toolOutput;
   const projection = messageProjection(snapshot, sessionId, view, policy);
   const live = liveCardState(projection);
+  const pending = (state: RuntimeSnapshot) => state.interactions.some(request => request.status === 'pending' &&
+    request.sessionId === sessionId && (isDirector(view) || request.ownerId === view));
+  const hasPending = pending(snapshot);
   const key = JSON.stringify([sessionId, view, controls.projectRoot, policy, ui.thinkingDisplay, ui.diffLayout,
     userLabelRevision(), imageRevision(), controls.focusedStop, controls.hoveredStop, [...controls.stopping ?? []],
-    controls.focusedQuestionId, controls.activeShortcutsId, snapshot.interactions.length ? responses : null]);
+    controls.focusedQuestionId, controls.activeShortcutsId, hasPending ? responses : null]);
   const old = previous && stages.get(previous);
   const rev = themeRevision();
   if (previous && old && key === old.key && roles === old.roles && shallowEqualBoolMap(old.folds, folds) &&
@@ -1200,7 +1217,7 @@ export function buildStageDocument(...args: [...StageArgs, previous?: RowDocumen
     const stream = tail && last && last.id === tail.message.id && projection.patchedFrom?.base === old.projection.identity &&
       projection.patchedFrom.minChangedIndex === projection.offset + projection.messages.length - 1;
     const changed = old.rev !== rev || old.width !== width || old.hovered !== hovered;
-    const cards = projection.patchedFrom?.base === old.projection.identity && !old.plan.fixed && !snapshot.interactions.length
+    const cards = projection.patchedFrom?.base === old.projection.identity && !old.plan.fixed && !hasPending
       ? projection.patchedFrom.cards : undefined;
     if ((projection === old.projection || stream || cards) && !(changed && old.plan.fixed)) {
       if (cards) {
@@ -1240,7 +1257,7 @@ export function buildStageDocument(...args: [...StageArgs, previous?: RowDocumen
   const prefix = old?.plan.prefix;
   if (previous && old && prefix && prefix.version === projection.settledPrefix?.settledVersion &&
       old.key === key && roles === old.roles && old.rev === rev && old.width === width && old.hovered === hovered &&
-      !old.plan.fixed && shallowEqualBoolMap(old.folds, folds) && !snapshot.interactions.length && !old.snapshot.interactions.length &&
+      !old.plan.fixed && shallowEqualBoolMap(old.folds, folds) && !hasPending && !pending(old.snapshot) &&
       !projection.groupedOutages.length && [...projection.settledPrefix.liveCards].every(m => old.live.get(m) === live.get(m))) {
     plan.prefix = prefix;
     plan.reuse = previous;

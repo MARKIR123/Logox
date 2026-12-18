@@ -4,6 +4,7 @@
  * messages are the records, and this function reads them again whenever the store changes. `/tasks` (`src/commands/tasks-page.ts`) and the headless
  * report (`src/headless.ts`) both read it, so they cannot disagree.
  */
+import {messageFrame} from './message-frame.js';
 import {oneLine} from './narration.js';
 import {actorAttempts, isFinished, isUnfinished} from './activity-status.js';
 import type {Activity, ActivityStatus, AutomaJobState, Message, RuntimeSnapshot} from './contracts.js';
@@ -69,6 +70,15 @@ export interface Delegation {
 
 const SETTLED_JOB: ReadonlySet<string> = new Set(['done', 'blocked', 'failed', 'cancelled', 'denied', 'interrupted', 'skipped']);
 const SUMMARY_LIMIT = 400;
+const summaries = new WeakMap<Activity, {recorded: Activity['summary']; spoken: string | undefined; summary: string}>();
+function activitySummary(activity: Activity, recorded: Activity['summary'], spoken: string | undefined): string {
+  const cached = summaries.get(activity);
+  if (cached && cached.recorded === recorded && cached.spoken === spoken) return cached.summary;
+  const candidates = recorded?.source === 'model' ? [recorded.title] : [recorded?.report, activity.diagnostic, spoken, recorded?.title];
+  const summary = oneLine(candidates.find(text => text && !isEchoedEnvelope(text)) ?? '', SUMMARY_LIMIT);
+  if (Object.isFrozen(activity)) summaries.set(activity, {recorded, spoken, summary});
+  return summary;
+}
 const UNFINISHED_STOPS: ReadonlySet<string> = new Set(['interrupted', 'shutdown', 'stalled', 'cancelled_by_user', 'cancelled_by_director', 'error', 'max_tokens']);
 const UNFINISHED_STATUS: ReadonlySet<string> = new Set(['failed', 'interrupted', 'cancelled']);
 /**
@@ -116,7 +126,7 @@ export function projectDelegations(input: ProjectionInput, index?: {
   // What each activity last said (assistant text, no reasoning), and the round summary of a Director round whose last words came from a continuation of it.
   const fallback = new Map<string, string>();
   const spoken = index?.spoken ?? fallback;
-  if (!index) for (const message of snapshot.messages) if (message.activityId && message.role === 'assistant' && message.kind !== 'thinking' && message.text.trim()) fallback.set(message.activityId, message.text);
+  if (!index) for (const message of messageFrame(snapshot)) if (message.activityId && message.role === 'assistant' && message.kind !== 'thinking' && message.text.trim()) fallback.set(message.activityId, message.text);
   const continued = new Map<string, Activity>();
   for (const activity of snapshot.activities) {
     const root = activity.rootActivityId ?? activity.activityId;
@@ -151,8 +161,7 @@ export function projectDelegations(input: ProjectionInput, index?: {
     // The structured summary (the model's round summary line) when there is one, else the report, else what the activity last said.
     const written = recorded?.source === 'model';
     // A text that is only the input echoed back (the `Goal:` line of the fallback report, a `[Message from X · …]` envelope) says nothing about the result: the next candidate is used.
-    const candidates = written ? [recorded!.title] : [recorded?.report, activity.diagnostic, spoken.get(activity.activityId), recorded?.title];
-    const summary = oneLine(candidates.find(text => text && !isEchoedEnvelope(text)) ?? '', SUMMARY_LIMIT);
+    const summary = settled ? activitySummary(activity, recorded, spoken.get(activity.activityId)) : '';
     const original = attempts.get(activity.activityId)?.[0] ?? activity;
     const title = original.taskTitle ?? original.title;
     nodes.push({
@@ -168,7 +177,7 @@ export function projectDelegations(input: ProjectionInput, index?: {
 
   // Automa jobs: the swarm state of the dispatching activity's tool messages, the latest state of each job id.
   const jobs = new Map<string, Delegation>();
-  for (const message of index?.swarms.values() ?? snapshot.messages) {
+  for (const message of index?.swarms.values() ?? messageFrame(snapshot)) {
     const swarm = message.step?.swarm;
     const dispatcher = message.activityId ? byId.get(message.activityId) : undefined;
     if (!swarm || !dispatcher) continue;

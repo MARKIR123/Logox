@@ -1,7 +1,7 @@
 import type {Message, RuntimeSnapshot} from './contracts.js';
 
 type Messages = RuntimeSnapshot['messages'];
-const frames = new WeakMap<RuntimeSnapshot, MessageFrame>();
+const frames = new WeakMap<Pick<RuntimeSnapshot, 'messages'>, MessageFrame>();
 const lists = new WeakMap<Messages, MessageFrame>();
 
 /** A path-copied 32-way vector. A publication owns its root and only the pages
@@ -109,9 +109,26 @@ export class MessageFrame {
     return {length, list: () => Array.from({length}, (_, i) => this.at(positions[i]!)!)};
   }
 
+  forActivities(ids: ReadonlySet<string>): Message[] {
+    const positions = [...ids].flatMap(id => this.indexed().activity.get(id) ?? []).sort((a, b) => a - b);
+    return this.read(positions).list();
+  }
+
   forActivity(id: string) {return this.read(this.indexed().activity.get(id) ?? []).list();}
   visible(sessionId: string, ownerId?: string) {
     return this.read(this.indexed().views.get(ownerId === undefined ? sessionId : sessionId + '\0' + ownerId) ?? []);
+  }
+
+  findLast(test: (message: Message) => boolean): Message | undefined {
+    for (let i = this.length - 1; i >= 0; i--) {
+      const message = this.at(i)!;
+      if (test(message)) return message;
+    }
+    return undefined;
+  }
+
+  *[Symbol.iterator](): IterableIterator<Message> {
+    for (let i = 0; i < this.length; i++) yield this.at(i)!;
   }
 
   slice(start = 0): Message[] {
@@ -139,7 +156,7 @@ export class MessageFrame {
   }
 }
 
-export function messageFrame(snapshot: RuntimeSnapshot): MessageFrame {
+export function messageFrame(snapshot: Pick<RuntimeSnapshot, 'messages'>): MessageFrame {
   let frame = frames.get(snapshot);
   if (!frame) {
     // Imported snapshots already have a flat representation. Borrow it,

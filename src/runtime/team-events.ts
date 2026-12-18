@@ -387,10 +387,18 @@ export function sameTeamInputs(before: RuntimeSnapshot, after: RuntimeSnapshot):
  * a new revision projects to an identical list, so a view that lays the stream out again only when it changes never does for an unrelated store change.
  */
 export class TeamStream {
+  private static readonly stores = new WeakMap<object, TeamStream>();
+  /** Board and sidebar read the same store-only projection. Pending mailbox events belong to the hub. */
+  static forStore(store: object): TeamStream {
+    let stream = this.stores.get(store);
+    if (!stream) this.stores.set(store, stream = new TeamStream());
+    return stream;
+  }
   private previous?: RuntimeSnapshot;
-  private deliveries = '';
+  private deliveries: TeamInput['deliveries'];
   private records?: TeamRecords;
-  private dynamic = '';
+  private dynamic: Candidate[] = [];
+  private fallback: (number | undefined)[] = [];
   private postRevision = -1;
   private projected: Delegation[] = [];
   get delegations(): readonly Delegation[] {return this.projected;}
@@ -401,7 +409,7 @@ export class TeamStream {
   changes = 0;
   get(input: TeamInput): readonly TeamEvent[] {
     const {snapshot, sessionId} = input;
-    const deliveries = JSON.stringify(input.deliveries ?? []);
+    const deliveries = input.deliveries;
     const stable = this.records?.sessionId === sessionId && deliveries === this.deliveries;
     if (stable && snapshot === this.previous) return this.events;
     const prior = this.previous;
@@ -423,15 +431,17 @@ export class TeamStream {
     // Posted messages are immutable. Compare only derived dispatches,
     // pending deliveries and results, including their fallback times.
     records.usesLastTime = candidates.some(item => item.at === undefined && item.seq === Infinity);
-    const signature = JSON.stringify(candidates.map(item => [item, item.at ?? records.known.at(item.seq === Infinity ? -1 : item.seq)]));
-    if (changed !== undefined && this.postRevision === records.postRevision && signature === this.dynamic) return this.events;
-    this.dynamic = signature;
+    const times = candidates.map(item => item.at ?? records.known.at(item.seq === Infinity ? -1 : item.seq));
+    if (changed !== undefined && this.postRevision === records.postRevision && isDeepStrictEqual(times, this.fallback) &&
+        isDeepStrictEqual(candidates, this.dynamic)) return this.events;
+    this.dynamic = candidates;
+    this.fallback = times;
     this.postRevision = records.postRevision;
     const next = ordered(records, candidates);
     // On reset only, equivalent replayed records still preserve the consumer's identity.
     if (this.computed > 1 && next.length === this.events.length &&
         changed === undefined &&
-        JSON.stringify(next) === JSON.stringify(this.events)) return this.events;
+        isDeepStrictEqual(next, this.events)) return this.events;
     this.events = next;
     this.changes++;
     return next;

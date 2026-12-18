@@ -61,6 +61,8 @@ Follow "Add a built-in tool" in [`src/tools/AGENTS.md`](../tools/AGENTS.md), ste
 - Tests: `tests/actor-collaboration-enhancements.test.ts`, `tests/actor-collaboration.test.ts`.
 
 ## 4. Hard Boundaries
+
+- Use `src/runtime/message-frame.ts:messageFrame()` for activity-specific tool observations in `facts.ts` and `prosoche.ts`. Streaming snapshots must stay lazy. See `tests/runtime-timeline-incremental.test.ts`.
 - `prosoche.ts:Prosoche.start()` samples on activity changes and its timer. Message-only updates do not trigger a sample. See `tests/prosoche.test.ts`.
 
 - **All work of an open plan shares the plan's root; a human message joins it; with no open plan a human message starts a new root**: `../runtime/plan.ts:Plan` carries `root` (set at `create`, including the auto-create of `../store/plans.ts:PlanBoard.attach()`, and when an `add` reopens a closed plan; persisted by `../runtime/plan-file.ts`). `src/app/input.ts:dispatchInput` gives a human task `PlanBoard.openPlanRoot()` with `grantExecution` (no keyword rule), and `services.ts:ActorServices.execute()` dispatches a Director's tasks under it; every root-keyed mechanism (held reports, `facts.ts:openWork()`, fold on a new task) is therefore per plan. Recovery counts are per node (`recovery.ts:budgetKey()` = `<root>#<node>`, old plain keys still read; `recovery.ts:ActorRecovery.lift()` and `grantExecution()` clear a root's node keys too), and abandoning a whole plan cancels the live non-Director activities of its root (`PlanBoardOptions.onAbandon`, wired in `src/app/plans.ts:createPlans()`). Enforced by `tests/plan-root.test.ts`.
