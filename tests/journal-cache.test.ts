@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {createHash} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {mkdtemp, readFile, rm, truncate, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -17,6 +17,18 @@ async function fixture(t: TestContext) {
   t.after(() => rm(root, {recursive: true, force: true}));
   return {root, journal: new Journal(root)};
 }
+
+test('a burst of events is deduplicated and a same-size external edit wins over the cached rows', async t => {
+  const {journal} = await fixture(t);
+  const a = randomUUID(), b = randomUUID(), c = randomUUID();
+  const event = {version: 1 as const, ...identity, time: 1, text: 'first', kind: 'task_notice' as const, id: a};
+  await journal.appendSystems('s', [event, event, {...event, id: b}]);
+  const path = journal.path('s', '$system') + '.events.json';
+  const raw = await readFile(path, 'utf8');
+  await writeFile(path, raw.replace('first', 'other'));
+  await journal.appendSystem({...event, id: c});
+  assert.deepEqual((await journal.systemEvents('s')).map(({id, text}) => [id, text]), [[a, 'other'], [b, 'first'], [c, 'first']]);
+});
 
 test('recent files keep 32 ledgers and evict the least recently used', () => {
   const cache = new RecentFiles<string>();
@@ -127,7 +139,15 @@ test('asynchronous history hashes yield and match exact array bytes for full and
   setImmediate(() => {yielded = true;});
   assert.equal(await prefixDigestAsync(frozen, 1000), prefixDigest(entries, 1000));
   assert.ok(yielded);
-  assert.equal(digest(await historySnapshotAsync([entries[0]!], frozen)), exact([...entries, entries[0]]));
+  const appended = await historySnapshotAsync([entries[0]!], frozen);
+  assert.equal(digest(appended), exact([...entries, entries[0]]));
+  yielded = false;
+  setImmediate(() => {yielded = true;});
+  assert.equal(await prefixDigestAsync(appended, 1000), prefixDigest(entries, 1000));
+  assert.equal(await prefixDigestAsync(appended, frozen.length), digest(frozen));
+  assert.equal(yielded, false, 'a local append reuses both validated ranges without rehashing history');
+  const other = historySnapshot([{i: -1, text: 'other branch'}], frozen);
+  assert.notEqual(await prefixDigestAsync(other, other.length), digest(appended));
   assert.equal(await prefixDigestAsync([], 0), exact([]));
 });
 

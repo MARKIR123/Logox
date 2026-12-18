@@ -45,6 +45,40 @@ export function windowState(store: RuntimeStore, ownerId: string): string {
   const latest = own[0]?.status;
   return latest && latest !== 'paused' ? states[latest] : 'Ready';
 }
+type Meter = ReturnType<ContextManager['meter']>;
+interface UsageSnapshot {
+  meters: Meter[];
+  counts: number[];
+  subscriptions: string;
+  models: Config['models'];
+  catalogs: Config['catalogs'];
+  session: TokenTotals;
+  cost: ReturnType<typeof costOf>;
+  windows: Map<Meter, {totals: TokenTotals; cost: ReturnType<typeof costOf>}>;
+}
+const readings = new WeakMap<StageStatusOptions, UsageSnapshot>();
+
+function usageSnapshot(options: StageStatusOptions) {
+  const {contexts, config, sessionId} = options;
+  const subscriptions = options.subscriptions?.() ?? new Set<string>();
+  const key = JSON.stringify([...subscriptions]);
+  const meters = [...contexts.sessionMeters(sessionId).values()];
+  const old = readings.get(options);
+  if (old && old.subscriptions === key && old.models === config.models && old.catalogs === config.catalogs &&
+      old.meters.length === meters.length && meters.every((m, i) => old.meters[i] === m && old.counts[i] === m.usageRevision)) return old;
+  const windows: UsageSnapshot['windows'] = new Map();
+  const skip = (provider: string) => subscriptions.has(provider);
+  const records = meters.flatMap(meter => {
+    const own = meter.usageRecords();
+    windows.set(meter, {totals: totals(own), cost: costOf(own, config, skip)});
+    return own;
+  });
+  const result = {meters, counts: meters.map(m => m.usageRevision), subscriptions: key, models: config.models, catalogs: config.catalogs,
+    session: totals(records), cost: costOf(records, config, skip), windows};
+  readings.set(options, result);
+  return result;
+}
+
 export function stageStatus(options: StageStatusOptions, ownerId: string): StageStatus {
   const {sessionId, cwd, store, actors, registry, taskModels, contexts, permissions, config} = options;
   const activities = store.getSnapshot().activities.filter(activity => activity.sessionId === sessionId && activity.ownerId === ownerId);
@@ -62,12 +96,8 @@ export function stageStatus(options: StageStatusOptions, ownerId: string): Stage
     effort = thinking.levels.length > 1 ? thinking.effort : 'Unsupported';
   } catch (error) {effort = 'Unavailable'; effortError = error instanceof Error ? error.message : String(error);}
   const reading = contexts.status(identity), meter = contexts.meter(identity);
-  const metersBySession = [...contexts.sessionMeters(sessionId).values()];
-  const sessionRecords = metersBySession.flatMap(item => item.usageRecords());
-  const windowTotals = totals(meter.usageRecords()), session = totals(sessionRecords);
-  const subscriptions = options.subscriptions?.() ?? new Set<string>();
-  const cost = costOf(sessionRecords, config, provider => subscriptions.has(provider));
-  const ownCost = costOf(meter.usageRecords(), config, provider => subscriptions.has(provider));
+  const {session, cost, windows} = usageSnapshot(options);
+  const {totals: windowTotals, cost: ownCost} = windows.get(meter)!;
   const actor = actors.find(ownerId);
   const git = options.git?.();
   const hit = modelTable.resolve(selected.provider, selected.model, {catalogs: config.catalogs}), price = modelPrice(config, selected.provider, selected.model);
@@ -89,8 +119,7 @@ export function stageStatus(options: StageStatusOptions, ownerId: string): Stage
 }
 /** Tokens and cost of one actor's window in this session (the /ensemble "This session" block). */
 export function actorUsage(options: StageStatusOptions, ownerId: string): {input: number; output: number; cost?: string} {
-  const records = options.contexts.meter({sessionId: options.sessionId, ownerId}).usageRecords();
-  const sum = totals(records), subscriptions = options.subscriptions?.() ?? new Set<string>();
-  const cost = costOf(records, options.config, provider => subscriptions.has(provider));
+  const meter = options.contexts.meter({sessionId: options.sessionId, ownerId});
+  const {totals: sum, cost} = usageSnapshot(options).windows.get(meter)!;
   return {input: sum.input, output: sum.output, ...(cost ? {cost: (cost.partial ? '~' : '') + cost.currency + ' ' + cost.amount.toFixed(4)} : {})};
 }

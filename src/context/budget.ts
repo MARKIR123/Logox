@@ -10,6 +10,22 @@ import {runtimeContextText} from '../runtime/context-updates.js';
 // immutable snapshots may share this state. Ordinary caller arrays can still change.
 const prefixes = new WeakMap<readonly unknown[], ReturnType<typeof createHash>>();
 
+// Recent validated ranges survive a local append, including an old saved fold or context.
+// Copy a bounded table, never a parent reference. Independent branches cannot pollute each other.
+const ranges = new WeakMap<readonly unknown[], Map<number, string>>();
+function remember(entries: readonly unknown[], length: number, hash: string) {
+  const table = ranges.get(entries);
+  if (!table) return;
+  table.delete(length);
+  if (table.size >= 8) table.delete(table.keys().next().value!);
+  table.set(length, hash);
+}
+function publishHash(snapshot: readonly unknown[], hash: ReturnType<typeof createHash>, previous?: readonly unknown[]) {
+  prefixes.set(snapshot, hash);
+  ranges.set(snapshot, new Map(previous && ranges.get(previous)));
+  if (previous && prefixes.has(previous)) remember(snapshot, previous.length, digest(previous));
+}
+
 function arrayHash(values: readonly unknown[], prefix?: readonly unknown[]) {
   const prior = prefix && prefixes.get(prefix);
   const hash = prior?.copy() ?? createHash('sha256').update('[');
@@ -23,7 +39,7 @@ function arrayHash(values: readonly unknown[], prefix?: readonly unknown[]) {
 /** Publish a new immutable journal snapshot, extending the exact JSON digest of its predecessor. */
 export function historySnapshot<T>(entries: readonly T[], previous?: readonly T[]): readonly T[] {
   const snapshot = Object.freeze(previous ? [...previous, ...entries] : entries);
-  prefixes.set(snapshot, arrayHash(snapshot, previous));
+  publishHash(snapshot, arrayHash(snapshot, previous), previous);
   return snapshot;
 }
 
@@ -39,24 +55,29 @@ export function prefixDigest(entries: readonly unknown[], length: number): strin
 async function arrayHashAsync(values: readonly unknown[], prefix?: readonly unknown[]) {
   const prior = prefix && prefixes.get(prefix);
   const hash = prior?.copy() ?? createHash('sha256').update('[');
-  let nextYield = performance.now() + 8;
+  let nextYield = performance.now() + 3;
   for (let i = prior ? prefix!.length : 0; i < values.length; i++) {
     if (i) hash.update(',');
     hash.update(JSON.stringify(values[i]) ?? 'null');
-    if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
+    if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 3;}
   }
   return hash;
 }
 
 export async function historySnapshotAsync<T>(entries: readonly T[], previous?: readonly T[]): Promise<readonly T[]> {
   const snapshot = Object.freeze(previous ? [...previous, ...entries] : entries);
-  prefixes.set(snapshot, await arrayHashAsync(snapshot, previous));
+  publishHash(snapshot, await arrayHashAsync(snapshot, previous), previous);
   return snapshot;
 }
 
 export async function prefixDigestAsync(entries: readonly unknown[], length: number): Promise<string> {
-  const values = length === entries.length ? entries : entries.slice(0, length);
-  return (prefixes.get(values)?.copy() ?? await arrayHashAsync(values)).update(']').digest('hex');
+  const full = length === entries.length;
+  const cached = ranges.get(entries)?.get(length);
+  if (cached) {remember(entries, length, cached); return cached;}
+  const hash = full ? prefixes.get(entries)?.copy() : undefined;
+  const result = (hash ?? await arrayHashAsync(full ? entries : entries.slice(0, length))).update(']').digest('hex');
+  if (!full && length >= 0 && length < entries.length) remember(entries, length, result);
+  return result;
 }
 
 export function textTokenWeight(text: string): number {
@@ -100,8 +121,8 @@ function messageTokens(message: ModelMessage): number {
   return estimateText(JSON.stringify(textOnly)) + (images?.length ?? 0) * IMAGE_TOKENS + 8;
 }
 export function estimateRequest(request: ModelRequest): number {
-  const expanded = extractDiscoveredToolNames(retainDiscoveryPairs(request.messages, extractDiscoveredToolNames(request.messages)));
-  const tools = request.toolDiscovery ? request.tools.filter(tool => !tool.deferLoading || expanded.has(tool.name))
+  const expanded = request.toolDiscovery ? extractDiscoveredToolNames(retainDiscoveryPairs(request.messages, extractDiscoveredToolNames(request.messages))) : undefined;
+  const tools = request.toolDiscovery ? request.tools.filter(tool => !tool.deferLoading || expanded!.has(tool.name))
     .map(({deferLoading: _, ...tool}) => tool) : request.tools;
   return estimateText(request.system) + estimateText(JSON.stringify(tools)) + 16 +
     request.messages.reduce((sum, message) => sum + estimateMessage(message), 0);
@@ -131,13 +152,23 @@ function requestHeader(request: ModelRequest) {
   return digest({system: request.system, tools: request.tools, ...(request.toolDiscovery ? {toolDiscovery: request.toolDiscovery} : {})});
 }
 
+const verified = new WeakSet<object>();
 function immutable(value: unknown): boolean {
-  return !value || typeof value !== 'object' || Object.isFrozen(value) && Object.values(value).every(immutable);
+  if (!value || typeof value !== 'object' || verified.has(value)) return true;
+  if (!Object.isFrozen(value) || !Object.values(value).every(immutable)) return false;
+  verified.add(value);
+  return true;
+}
+
+// Keep immutable messages by reference. Only mutable or replaced messages need serialization.
+function matchesPrefix(saved: ModelMessage | string, current: ModelMessage): boolean {
+  if (saved === current) return true;
+  return (typeof saved === 'string' ? saved : JSON.stringify(saved)) === JSON.stringify(current);
 }
 
 /** An anchor belongs to the exact model, rules, tool schemas and projected prefix. */
 export class TokenMeter {
-  private anchor: {identity: string; header: string; messages: ModelMessage[]; prefixDigest: string; stable: boolean; tokens: number} | undefined;
+  private anchor: {identity: string; header: string; messages: (ModelMessage | string)[]; tokens: number} | undefined;
   readonly spent = {input: 0, output: 0, cacheRead: 0, cacheWrite: 0};
   private records: UsageRecord[] = [];
   private readonly requests = new Map<UsageRecord['category'], number>();
@@ -148,6 +179,7 @@ export class TokenMeter {
     if (this.records.length) throw new Error('Usage can only be restored before the first request');
     for (const record of restored) {this.records.push({...record}); this.add(record);}
   }
+  get usageRevision(): number {return this.records.length;}
   usageRecords(): readonly UsageRecord[] {return this.records.map(record => ({...record}));}
   /** Requests attempted in this process, including replies that report no usage. */
   recordRequest(category: UsageRecord['category']): void {this.requests.set(category, (this.requests.get(category) ?? 0) + 1);}
@@ -161,8 +193,7 @@ export class TokenMeter {
     const anchor = this.anchor;
     if (!anchor || anchor.identity !== model.identity || request.messages.length < anchor.messages.length ||
       requestHeader(request) !== anchor.header) return false;
-    if (anchor.stable && anchor.messages.every((message, index) => message === request.messages[index])) return true;
-    return prefixDigest(request.messages, anchor.messages.length) === anchor.prefixDigest;
+    return anchor.messages.every((message, index) => matchesPrefix(message, request.messages[index]!));
   }
   estimate(request: ModelRequest, model: ModelCapacity): number {
     const anchor = this.anchor;
@@ -190,8 +221,8 @@ export class TokenMeter {
     if (!usage || !['complete', 'tools'].includes(turn.stop) || !Number.isFinite(usage.input + usage.output) ||
       usage.input <= 0 || usage.output < 0) {this.anchor = undefined; return;}
     const messages = [...request.messages, turn.message];
-    this.anchor = {identity: model.identity, header: requestHeader(request), messages,
-      prefixDigest: digest(messages), stable: messages.every(immutable), tokens: usage.input + usage.output};
+    this.anchor = {identity: model.identity, header: requestHeader(request),
+      messages: messages.map(message => immutable(message) ? message : JSON.stringify(message)), tokens: usage.input + usage.output};
   }
   invalidate(): void {this.anchor = undefined;}
 }

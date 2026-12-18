@@ -160,6 +160,7 @@ export function withoutAnsweredUnexecuted<T extends ModelMessage>(messages: read
 }
 /** The result a tool call with no recorded result gets in a request (an interrupted run); a fixed sentence the echo guard (`src/kernel/echo-guard.ts`) recognises. */
 export const UNEXECUTED_CALL_TEXT = 'The previous run was interrupted and this tool has no complete result. Re-check the current state before deciding the next step.';
+const withoutSource = new WeakMap<ModelMessage, ModelMessage>();
 /** Repairs the request view only; the raw ledger and already-executed tools are unchanged. */
 export function normalizeMessages(messages: readonly ModelMessage[]): ModelMessage[] {
   const output: ModelMessage[] = [], pending = new Map<string, ToolCall>(), excludedCalls = new Set<string>();
@@ -189,8 +190,13 @@ export function normalizeMessages(messages: readonly ModelMessage[]): ModelMessa
     if (message.role === 'assistant' && !message.text && !message.toolCalls?.length && !(message.reasoningCutoff && message.reasoning)) continue;
     if (message.role === 'assistant' && message.reasoningSource) {
       // UI provenance stays in the ledger, not the request or its digest.
-      const {reasoningSource: _, ...input} = message;
-      output.push(input);
+      let clean = withoutSource.get(message);
+      if (!clean) {
+        const {reasoningSource: _, ...input} = message;
+        clean = input;
+        if (Object.isFrozen(message)) withoutSource.set(message, Object.freeze(clean));
+      }
+      output.push(clean);
     } else output.push(message);
     if (message.role === 'assistant') for (const call of message.toolCalls ?? []) {excludedCalls.delete(call.id); pending.set(call.id, call);}
   }

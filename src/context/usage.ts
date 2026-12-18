@@ -1,7 +1,8 @@
 import {z} from 'zod';
 import {createHash} from 'node:crypto';
 import {join} from 'node:path';
-import {StateFile} from '../config/model-preferences.js';
+import {RecordArray} from '../store/record-array.js';
+import {withFileLock} from '../store/file-lock.js';
 import type {Config} from '../config/config.js';
 import {usageRecordSchema, type UsageRecord} from './budget.js';
 import {costOf, modelKey, priceFor} from './cost.js';
@@ -13,23 +14,25 @@ export function usageFileName(sessionId: string, ownerId: string): string {
   return createHash('sha256').update(JSON.stringify([sessionId, ownerId])).digest('hex') + '.json';
 }
 export class UsageLedger {
+  private readonly records = new RecordArray(usageRecordSchema);
   private pending: Promise<void> = Promise.resolve();
   private writes = 0;
   isSaving(): boolean {return this.writes > 0;}
   constructor(private readonly root: string, private readonly report: (message: string) => void) {}
   private file(sessionId: string, ownerId: string) {
-    return new StateFile(join(this.root, usageFileName(sessionId, ownerId)), ledgerSchema);
+    return join(this.root, usageFileName(sessionId, ownerId));
   }
   async read(sessionId: string, ownerId: string): Promise<UsageRecord[]> {
-    try {return await this.file(sessionId, ownerId).read() ?? [];}
+    try {return (await this.records.read(this.file(sessionId, ownerId))).map(record => ({...record}));}
     catch {this.report('Usage records unreadable; original file preserved; this process starts recording from zero.'); return [];}
   }
   record(sessionId: string, ownerId: string, record: UsageRecord): void {
     const timed = {...record, time: record.time ?? Date.now()};
     this.writes++;
-    this.pending = this.pending.then(() => this.file(sessionId, ownerId).update(current => {
-      const records = current ?? [];
-      return records.some(item => item.id === record.id) ? records : [...records, timed];
+    const file = this.file(sessionId, ownerId);
+    this.pending = this.pending.then(() => withFileLock(file, async () => {
+      const records = await this.records.read(file);
+      if (!records.some(item => item.id === timed.id)) await this.records.write(file, [...records, usageRecordSchema.parse(timed)]);
     })).catch(() => {this.report('Usage save failed; this process\'s statistics remain viewable and the original file is preserved.');})
       .finally(() => {this.writes--;});
   }

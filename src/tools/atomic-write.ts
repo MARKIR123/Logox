@@ -10,6 +10,8 @@ export interface AtomicWriteOptions {
    * temporary-file-then-rename used for Logox's own state files.
    */
   durable?: boolean;
+  /** Creation mode for private state files. */
+  mode?: number;
   /** The replace step, injectable for tests. */
   replace?: (from: string, to: string) => Promise<void>;
 }
@@ -49,7 +51,7 @@ export async function atomicWrite(path: string, bytes: Buffer, options: AtomicWr
   if (!options.durable) {
     const temporary = join(dirname(path), '.' + randomUUID() + '.logox-tmp');
     return stage(temporary, async () => {
-      await writeFile(temporary, bytes, {flag: 'wx'});
+      await writeFile(temporary, bytes, {flag: 'wx', mode: options.mode});
       await replace(temporary, path);
     });
   }

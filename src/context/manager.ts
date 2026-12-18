@@ -19,7 +19,7 @@ import {canonicalToolName} from '../tools/types.js';
 import {retainDiscoveryPairs, extractDiscoveredToolNames} from '../tools/discovery.js';
 import {contextSnapshot, retainRuntimeContext} from './continuity.js';
 import {turnUsageOf, type costOf} from './cost.js';
-import {allocateContext, categoryWeights, type ContextBreakdown} from './breakdown.js';
+import {allocateContext, categoryWeights, weightsFor, type ContextBreakdown} from './breakdown.js';
 import {imageCount, imageReference, imagesAsText, ROUTINE_IMAGE_LIMIT} from './images.js';
 
 type Identity = {sessionId: string; ownerId: string; activityId?: string};
@@ -81,9 +81,13 @@ const SUMMARY_TOKENS = 4000;
 /** A superseded read may be tombstoned while the cache is warm only when at most this many estimated tokens follow it in the request. */
 export const SUPERSEDE_SUFFIX_TOKENS = 8000;
 interface Fork {readonly base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>; readonly prefix: readonly ModelMessage[]; readonly model: ModelCapacity; readonly safety: number}
+const stripped = new WeakMap<ModelMessage, ModelMessage>();
 function withoutThinking(value: ModelMessage): ModelMessage {
   if (value.role !== 'assistant' || value.reasoningCutoff || !value.reasoning && !value.signature) return value;
+  const cached = stripped.get(value);
+  if (cached) return cached;
   const {reasoning: _reasoning, signature: _signature, ...rest} = value;
+  if (Object.isFrozen(value)) stripped.set(value, Object.freeze(rest));
   return rest;
 }
 function message(entry: HistoryEntry): ModelMessage {
@@ -103,23 +107,57 @@ function splitRounds(entries: readonly HistoryEntry[], records: readonly RoundRe
     }
     return joins ? [] : [index];
   });
+  const buckets = new Map<number, RoundRecord[]>();
+  for (const record of records) {
+    let lo = 0, hi = starts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (starts[mid]! <= record.start) lo = mid + 1;
+      else hi = mid;
+    }
+    const bucket = buckets.get(lo - 1);
+    if (bucket) bucket.push(record);
+    else buckets.set(lo - 1, [record]);
+  }
   return starts.map((start, index) => {
     const end = starts[index + 1] ?? entries.length;
-    const record = records.find(item => item.start >= start && item.start < end && item.end <= end &&
+    const record = buckets.get(index)?.find(item => item.start >= start && item.start < end && item.end <= end &&
       (item.start === start || !!entries[start]?.activityId && item.activityId === entries[start]!.activityId &&
         entries.slice(start, item.start).every(entry => entry.activityId === item.activityId)) &&
       entries.slice(item.end, end).every(entry => entry.role === 'tool'));
     return {start, end, closed: !!record || index < starts.length - 1, ...(record ? {record} : {})};
   });
 }
-async function indexMessages(entries: readonly HistoryEntry[]) {
-  const sourceMessages: ModelMessage[] = [];
-  const resultIndices = new Map<string, number>();
-  const pairs: Pair[] = [];
-  const pending = new Map<string, {callIndex: number; call: ToolCall}>();
-  let nextYield = performance.now() + 8;
-  for (const [index, entry] of entries.entries()) {
+async function warmEstimates(messages: readonly ModelMessage[]): Promise<void> {
+  let deadline = performance.now() + 3;
+  for (const value of messages) {
+    if (Object.isFrozen(value)) {estimateMessage(value); weightsFor(value);}
+    if (performance.now() >= deadline) {await yieldTurn(); deadline = performance.now() + 3;}
+  }
+}
+interface MessageIndex {
+  entries: readonly HistoryEntry[];
+  sourceMessages: ModelMessage[];
+  pairs: Pair[];
+  resultIndices: Map<string, number>;
+  pending: Map<string, {callIndex: number; call: ToolCall}>;
+}
+async function indexMessages(entries: readonly HistoryEntry[], prior?: MessageIndex): Promise<MessageIndex> {
+  // A fork, truncation or external edit invalidates the prefix. Never extend a view another request holds.
+  if (prior && (entries.length < prior.entries.length || !prior.entries.every((entry, i) => entries[i] === entry))) prior = undefined;
+  if (prior?.entries === entries) return prior;
+  const sourceMessages = prior?.sourceMessages.slice() ?? [];
+  const resultIndices = new Map(prior?.resultIndices);
+  const pairs = prior?.pairs.slice() ?? [];
+  const pending = new Map(prior?.pending);
+  let nextYield = performance.now() + 3;
+  for (let index = sourceMessages.length; index < entries.length; index++) {
+    const entry = entries[index]!;
     const value = message(entry);
+    if (Object.isFrozen(entry) && value !== entry.message) {
+      if (value.role === 'user' && value.images) Object.freeze(value.images);
+      Object.freeze(value);
+    }
     sourceMessages.push(value);
     if (value.role === 'assistant' && !value.contextExcluded && !value.toolsExcluded) for (const call of value.toolCalls ?? []) {
       pending.set(call.id, {callIndex: index, call});
@@ -129,13 +167,14 @@ async function indexMessages(entries: readonly HistoryEntry[]) {
       const pair = pending.get(value.callId);
       if (pair) {pairs.push({...pair, resultIndex: index}); pending.delete(value.callId);}
     }
-    if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
+    if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 3;}
   }
-  return {pairs, sourceMessages, resultIndices};
+  return {entries, pairs, sourceMessages, resultIndices, pending};
 }
 /** `estimated` is false only when `input` is anchored on provider-reported usage of the latest response. */
 export interface ContextReading {input: number; high: number; low: number; window: number; output: number; estimated: boolean; categories?: ContextBreakdown}
 export class ContextManager {
+  private readonly indices = new Map<string, MessageIndex>();
   private readonly meters = new Map<string, TokenMeter>();
   private readonly statistics = new Map<string, ContextReading>();
   private readonly imageForced = new Set<string>();
@@ -194,6 +233,7 @@ export class ContextManager {
       const view = await this.buildView(identity, {system: '', tools: []}, 'restore', history);
       if (!view.entries.length || this.statistics.has(key)) return;
       const {model, marks} = view, request = view.requestFor(view.state);
+      await warmEstimates(request.messages);
       const input = estimateRequest(request), categories = allocateContext(input, categoryWeights(request));
       const configuredOutput = typeof this.options.maxOutput === 'function' ? this.options.maxOutput(identity) : this.options.maxOutput;
       if (!this.statistics.has(key)) this.statistics.set(key, {input, high: marks.high, low: marks.low, window: model.window, estimated: true, ...(categories ? {categories} : {}),
@@ -295,9 +335,17 @@ export class ContextManager {
    */
   private planDigests(rounds: readonly Round[], roots: ReadonlyMap<number, string | undefined>, folded: readonly number[], starts: readonly number[], known: Record<string, string> | undefined, segments: PlanSegments): Record<string, string> {
     const result: Record<string, string> = {}, done = new Set(folded);
+    const groups = new Map<string, Round[]>();
+    for (const round of rounds) {
+      const root = roots.get(round.start);
+      if (!root) continue;
+      const group = groups.get(root);
+      if (group) group.push(round);
+      else groups.set(root, [round]);
+    }
     for (const root of new Set(starts.map(start => roots.get(start)))) {
       if (!root) continue;
-      const own = rounds.filter(round => roots.get(round.start) === root);
+      const own = groups.get(root) ?? [];
       const first = own[0];
       if (!first || known?.[first.start] !== undefined || own.some(round => !round.closed || !done.has(round.start))) continue;
       const line = segments.digest(root);
@@ -308,9 +356,10 @@ export class ContextManager {
   /** The segment root of every round by start index: the `rootActivityId` of its first activity's checkpoint, else the activity itself (undefined for an entry without an activity). */
   private async segmentRoots(identity: Identity, entries: readonly HistoryEntry[], rounds: readonly Round[]): Promise<Map<number, string | undefined>> {
     const tasks = await this.options.journal.activeTasks(identity.sessionId);
+    const byId = new Map(tasks.map(task => [task.activityId, task.rootActivityId]));
     return new Map(rounds.map(round => {
       const activityId = entries[round.start]?.activityId;
-      return [round.start, activityId ? tasks.find(task => task.activityId === activityId)?.rootActivityId ?? activityId : undefined] as const;
+      return [round.start, activityId ? byId.get(activityId) ?? activityId : undefined] as const;
     }));
   }
   /**
@@ -326,20 +375,43 @@ export class ContextManager {
     let tasks: TaskCheckpoint[];
     try {tasks = await journal.activeTasks(identity.sessionId);}
     catch {for (const round of stopped) pinned.add(round.start); return pinned;}
-    const completed = (activityId: string) => rounds.some(round => round.record?.activityId === activityId && round.record.status === 'completed');
+    const completed = new Set<string>();
+    let latest = -1;
+    for (const round of rounds) if (round.record?.status === 'completed') {
+      completed.add(round.record.activityId);
+      latest = Math.max(latest, round.start);
+    }
+    const byId = new Map(tasks.map(task => [task.activityId, task]));
+    const resumed = new Set(tasks.filter(task => task.ownerId === identity.ownerId && completed.has(task.activityId)).map(task => task.resumeTaskId));
+    // All stopped tasks in this decision must see the same Director history.
+    const loadDirector = async () => {
+      const entries = await journal.load(identity.sessionId, DIRECTOR_ID);
+      const starts = new Map<string, number>();
+      entries.forEach((entry, i) => {
+        if (entry.role === 'user' && entry.activityId && !starts.has(entry.activityId)) starts.set(entry.activityId, i);
+      });
+      return {entries, starts};
+    };
+    let director: ReturnType<typeof loadDirector> | undefined;
+    let records: ReturnType<Journal['rounds']> | undefined;
     for (const round of stopped) {
       const record = round.record!;
       try {
-        if (tasks.some(task => task.ownerId === identity.ownerId && task.resumeTaskId === record.activityId && completed(task.activityId))) continue;
-        const root = isDirector(identity.ownerId) ? undefined : tasks.find(task => task.activityId === record.activityId)?.rootActivityId;
+        if (resumed.has(record.activityId)) continue;
+        const root = isDirector(identity.ownerId) ? undefined : byId.get(record.activityId)?.rootActivityId;
         let ended: boolean | undefined;
         if (root && root !== record.activityId) {
-          const director = await journal.load(identity.sessionId, DIRECTOR_ID);
-          const at = director.findIndex(entry => entry.role === 'user' && entry.activityId === root);
-          if (at >= 0) ended = (await journal.rounds(identity.sessionId, DIRECTOR_ID, director)).some(item => item.start <= at && at < item.end);
-          else {const status = tasks.find(task => task.activityId === root)?.status; ended = status === undefined ? undefined : isFinished(status);}
+          const {entries, starts} = await (director ??= loadDirector());
+          const at = starts.get(root);
+          if (at !== undefined) {
+            records ??= journal.rounds(identity.sessionId, DIRECTOR_ID, entries);
+            ended = (await records).some(item => item.start <= at && at < item.end);
+          } else {
+            const status = byId.get(root)?.status;
+            ended = status === undefined ? undefined : isFinished(status);
+          }
         }
-        ended ??= rounds.some(other => other.record?.status === 'completed' && other.start > round.start);
+        ended ??= latest > round.start;
         if (!ended) pinned.add(round.start);
       } catch {pinned.add(round.start);}
     }
@@ -356,16 +428,25 @@ export class ContextManager {
       if (mode !== 'restore') this.options.report?.(identity, '[Context] Invalid saved view; rebuilding from the raw ledger.');
       return undefined;
     });
-    const activityIds = [...new Set(originalEntries.filter(entry => entry.role === 'user' && entry.activityId).map(entry => entry.activityId!))];
+    const ordinals = new Map<string, number>();
+    for (const entry of originalEntries) {
+      if (entry.role === 'user' && entry.activityId && !ordinals.has(entry.activityId)) ordinals.set(entry.activityId, ordinals.size + 1);
+    }
     const anchors = await this.options.anchors?.(identity) ?? [];
     let records: RoundRecord[];
     try {records = history?.records ?? await journal.rounds(identity.sessionId, identity.ownerId, entries);}
     catch {records = []; if (mode !== 'restore') this.options.report?.(identity, '[Context] Invalid round memory; falling back to raw history.');}
     const rounds = splitRounds(entries, records);
-    const {pairs, sourceMessages, resultIndices} = await indexMessages(entries);
+    const key = this.key(identity);
+    const index = await indexMessages(entries, this.indices.get(key));
+    if (Object.isFrozen(entries)) this.indices.set(key, index);
+    const {pairs, sourceMessages, resultIndices} = index;
+    if (entries.length > 512) await yieldTurn();
     const superseded = mode === 'maintenance' ? supersededReads(sourceMessages, this.options.cwd) : new Map<string, string>();
-    const discoveryIds = new Set(retainDiscoveryPairs(sourceMessages, extractDiscoveredToolNames(sourceMessages))
+    const names = extractDiscoveredToolNames(sourceMessages);
+    const discoveryIds = new Set((names.size ? retainDiscoveryPairs(sourceMessages, names) : [])
       .flatMap(value => value.role === 'tool' ? [value.callId] : []));
+    if (entries.length > 512) await yieldTurn();
     let state = await saved;
     if (!state || rounds.some(round => !round.closed && (state!.folded.includes(round.start) || state!.memo && round.start < state!.memo.end))) {
       state = {version: 1, sessionId: identity.sessionId, ownerId: identity.ownerId, sourceLength: entries.length, sourceHash: digest(entries), folded: [], archives: []};
@@ -397,24 +478,39 @@ export class ContextManager {
           (images?.length ? '\n' + images.map(imageReference).join('\n') : '')};
       }
       // A superseded read keeps its place and its call; only the result shrinks to one line. An archived result stays archived.
+      const archivedIndices = new Set(candidate.archives.map(a => a.resultIndex));
       for (const [callId, range] of Object.entries(candidate.superseded ?? {})) {
         const pair = pairByCall.get(callId), result = pair ? raw[pair.resultIndex] : undefined;
-        if (!pair || result?.role !== 'tool' || candidate.archives.some(archive => archive.resultIndex === pair.resultIndex)) continue;
+        if (!pair || result?.role !== 'tool' || archivedIndices.has(pair.resultIndex)) continue;
         const {images: _images, ...bare} = result;
         raw[pair.resultIndex] = {...bare, text: supersededReadText(range)};
       }
       const output: ModelMessage[] = [];
+      const folded = new Set(candidate.folded);
       // The re-attached files sit right after the last folded part, so appending later rounds never moves them.
       let restoreAt: number | undefined;
-      const retain =(start: number, end: number, recent = false) => {
-        const retained = pairs.filter(pair => pair.callIndex >= start && pair.resultIndex < end &&
-          (discoveryIds.has(pair.call.id) || recent && protectedPairs.has(pair.resultIndex)));
-        for (const callIndex of new Set(retained.map(pair => pair.callIndex))) {
+      const retain = (start: number, end: number, recent = false) => {
+        // Pairs are appended in result order. Seek directly to this round's results.
+        let lo = 0, hi = pairs.length;
+        while (lo < hi) {
+          const mid = (lo + hi) >>> 1;
+          if (pairs[mid]!.resultIndex < start) lo = mid + 1;
+          else hi = mid;
+        }
+        const grouped = new Map<number, Pair[]>();
+        for (let i = lo; i < pairs.length && pairs[i]!.resultIndex < end; i++) {
+          const pair = pairs[i]!;
+          if (pair.callIndex < start || !(discoveryIds.has(pair.call.id) || recent && protectedPairs.has(pair.resultIndex))) continue;
+          const group = grouped.get(pair.callIndex);
+          if (group) group.push(pair);
+          else grouped.set(pair.callIndex, [pair]);
+        }
+        for (const [callIndex, group] of grouped) {
           const assistant = raw[callIndex];
           if (assistant?.role !== 'assistant') continue;
-          const ids = new Set(retained.filter(pair => pair.callIndex === callIndex).map(pair => pair.call.id));
+          const ids = new Set(group.map(pair => pair.call.id));
           output.push({...assistant, text: '', toolCalls: assistant.toolCalls?.filter(call => ids.has(call.id))});
-          for (const pair of retained.filter(pair => pair.callIndex === callIndex)) output.push(raw[pair.resultIndex]!);
+          for (const pair of group) output.push(raw[pair.resultIndex]!);
         }
         output.push(...retainRuntimeContext(sourceMessages.slice(start, end), identity.activityId));
       };
@@ -438,18 +534,18 @@ export class ContextManager {
       };
       const prefixEnd = Math.min(rounds[0]?.start ?? entries.length, end);
       if (!candidate.memo) emit(0, prefixEnd);
-      for (const round of rounds) {
+      for (const [roundIndex, round] of rounds.entries()) {
         if (round.start >= end) break;
         if (candidate.memo && round.end <= candidate.memo.end) continue;
-        if (!candidate.folded.includes(round.start)) {emit(round.start, Math.min(round.end, end)); continue;}
+        if (!folded.has(round.start)) {emit(round.start, Math.min(round.end, end)); continue;}
         const summary = round.record?.summary ?? summarizeRound(entries.slice(round.start, round.end).map(message), 'failed');
         const memory = round.record?.memory;
         const lines = journal.sourceLines(identity.sessionId, identity.ownerId, round.start, round.end);
         const planLine = candidate.plans?.[round.start];
         if (planLine) output.push({role: 'assistant', text: planLine});
-        const activityOrdinal = activityIds.indexOf(entries[round.start]?.activityId ?? '') + 1;
+        const activityOrdinal = ordinals.get(entries[round.start]?.activityId ?? '');
         output.push({role: 'assistant', text: formatRoundIndex({
-          ordinal: round.record?.ordinal ?? (activityOrdinal || rounds.indexOf(round) + 1),
+          ordinal: round.record?.ordinal ?? (activityOrdinal ?? roundIndex + 1),
           title: memory ? memory.title : summary.title,
           summary: memory ? memory.summary : [round.record?.status === 'completed' ? '' : ROUND_MARKERS[round.record?.status ?? 'failed'], summary.report].filter(Boolean).join(' '),
           start: lines.start, end: lines.end,
@@ -506,13 +602,10 @@ export class ContextManager {
         }
       }
     }
+    if (entries.length > 512) await yieldTurn();
     const meter = this.meter(identity);
     // Populate cold estimates only for projected messages, yielding between batches.
-    let nextYield = performance.now() + 8;
-    for (const value of projected(state)) {
-      if (Object.isFrozen(value)) estimateMessage(value);
-      if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
-    }
+    await warmEstimates(projected(state));
     let before = meter.estimate(requestFor(state), model);
     // Pinned rounds (stopped or failed, root task still open) are folded by no rule except the last resort below the watermark.
     let pinnedStarts: Set<number> | undefined;
@@ -625,14 +718,15 @@ export class ContextManager {
     const fresh = force ? {} : unseen(state);
     if (Object.keys(fresh).length) {
       const sent = requestFor(state).messages, cold = cacheCold();
-      const costs = sent.map(estimateMessage);
+      const suffix = new Map<string, number>();
       let after = 0;
-      const tail = new Array<number>(sent.length);
-      for (let index = sent.length - 1; index >= 0; index--) {tail[index] = after; after += costs[index]!;}
-      const chosen = Object.fromEntries(Object.entries(fresh).filter(([id]) => {
-        const at = sent.findIndex(value => value.role === 'tool' && value.callId === id);
-        return at >= 0 && (cold || tail[at]! <= SUPERSEDE_SUFFIX_TOKENS);
-      }));
+      for (let index = sent.length - 1; index >= 0; index--) {
+        const value = sent[index]!;
+        if (value.role === 'tool') suffix.set(value.callId, after);
+        if (!cold) after += estimateMessage(value);
+      }
+      const chosen = Object.fromEntries(Object.entries(fresh).filter(([id]) =>
+        suffix.has(id) && (cold || suffix.get(id)! <= SUPERSEDE_SUFFIX_TOKENS)));
       if (Object.keys(chosen).length) {
         next ??= snapshot(state);
         next.superseded = {...state.superseded, ...chosen};
@@ -734,6 +828,7 @@ export class ContextManager {
         this.options.compacting?.(identity, false);
       }
     }
+    if (entries.length > 512) await yieldTurn();
     const input = meter.estimate(request, model);
     const configuredOutput = maxOutputOverride ?? (typeof this.options.maxOutput === 'function' ? this.options.maxOutput(identity) : this.options.maxOutput);
     const output = Math.floor(Math.min(configuredOutput, model.maxOutput ?? Infinity, model.window - input - marks.safety));

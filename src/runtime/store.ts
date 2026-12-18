@@ -19,6 +19,7 @@ export class RuntimeStore {
   private readonly openSteps = new Map<string, Set<string>>();
   private readonly dirty = new Set<number>();
   private reordered = false;
+  private chronological = true;
   private readonly pendingAppends = new Map<string, string>();
   private pending: readonly PendingInput[] = Object.freeze([]);
   private snapshot: RuntimeSnapshot = new MessageFrame([]).publish({revision: 0, pending: this.pending, activities: Object.freeze([]), interactions: Object.freeze([])});
@@ -72,6 +73,16 @@ export class RuntimeStore {
     }
   }
 
+  /** Startup replay can yield to other sessions without publishing partial history. */
+  async replay(fn: () => Promise<void>): Promise<void> {
+    this.batchDepth++;
+    try {await fn();}
+    finally {
+      this.batchDepth--;
+      if (!this.batchDepth && this.flushRequested) this.flush();
+    }
+  }
+
   flush(): void {
     if (this.batchDepth) {
       this.flushRequested = true;
@@ -115,6 +126,7 @@ export class RuntimeStore {
     this.messageIndex.set(id, this.messages.length);
     const message = immutable({id, sessionId, ownerId, role, text, time: Date.now(), ...origin});
     this.dirty.add(this.messages.length);
+    if ((message.time ?? 0) < (this.messages.at(-1)?.time ?? -Infinity)) this.chronological = false;
     this.messages.push(message);
     if (isOpenStep(message.step)) this.trackStep(message, true);
     this.publish('messages');
@@ -132,9 +144,22 @@ export class RuntimeStore {
     this.dirty.add(this.messages.length);
     this.messages.push(entry);
     if ((entry.time ?? 0) < lastTime) {
-      this.messages.sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
       this.reordered = true;
-      this.rebuildIndex();
+      if (!this.chronological) {
+        this.messages.sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
+        this.chronological = true;
+        this.rebuildIndex();
+      } else {
+        // Late notices usually trail the latest message by one slot. Preserve equal-time order.
+        let i = this.messages.length - 1;
+        while (i && (this.messages[i - 1]!.time ?? 0) > time) {
+          const previous = this.messages[i - 1]!;
+          this.messages[i--] = previous;
+          this.messageIndex.set(previous.id, i + 1);
+        }
+        this.messages[i] = entry;
+        this.messageIndex.set(id, i);
+      }
     } else {
       this.messageIndex.set(id, this.messages.length - 1);
     }

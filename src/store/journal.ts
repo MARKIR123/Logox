@@ -1,3 +1,4 @@
+import {RecordArray, parseRecords} from './record-array.js';
 import {isDirector} from '../runtime/director-id.js';
 import {appendFile, mkdir, readFile, stat} from 'node:fs/promises';
 import {createReadStream, stat as statFile} from 'node:fs';
@@ -92,6 +93,8 @@ async function serialize(tails: Map<string, Promise<void>>, key: string, write: 
 }
 
 export class Journal implements HistoryStore {
+  private readonly taskRecords = new RecordArray(taskSchema);
+  private readonly eventRecords = new RecordArray(systemEventSchema);
   private readonly lineMaps = new Map<string, number[]>();
   private readonly ledgers = new RecentFiles<Ledger>();
   private readonly loading = new Map<string, Promise<Ledger | undefined>>();
@@ -131,9 +134,9 @@ export class Journal implements HistoryStore {
     const text = await this.read(this.path(sessionId, ownerId));
     if (text === undefined) return {entries: []};
     const entries: HistoryEntry[] = [], lines = text.split('\n');
-    let issue: string | undefined, nextYield = performance.now() + 8;
+    let issue: string | undefined, nextYield = performance.now() + 3;
     for (let index = 0; index < lines.length - 1; index++) {
-      if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
+      if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 3;}
       try {
         const entry = entrySchema.parse(JSON.parse(lines[index]!));
         if (entry.sessionId !== sessionId || entry.ownerId !== ownerId) throw new Error('Identity mismatch');
@@ -166,7 +169,7 @@ export class Journal implements HistoryStore {
     const entries: HistoryEntry[] = [];
     // Decode bounded chunks so even the initial UTF-8 conversion and line split yield.
     const tailParts: string[] = [];
-    let nextYield = performance.now() + 8;
+    let nextYield = performance.now() + 3;
     try {
       if (version) for await (const chunk of createReadStream(file, {encoding: 'utf8', highWaterMark: 256 * 1024})) {
         const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
@@ -190,7 +193,7 @@ export class Journal implements HistoryStore {
           entries.push(freezeTree(entry));
           // Prime estimates during the yielding scan, before a synchronous first request.
           if (entry.message) estimateMessage(entry.message);
-          if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
+          if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 3;}
         }
       }
       if (tailParts.length) throw new Error('Ledger last line was not fully committed; check backups before restoring');
@@ -285,16 +288,17 @@ export class Journal implements HistoryStore {
   }
   checkpoint(sessionId: string, task: TaskCheckpoint): Promise<void> {
     const operation = this.checkpointTail.then(async () => {
-      const tasks = await this.tasks(sessionId), parsed = taskSchema.parse(task);
+      const file = this.path(sessionId, '$session') + '.tasks.json';
+      const tasks = await this.taskRecords.read(file), parsed = taskSchema.parse(task);
       const existing = tasks.find(item => item.activityId === task.activityId);
       const next = existing ? tasks.map(item => item.activityId === task.activityId
         ? {...parsed, ...(parsed.handoff ?? existing.handoff ? {handoff: parsed.handoff ?? existing.handoff} : {}), time: existing.time} : item)
         : [...tasks, {...parsed, time: Math.max(parsed.time, ...tasks.map(item => item.time + 1))}];
-      await atomicWrite(this.path(sessionId, '$session') + '.tasks.json', Buffer.from(JSON.stringify(next)));
+      const bytes = await this.taskRecords.write(file, next);
       try {
         const treeDir = join(this.directory, sessionId);
         await mkdir(treeDir, {recursive: true});
-        await atomicWrite(join(treeDir, 'tasks.json'), Buffer.from(JSON.stringify(next, null, 2)));
+        await atomicWrite(join(treeDir, 'tasks.json'), bytes);
         const readme = `# Session: ${sessionId}\n\n- **Director Log**: \`director.jsonl\` (Logox main conversation)\n- **Tasks Ledger**: \`tasks.json\` (All dispatched subagent tasks)\n- **System Events**: \`events.json\` (Environment updates and notices)\n- **Delivery Queue**: \`deliveries.json\` (Pending messages and consumption receipts)\n- **Subagents**: \`subagents/<actor>.jsonl\` (Techne, Kalon, Aletheia)\n`;
         await atomicWrite(join(treeDir, 'README.md'), Buffer.from(readme));
       } catch {}
@@ -351,18 +355,28 @@ export class Journal implements HistoryStore {
     return operation;
   }
   appendSystem(event: SystemEvent): Promise<void> {
-    const parsed = systemEventSchema.parse(event);
+    return this.appendSystems(event.sessionId, [event]);
+  }
+  appendSystems(sessionId: string, batch: readonly SystemEvent[]): Promise<void> {
+    const parsed = batch.map(event => systemEventSchema.parse(event));
     const pending = this.systemTail.then(async () => {
-      const file = this.path(parsed.sessionId, '$system') + '.events.json';
-      const raw = await this.read(file);
-      const events = raw === undefined ? [] : z.array(systemEventSchema).parse(JSON.parse(raw));
-      if (events.some(item => item.sessionId !== parsed.sessionId)) throw new Error('System record session identity mismatch');
-      if (events.some(item => item.id === parsed.id)) return;
-      await atomicWrite(file, Buffer.from(JSON.stringify([...events, parsed])));
+      const file = this.path(sessionId, '$system') + '.events.json';
+      const events = await this.eventRecords.read(file);
+      const ids = new Set<string>();
+      if (events.some(item => item.sessionId !== sessionId)) throw new Error('System record session identity mismatch');
+      const next = [...events];
+      for (const item of events) ids.add(item.id);
+      for (const item of parsed) {
+        if (item.sessionId !== sessionId) throw new Error('System record session identity mismatch');
+        if (!ids.has(item.id)) next.push(item);
+        ids.add(item.id);
+      }
+      if (next.length === events.length) return;
+      const bytes = await this.eventRecords.write(file, next);
       try {
-        const treeDir = join(this.directory, parsed.sessionId);
+        const treeDir = join(this.directory, sessionId);
         await mkdir(treeDir, {recursive: true});
-        await atomicWrite(join(treeDir, 'events.json'), Buffer.from(JSON.stringify([...events, parsed], null, 2)));
+        await atomicWrite(join(treeDir, 'events.json'), bytes);
       } catch {}
     });
     this.systemTail = pending.catch(() => {});
@@ -370,15 +384,13 @@ export class Journal implements HistoryStore {
   }
   async systemEvents(sessionId: string): Promise<readonly SystemEvent[]> {
     await this.systemTail;
-    const raw = await this.read(this.path(sessionId, '$system') + '.events.json');
-    const events = raw === undefined ? [] : z.array(systemEventSchema).parse(JSON.parse(raw));
+    const events = await this.eventRecords.read(this.path(sessionId, '$system') + '.events.json');
     if (events.some(event => event.sessionId !== sessionId)) throw new Error('System record session identity mismatch');
     const branch = await this.branch(sessionId), excluded = new Set(branch.excludedTasks);
     return events.filter(event => !event.activityId || !excluded.has(event.activityId));
   }
   async tasks(sessionId: string): Promise<TaskCheckpoint[]> {
-    const raw = await this.read(this.path(sessionId, '$session') + '.tasks.json');
-    return raw === undefined ? [] : z.array(taskSchema).parse(JSON.parse(raw));
+    return (await this.taskRecords.read(this.path(sessionId, '$session') + '.tasks.json')).map(task => ({...task}));
   }
   async activeTasks(sessionId: string): Promise<TaskCheckpoint[]> {
     const branch = await this.branch(sessionId);
@@ -386,19 +398,20 @@ export class Journal implements HistoryStore {
   }
   async loadDeliveries(sessionId: string): Promise<readonly Delivery[]> {
     const raw = await this.read(await this.statePath(sessionId, '$deliveries', 'queue'));
-    const records = raw === undefined ? [] : z.array(deliverySchema).parse(JSON.parse(raw));
+    const records = raw === undefined ? [] : await parseRecords(deliverySchema, JSON.parse(raw));
     if (records.some(item => item.sessionId !== sessionId)) throw new Error('Delivery queue session identity does not match.');
     const excluded = new Set((await this.branch(sessionId)).excludedTasks);
     return records.filter(item => ![item.sourceActivityId, item.rootActivityId, item.targetActivityId, item.recipientActivityId].some(activity => activity && excluded.has(activity)));
   }
   async saveDeliveries(sessionId: string, deliveries: readonly Delivery[]): Promise<void> {
-    const parsed = z.array(deliverySchema).parse(deliveries);
+    const parsed = await parseRecords(deliverySchema, deliveries);
     if (parsed.some(item => item.sessionId !== sessionId)) throw new Error('Delivery queue session identity does not match.');
-    await atomicWrite(await this.statePath(sessionId, '$deliveries', 'queue'), Buffer.from(JSON.stringify(parsed)));
+    const bytes = Buffer.from(JSON.stringify(parsed));
+    await atomicWrite(await this.statePath(sessionId, '$deliveries', 'queue'), bytes);
     try {
       const treeDir = join(this.directory, sessionId);
       await mkdir(treeDir, {recursive: true});
-      await atomicWrite(join(treeDir, 'deliveries.json'), Buffer.from(JSON.stringify(parsed, null, 2)));
+      await atomicWrite(join(treeDir, 'deliveries.json'), bytes);
     } catch {}
   }
   /** Human messages held for a busy target (`pending.json` in the session tree); empty when the file is missing. */
@@ -484,9 +497,11 @@ export class Journal implements HistoryStore {
     if (view?.entries === entries && view.rounds?.stamp === version) return view.rounds.records;
     const raw = version ? await this.read(file) : undefined;
     if (raw === undefined) return [];
-    const records = z.array(roundSchema).parse(JSON.parse(raw));
+    const records = await parseRecords(roundSchema, JSON.parse(raw));
     const valid: RoundRecord[] = [];
+    let deadline = performance.now() + 3;
     for (const record of records) {
+      if (performance.now() >= deadline) {await yieldTurn(); deadline = performance.now() + 3;}
       if (record.end <= entries.length && record.start < record.end && entries[record.start]?.activityId === record.activityId &&
         await historyDigest(entries, record.start, record.end) === record.sourceHash) valid.push(record);
     }
@@ -613,11 +628,11 @@ export class Journal implements HistoryStore {
   private async validateContext(state: ContextState, entries: readonly HistoryEntry[]): Promise<ArchiveStamp[] | undefined> {
     if (state.sourceLength > entries.length || await prefixDigestAsync(entries, state.sourceLength) !== state.sourceHash) return undefined;
     const messages: ModelMessage[] = [];
-    let nextYield = performance.now() + 8;
+    let nextYield = performance.now() + 3;
     for (let i = 0; i < state.sourceLength; i++) {
       const value = storedMessage(entries[i]!);
       if (value.role === 'context' || value.role === 'tool' && value.name === 'LoadTools') messages.push(value);
-      if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
+      if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 3;}
     }
     const snapshot = contextSnapshot(messages);
     for (const key of ['discoveredTools', 'environmentBaseline', 'environmentCurrent'] as const) {
@@ -651,11 +666,11 @@ export class Journal implements HistoryStore {
   private async verifyArchives(state: ContextState, entries: readonly HistoryEntry[]): Promise<ArchiveStamp[] | undefined> {
     const {sessionId, ownerId, archives} = state;
     const checked: ArchiveStamp[] = [];
-    let nextYield = performance.now() + 8;
+    let nextYield = performance.now() + 3;
     // Bound outstanding I/O while letting the filesystem workers overlap independent stats.
     const batch = 64;
     for (let start = 0; start < archives.length; start += batch) {
-      if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
+      if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 3;}
       const valid = await Promise.all(archives.slice(start, start + batch).map(async archive => {
         const assistant = entries[archive.callIndex]?.message, result = entries[archive.resultIndex]?.message;
         if (archive.resultIndex >= state.sourceLength || archive.callIndex >= archive.resultIndex ||

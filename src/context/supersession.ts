@@ -25,7 +25,10 @@ function spanLabel(span: Pick<ReadSpan, 'from' | 'to'>): string {
   return span.to === Infinity ? 'from line ' + span.from : 'lines ' + span.from + '-' + span.to;
 }
 
+const cachedReads = new WeakMap<ToolCall, {result: ModelMessage; cwd: string; span: ReadSpan}>();
 function parseRead(call: ToolCall, result: Extract<ModelMessage, {role: 'tool'}>, index: number, cwd: string): ReadSpan | undefined {
+  const cached = cachedReads.get(call);
+  if (cached?.result === result && cached.cwd === cwd && cached.span.index === index) return cached.span;
   let args: unknown;
   try {args = JSON.parse(call.arguments);} catch {return undefined;}
   if (!args || typeof args !== 'object') return undefined;
@@ -40,7 +43,9 @@ function parseRead(call: ToolCall, result: Extract<ModelMessage, {role: 'tool'}>
   const key = readPathKey(cwd, path), selector = JSON.stringify([key, offset ?? null, limit ?? null]);
   const from = read?.kind === 'text' ? read.offset : 1;
   const to = read?.kind === 'text' && read.nextOffset ? read.nextOffset - 1 : Infinity;
-  return {callId: call.id, index, key, from, to, failed: result.isError, selector};
+  const span = {callId: call.id, index, key, from, to, failed: result.isError, selector};
+  if (Object.isFrozen(call) && Object.isFrozen(result)) cachedReads.set(call, {result, cwd, span});
+  return span;
 }
 
 /**
@@ -50,19 +55,24 @@ function parseRead(call: ToolCall, result: Extract<ModelMessage, {role: 'tool'}>
  */
 export function supersededReads(messages: readonly ModelMessage[], cwd: string): Map<string, string> {
   const calls = new Map<string, ToolCall>();
-  const spans: ReadSpan[] = [];
+  const spans = new Map<string, ReadSpan[]>();
   messages.forEach((message, index) => {
     if (message.role === 'assistant' && !message.contextExcluded && !message.toolsExcluded) for (const call of message.toolCalls ?? []) calls.set(call.id, call);
     if (message.role !== 'tool' || message.unexecuted) return;
     const call = calls.get(message.callId);
     if (!call || canonicalToolName(call.name) !== 'Read') return;
     const span = parseRead(call, message, index, cwd);
-    if (span) spans.push(span);
+    if (span) {
+      const file = spans.get(span.key);
+      if (file) file.push(span);
+      else spans.set(span.key, [span]);
+    }
   });
   const result = new Map<string, string>();
-  spans.forEach((older, position) => {
-    for (const newer of spans.slice(position + 1)) {
-      if (newer.failed || newer.key !== older.key) continue;
+  for (const file of spans.values()) file.forEach((older, position) => {
+    for (let i = position + 1; i < file.length; i++) {
+      const newer = file[i]!;
+      if (newer.failed) continue;
       const covers = older.failed ? newer.selector === older.selector : newer.from <= older.from && newer.to >= older.to;
       if (covers) {result.set(older.callId, spanLabel(newer)); break;}
     }

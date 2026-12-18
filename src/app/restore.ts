@@ -5,6 +5,7 @@
  * are closed as interrupted), applies the restart plan (paused Director batches, held human messages, interrupted work),
  * and keeps the held-message list saved from then on. It owns the held-message save chain.
  */
+import {setImmediate as yieldTurn} from 'node:timers/promises';
 import {recallNotice} from '../runtime/context-updates.js';
 import {isFinished} from '../runtime/activity-status.js';
 import {replayImageLinks} from '../context/images.js';
@@ -114,8 +115,10 @@ export async function replaySession(deps: ReplayDeps) {
     ...persistedEvents.map(event => ({kind: 'system' as const, time: event.time ?? 0, event})),
   ].sort((a, b) => a.time - b.time);
   const deliveries = actorServices.deliveries.snapshot();
-  store.batch(() => {
+  await store.replay(async () => {
+    let deadline = performance.now() + 3;
     for (const item of timeline) {
+      if (performance.now() >= deadline) {await yieldTurn(); deadline = performance.now() + 3;}
       if (item.kind === 'system') {
         store.system(item.event, true);
         continue;

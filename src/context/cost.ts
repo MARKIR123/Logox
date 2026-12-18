@@ -47,10 +47,14 @@ export interface Cost {readonly amount: number; readonly currency: string; reado
 /** Sums priced usage. Missing cache rates fall back to the input rate (partial); records with no price are skipped (partial). Undefined when nothing could be priced. */
 export function costOf(records: readonly UsageRecord[], config: PriceConfig, skip: (provider: string) => boolean = () => false): Cost | undefined {
   let amount = 0, currency: string | undefined, partial = false, priced = 0;
+  const prices = new Map<string, Price | null | undefined>();
   for (const record of records) {
-    const key = modelKey(record.model);
-    if (skip(key.split('/')[0] ?? '')) continue;
-    const card = priceFor(config, key);
+    if (!prices.has(record.model)) {
+      const key = modelKey(record.model);
+      prices.set(record.model, skip(key.split('/')[0] ?? '') ? null : priceFor(config, key));
+    }
+    const card = prices.get(record.model);
+    if (card === null) continue;
     const price = card && ratesForPrompt(card, record.input);
     if (!price || price.input === undefined && price.output === undefined || currency && currency !== price.currency) {partial = true; continue;}
     currency ??= price.currency;

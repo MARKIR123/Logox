@@ -20,17 +20,28 @@ export function weightText(text: string): number {
 const IMAGE_WEIGHT = 1200;
 function imageWeight(message: ModelMessage): number {return 'images' in message && message.images ? message.images.length * IMAGE_WEIGHT : 0;}
 
+const messageWeights = new WeakMap<ModelMessage, [number, number]>();
+export function weightsFor(message: ModelMessage): [number, number] {
+  const hit = messageWeights.get(message);
+  if (hit) return hit;
+  const result: [number, number] = message.role === 'context' ? [weightText(runtimeContextText(message)), 0]
+    : message.role === 'user' ? [weightText(message.text) + imageWeight(message), 0]
+    : message.role === 'assistant' ? [weightText(message.text) + (message.toolCalls ?? []).reduce((sum, call) =>
+      sum + weightText(call.name) + weightText(call.arguments), 0), weightText(message.reasoning ?? '')]
+    : [weightText(message.name) + weightText(message.text) + imageWeight(message), 0];
+  if (Object.isFrozen(message)) messageWeights.set(message, result);
+  return result;
+}
+
 /** Local estimates per category for one request (system prompt and tool schemas count as system). */
 export function categoryWeights(request: Pick<ModelRequest, 'system' | 'tools' | 'messages'>, extra: readonly ModelMessage[] = []): Record<ContextCategory, number> {
   const weights: Record<ContextCategory, number> = {system: 0, prompt: 0, assistant: 0, thinking: 0, tools: 0};
   weights.system = weightText(request.system) + weightText(JSON.stringify(request.tools.filter(tool => !tool.deferLoading)));
   for (const message of [...request.messages, ...extra]) {
-    if (message.role === 'context') weights.prompt += weightText(runtimeContextText(message));
-    else if (message.role === 'user') weights.prompt += weightText(message.text) + imageWeight(message);
-    else if (message.role === 'assistant') {
-      weights.assistant += weightText(message.text) + (message.toolCalls ?? []).reduce((sum, call) => sum + weightText(call.name) + weightText(call.arguments), 0);
-      weights.thinking += weightText(message.reasoning ?? '');
-    } else weights.tools += weightText(message.name) + weightText(message.text) + imageWeight(message);
+    const [body, thinking] = weightsFor(message);
+    if (message.role === 'assistant') {weights.assistant += body; weights.thinking += thinking;}
+    else if (message.role === 'tool') weights.tools += body;
+    else weights.prompt += body;
   }
   return weights;
 }

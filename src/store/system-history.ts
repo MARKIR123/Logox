@@ -42,7 +42,15 @@ export class SystemHistory {
   flush(): Promise<void> {
     if (!this.isPersistent()) return Promise.resolve();
     const operation = this.tail.then(async () => {
-      while (this.pending.length) {await this.journal.appendSystem(this.pending[0]!); this.pending.shift();}
+      while (this.pending.length) {
+        const batch = this.pending.slice();
+        await this.journal.appendSystems(this.sessionId, batch);
+        // A recall can remove pending events while the write is in flight.
+        const saved = new Set(batch);
+        let count = 0;
+        while (this.pending[count] && saved.has(this.pending[count]!)) count++;
+        this.pending.splice(0, count);
+      }
     });
     this.tail = operation.catch(() => {});
     return operation;
