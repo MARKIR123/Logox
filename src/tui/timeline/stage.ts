@@ -317,6 +317,8 @@ interface StageProjection {
   /** Absolute index of messages[0]. The initial walk includes the settled rows. */
   readonly offset: number;
   readonly streamLast?: Message;
+  /** Set when a card-only patch skipped updating top-level `messages`. */
+  readonly staleMessages?: true;
   readonly liveIndex: ReadonlyMap<Message, number>;
   readonly messages: readonly Message[];
   /** A prefix checkpoint needs identity only. Never retain a chain of prior projections. */
@@ -909,13 +911,13 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
       }
       cards.set(id, !!cards.get(id) || oldMsg.step !== newMsg.step || summaryHeading(oldMsg)?.title !== summaryHeading(newMsg)?.title);
     }
-    return {...prev.projection, streamed, identity: Symbol(),
+    return {...prev.projection, streamed, staleMessages: true, identity: Symbol(),
       patchedFrom: {base: prev.projection.identity, minChangedIndex: 0, cards}};
   }
   // Imported arrays have no delta index. Keep their verified full projection
   // so a hover over a settled row can repaint it without replaying history.
   // Store-backed structural edits can instead project only the indexed tail.
-  if (prev.projection.streamLast || prev.projection.streamed || prefix && indices && !prev.projection.offset) return;
+  if (prev.projection.streamLast || prev.projection.staleMessages || prefix && indices && !prev.projection.offset) return;
   const messages = replaceList(prev.projection.messages, true);
   const updated = lastTool < 0 ? undefined : regroupTools(prev.projection, messages, firstTool, lastTool, verbose);
   if (lastTool >= 0 && !updated) return undefined;
@@ -977,11 +979,15 @@ function advanceProjection(prev: {snapshot: RuntimeSnapshot; projection: StagePr
           a.rootActivityId && prefix.roots.has(a.rootActivityId) &&
           (a.status !== old.status || a.startedAt !== old.startedAt || a.finishedAt !== old.finishedAt))) return;
       if (a.kind !== 'actor' || a.status !== 'running' || old.status !== a.status || a.createdAt !== old.createdAt ||
-          a.startedAt !== old.startedAt || a.finishedAt !== old.finishedAt || a.resumeTaskId ||
+          a.startedAt !== old.startedAt || a.finishedAt !== old.finishedAt ||
+          a.title !== old.title || a.taskTitle !== old.taskTitle || a.resumeTaskId ||
           !prev.projection.staged.has(a.activityId)) local = false;
       cards.set(a.activityId, true);
     }
     if (prefix) prefix = Object.freeze({...prefix, activityTail});
+    // Preserves actorsByRoot, tags, harvestCorners, waiting and attempts from
+    // prev.projection, so it requires unchanged status, createdAt, startedAt,
+    // finishedAt, title/taskTitle, and !resumeTaskId.
     if (local && cards.size) {
       const projection = prev.projection;
       // Retry groups have their own rows. Re-evaluate grouping if a second
@@ -1575,7 +1581,7 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
     const activity = activities.get(activityId);
     if (!activity || (attempts.has(activityId) && attempts.get(activityId)!.at(-1) !== activity) || !isUnsuccessful(activity.status) || isOutageWake(activity) || absorbedFailures.has(activityId) || supersededFailures.has(activityId)) return;
     if (round !== null && builder.rows.at(-1)?.tone !== 'spacer') {
-      builder.pushBlank(activity.status === 'failed' ? palette.error : palette.muted);
+      defer('spacer-' + activityId, () => builder.pushBlank(activity.status === 'failed' ? palette.error : palette.muted), 1);
     }
     defer(activityId, () => drawFailure(activity), 1, {foldId: activityId});
   };
@@ -1748,33 +1754,37 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
   const formatDuration = (ms: number): string => formatElapsed(ms, 'spaced');
   const renderOutageGroup = (group: OutageGroup) => {
     const id = group.id;
-    const isCardOpen = folds[id] ?? false;
-    const providerLabel = group.provider === 'provider' ? 'Provider' : group.provider;
-    const names = group.members.map(member => {
-      const label = roles[member.activity.ownerId]?.name ?? member.activity.ownerId;
-      const counter = member.attempt !== undefined ? ` ${member.attempt}${member.max !== undefined ? '/' + member.max : ''}` : '';
-      return label + counter;
-    });
-    const listed = names.length <= 3 ? names.join(', ') : names.slice(0, 3).join(', ') + ` +${names.length - 3}`;
-    const waits = group.members.flatMap(member => member.waitSeconds !== undefined ? [member.waitSeconds] : []);
-    const waitText = waits.length ? ` · retry in ${Math.max(...waits)}s` : '';
-    const foldedText = `↻ [Network] ${providerLabel} unreachable · ${group.members.length} actors reconnecting (${listed})${waitText}`;
-    const expandedText = `↻ [Network] ${providerLabel} unreachable · ${group.members.length} actors reconnecting`;
-    const header = isCardOpen ? expandedText : foldedText;
-    builder.pushBlank(palette.warning);
-    builder.pushOrdinaryCard({
-      id, ownerId: DIRECTOR_ID, kind: 'Tool', title: header,
-      titleSegments: [{text: header, color: palette.warning, selectionKey: id + ':title', selectionOffset: 0}],
-      expandable: true, bodyLines: [], open: isCardOpen, railColor: palette.warning,
-      renderBody(inner) {
-        group.members.forEach((member, index) => {
-          const name = roles[member.activity.ownerId]?.name ?? member.activity.ownerId;
-          const counter = member.attempt !== undefined ? `retry ${member.attempt}${member.max !== undefined ? '/' + member.max : ''}` : 'reconnecting';
-          const parts = [name, counter, ...(member.reason ? [member.reason] : []), ...(member.waitSeconds !== undefined ? [`retry in ${member.waitSeconds}s`] : [])];
-          builder.pushProse(`${id}-m-${index}`, parts.join(' · '), palette.warning, 'body', inner, undefined, palette.muted);
-        });
-      },
-    });
+    if (plan?.reuse || activeCheckpoint || builder.rows.some(r => r.tone !== 'spacer')) {
+      defer('spacer-' + id, () => builder.pushBlank(palette.warning), 1);
+    }
+    defer(id, () => {
+      const isCardOpen = folds[id] ?? false;
+      const providerLabel = group.provider === 'provider' ? 'Provider' : group.provider;
+      const names = group.members.map(member => {
+        const label = roles[member.activity.ownerId]?.name ?? member.activity.ownerId;
+        const counter = member.attempt !== undefined ? ` ${member.attempt}${member.max !== undefined ? '/' + member.max : ''}` : '';
+        return label + counter;
+      });
+      const listed = names.length <= 3 ? names.join(', ') : names.slice(0, 3).join(', ') + ` +${names.length - 3}`;
+      const waits = group.members.flatMap(member => member.waitSeconds !== undefined ? [member.waitSeconds] : []);
+      const waitText = waits.length ? ` · retry in ${Math.max(...waits)}s` : '';
+      const foldedText = `↻ [Network] ${providerLabel} unreachable · ${group.members.length} actors reconnecting (${listed})${waitText}`;
+      const expandedText = `↻ [Network] ${providerLabel} unreachable · ${group.members.length} actors reconnecting`;
+      const header = isCardOpen ? expandedText : foldedText;
+      builder.pushOrdinaryCard({
+        id, ownerId: DIRECTOR_ID, kind: 'Tool', title: header,
+        titleSegments: [{text: header, color: palette.warning, selectionKey: id + ':title', selectionOffset: 0}],
+        expandable: true, bodyLines: [], open: isCardOpen, railColor: palette.warning,
+        renderBody(inner) {
+          group.members.forEach((member, index) => {
+            const name = roles[member.activity.ownerId]?.name ?? member.activity.ownerId;
+            const counter = member.attempt !== undefined ? `retry ${member.attempt}${member.max !== undefined ? '/' + member.max : ''}` : 'reconnecting';
+            const parts = [name, counter, ...(member.reason ? [member.reason] : []), ...(member.waitSeconds !== undefined ? [`retry in ${member.waitSeconds}s`] : [])];
+            builder.pushProse(`${id}-m-${index}`, parts.join(' · '), palette.warning, 'body', inner, undefined, palette.muted);
+          });
+        },
+      });
+    }, 1, {foldId: id});
   };
   /** One live/collapsed row for a contiguous burst of interrupted attempts belonging to one activity, rendered in chronological position. */
   const retryBurstRow = (target: RowBuilder, burst: RetryBurst, frame?: FrameWrap, ownerId?: string) => {
@@ -2369,7 +2379,11 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
         stage.speak(who, message.id, () => {
           // Invisible thinking and active approvals affect speaker state or pending placement now.
           if (thinking.has(message.id)) {
-            if (summaryHeading(message) || healRows.has(message.id)) return defer(message.id, () => body(message));
+            const burst = retryBurstAt.get(message.id);
+            const failedBurst = burst && !burst.hasLater && (cards.activities.get(burst.activityId) ?? activities.get(burst.activityId))?.status === 'failed';
+            if (summaryHeading(message) || healRows.has(message.id) || failedBurst) {
+              return defer(message.id, () => body(message), 1, failedBurst ? {foldId: burst.id} : {});
+            }
             return body(message);
           }
           if (pendingPermissions.length && message.step?.script) return body(message);
@@ -2396,7 +2410,8 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
         activeTailRound.footerDurationMs = Math.max(0, activity.finishedAt - startAt);
         activeTailRound.finishedAt = activity.finishedAt;
       }
-      pushRoundFooter(activity.activityId, activity.ownerId, activity.status as 'failed' | 'cancelled', startAt, activity.finishedAt);
+      const finishedAt = activity.finishedAt;
+      defer(activity.activityId + '-footer', () => pushRoundFooter(activity.activityId, activity.ownerId, activity.status as 'failed' | 'cancelled', startAt, finishedAt));
     }
   }
   const assembled = builder.rows;

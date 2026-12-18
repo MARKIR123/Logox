@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {RuntimeStore, STREAM_COALESCE_MS} from '../src/runtime/store.js';
-import {changedIndices, messageFrame} from '../src/runtime/message-frame.js';
+import {changedIndices, MessageFrame, messageFrame} from '../src/runtime/message-frame.js';
 import {projectDelegations} from '../src/runtime/delegations.js';
 import {DirectorCloseStream, directorCloses} from '../src/runtime/team-acts.js';
 import {TeamStream, teamEvents, sameTeamInputs} from '../src/runtime/team-events.js';
@@ -14,6 +14,8 @@ import {buildStageDocument, stageScrollerIndex} from '../src/tui/timeline/stage.
 import type {RowDocument} from '../src/tui/timeline/row-document.js';
 import {viewport} from '../src/tui/timeline/viewport.js';
 import {fileChanges, FileChangeStream} from '../src/tui/panels/changes-model.js';
+import {applyThemePreset, loadThemePresets} from '../src/config/theme-presets.js';
+import {palette} from '../src/tui/appearance/theme.js';
 import {recordEdit} from '../src/tools/WriteTool/record.js';
 
 const sessionId = 'incremental', ownerId = 'logox';
@@ -341,4 +343,177 @@ test('team, file, delegation and close cursors agree with replay after skips, br
   check();
   store.purgeActivity(sessionId, 'active');
   check();
+});
+
+test('historical cancelled and failed spacers stay deferred for concurrent fast paths and theme switches', t => {
+  t.mock.method(Date, 'now', () => 1800000000000);
+  loadThemePresets();
+  const id = 'cancelled-and-failed-history';
+  const store = new RuntimeStore();
+  let clock = 1800000000000;
+  // Historical cancelled round ("Stopped by user")
+  store.activities.create({
+    ...activity, sessionId: id, activityId: 'cancelled-1', status: 'cancelled',
+    detail: 'Stopped by user', startedAt: clock, finishedAt: clock + 500,
+  });
+  store.message(id, ownerId, 'user', 'First attempt', {activityId: 'cancelled-1', inputKind: 'human', time: clock += 10});
+  store.message(id, ownerId, 'assistant', 'Working on first attempt', {activityId: 'cancelled-1', time: clock += 10});
+  // Historical failed round
+  store.activities.create({
+    ...activity, sessionId: id, activityId: 'failed-1', status: 'failed',
+    detail: 'Failure reason: Connection reset', startedAt: clock += 600, finishedAt: clock + 400,
+  });
+  store.message(id, ownerId, 'user', 'Second attempt', {activityId: 'failed-1', inputKind: 'human', time: clock += 10});
+  store.message(id, ownerId, 'assistant', 'Partial response before error', {activityId: 'failed-1', time: clock += 10});
+  // Active Director + concurrent Techne
+  store.activities.create({...activity, sessionId: id, activityId: 'active', startedAt: clock += 600});
+  store.activities.create({...companion, sessionId: id, activityId: 'work', rootActivityId: 'active', startedAt: clock + 50});
+  store.message(id, ownerId, 'user', 'Continue with Techne', {activityId: 'active', inputKind: 'human', time: clock += 10});
+  store.message(id, 'techne', 'user', 'Inspect timeline', {activityId: 'work', inputKind: 'director', time: clock += 10});
+  const steps = new Steps(store, {...companion, sessionId: id});
+  const thought = steps.thinking();
+
+  let iteration = 0;
+  const width = 108;
+  const rowsOf = (d: RowDocument) => d.blocks.flatMap((_, i) => d.blockRows(i));
+  const assertMatchesCold = (doc: RowDocument) => {
+    const snapshot = store.getSnapshot();
+    const cold = id + '-cold-' + iteration++;
+    const fresh = buildStageDocument({...snapshot, messages: snapshot.messages.map(m => ({...m, sessionId: cold})),
+      activities: snapshot.activities.map(a => ({...a, sessionId: cold}))}, cold, ownerId, width, {}, null);
+    assert.deepEqual(
+      rowsOf(doc).map((row, i) => encodeRow(row, i, null, width)),
+      rowsOf(fresh).map((row, i) => encodeRow(row, i, null, width)),
+    );
+  };
+
+  try {
+    applyThemePreset('logox-dark');
+    const darkMuted = palette.muted;
+    const darkError = palette.error;
+    let doc = buildStageDocument(store.getSnapshot(), id, ownerId, width, {}, null);
+    assertMatchesCold(doc);
+    const settled = doc.blocks[0];
+    const cancelledSpacerIdx = doc.blockByMessageId.get('spacer-cancelled-1');
+    const failedSpacerIdx = doc.blockByMessageId.get('spacer-failed-1');
+    assert.notEqual(cancelledSpacerIdx, undefined);
+    assert.notEqual(failedSpacerIdx, undefined);
+    assert.equal(doc.blockRows(cancelledSpacerIdx!)[0]?.railColor, darkMuted);
+    assert.equal(doc.blockRows(failedSpacerIdx!)[0]?.railColor, darkError);
+
+    // Companion thinking, drafting, and phase updates must reuse the exact RowDocument (plan.fixed not poisoned)
+    store.appendMessage(thought, 'Checking spacer blocks.');
+    store.flush();
+    assert.equal(buildStageDocument(store.getSnapshot(), id, ownerId, width, {}, null, {}, undefined, {}, doc), doc);
+    assertMatchesCold(doc);
+
+    steps.drafting(thought, {tool: 'Edit', target: 'stage.ts', chars: 420});
+    assert.equal(buildStageDocument(store.getSnapshot(), id, ownerId, width, {}, null, {}, undefined, {}, doc), doc);
+    assertMatchesCold(doc);
+
+    steps.phase('tool');
+    assert.equal(buildStageDocument(store.getSnapshot(), id, ownerId, width, {}, null, {}, undefined, {}, doc), doc);
+    assertMatchesCold(doc);
+
+    // Adding a Director tool step preserves settled prefix blocks
+    store.message(id, ownerId, 'notice', 'Read\nok', {
+      activityId: 'active', kind: 'tool', time: clock += 50,
+      step: {title: 'Read', state: 'completed', elapsedMs: 12, call: {id: 'r1', name: 'Read', arguments: '{"file_path":"stage.ts"}'}},
+    });
+    const afterTool = buildStageDocument(store.getSnapshot(), id, ownerId, width, {}, null, {}, undefined, {}, doc);
+    assert.equal(afterTool, doc);
+    assert.equal(afterTool.blocks[0], settled);
+    assertMatchesCold(afterTool);
+
+    // Theme switch repaints the deferred cancelled/failed blank spacers and matches a cold render
+    applyThemePreset('tokyo-night');
+    const themed = buildStageDocument(store.getSnapshot(), id, ownerId, width, {}, null, {}, undefined, {}, doc);
+    assert.equal(themed, doc);
+    assert.equal(themed.blockRows(cancelledSpacerIdx!)[0]?.railColor, palette.muted);
+    assert.equal(themed.blockRows(failedSpacerIdx!)[0]?.railColor, palette.error);
+    assert.ok(palette.muted !== darkMuted || palette.error !== darkError);
+    assertMatchesCold(themed);
+  } finally {
+    applyThemePreset('logox-dark');
+  }
+});
+
+test('companion own-window thinking chunks patch consecutively without alternating full re-projection', t => {
+  t.mock.method(Date, 'now', () => 1800000000000);
+  const width = 96;
+  const rowsOf = (d: RowDocument) => d.blocks.flatMap((_, i) => d.blockRows(i));
+  const assertMatchesCold = (store: RuntimeStore, id: string, doc: RowDocument, tag: string) => {
+    const snapshot = store.getSnapshot();
+    const cold = id + '-cold-' + tag;
+    const fresh = buildStageDocument({...snapshot, messages: snapshot.messages.map(m => ({...m, sessionId: cold})),
+      activities: snapshot.activities.map(a => ({...a, sessionId: cold}))}, cold, 'techne', width, {}, null);
+    assert.deepEqual(
+      rowsOf(doc).map((row, i) => encodeRow(row, i, null, width)),
+      rowsOf(fresh).map((row, i) => encodeRow(row, i, null, width)),
+    );
+  };
+
+  // Single-round companion window (no settled prefix): every consecutive thinking chunk patches without raw.slice()
+  {
+    const id = 'techne-single-round-stream';
+    const store = new RuntimeStore();
+    const act = {...companion, sessionId: id, activityId: 'work-1', startedAt: 1800000000000};
+    store.activities.create(act);
+    store.message(id, 'techne', 'user', 'Analyze module', {activityId: 'work-1', inputKind: 'director'});
+    const steps = new Steps(store, act);
+    const thought = steps.thinking();
+    store.appendMessage(thought, 'Initial thought.');
+    store.flush();
+    let doc = buildStageDocument(store.getSnapshot(), id, 'techne', width, {}, null);
+    assertMatchesCold(store, id, doc, 'init');
+
+    const sliceSpy = t.mock.method(MessageFrame.prototype, 'slice');
+    for (let i = 1; i <= 6; i++) {
+      store.appendMessage(thought, ` chunk ${i}`);
+      store.flush();
+      const beforeCalls = sliceSpy.mock.callCount();
+      doc = buildStageDocument(store.getSnapshot(), id, 'techne', width, {}, null, {}, undefined, {}, doc);
+      assert.equal(sliceSpy.mock.callCount(), beforeCalls, `chunk ${i} should not fall back to projectMessages`);
+      assertMatchesCold(store, id, doc, 's-' + i);
+    }
+    sliceSpy.mock.restore();
+  }
+
+  // Multi-round companion window (with settled prefix): consecutive thinking chunks keep prefix and skip projectMessages
+  {
+    const id = 'techne-multi-round-stream';
+    const store = new RuntimeStore();
+    store.activities.create({...companion, sessionId: id, activityId: 'past-1', status: 'completed', startedAt: 1800000000000, finishedAt: 1800000000500});
+    store.message(id, 'techne', 'user', 'Earlier task', {activityId: 'past-1', inputKind: 'director'});
+    store.message(id, 'techne', 'assistant', 'Earlier done.', {activityId: 'past-1'});
+    const act = {...companion, sessionId: id, activityId: 'work-2', startedAt: 1800000001000};
+    store.activities.create(act);
+    store.message(id, 'techne', 'user', 'Current task', {activityId: 'work-2', inputKind: 'director'});
+    const steps = new Steps(store, act);
+    const thought = steps.thinking();
+    store.appendMessage(thought, 'Starting analysis.');
+    store.flush();
+    let doc = buildStageDocument(store.getSnapshot(), id, 'techne', width, {}, null);
+    const settled = doc.blocks[0];
+    // First chunk after cold mount transitions once to tail projection
+    store.appendMessage(thought, ' warmup');
+    store.flush();
+    doc = buildStageDocument(store.getSnapshot(), id, 'techne', width, {}, null, {}, undefined, {}, doc);
+    assert.equal(doc.blocks[0], settled);
+    assertMatchesCold(store, id, doc, 'warmup');
+
+    const sliceSpy = t.mock.method(MessageFrame.prototype, 'slice');
+    for (let i = 1; i <= 6; i++) {
+      store.appendMessage(thought, ` step ${i}`);
+      store.flush();
+      const beforeCalls = sliceSpy.mock.callCount();
+      const next = buildStageDocument(store.getSnapshot(), id, 'techne', width, {}, null, {}, undefined, {}, doc);
+      assert.equal(next, doc);
+      assert.equal(next.blocks[0], settled);
+      assert.equal(sliceSpy.mock.callCount(), beforeCalls, `multi-round chunk ${i} should not fall back to projectMessages`);
+      assertMatchesCold(store, id, next, 'm-' + i);
+      doc = next;
+    }
+    sliceSpy.mock.restore();
+  }
 });
