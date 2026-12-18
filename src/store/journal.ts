@@ -165,12 +165,22 @@ export class Journal implements HistoryStore {
   private async readLedger(file: string, sessionId: string, ownerId: string, version: string, size: number): Promise<Ledger | undefined> {
     const entries: HistoryEntry[] = [];
     // Decode bounded chunks so even the initial UTF-8 conversion and line split yield.
-    let tail = '', nextYield = performance.now() + 8;
+    const tailParts: string[] = [];
+    let nextYield = performance.now() + 8;
     try {
       if (version) for await (const chunk of createReadStream(file, {encoding: 'utf8', highWaterMark: 256 * 1024})) {
-        const lines = (tail + chunk).split('\n');
-        tail = lines.pop()!;
-        for (const line of lines) {
+        const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+        const firstNewline = text.indexOf('\n');
+        if (firstNewline === -1) {
+          if (text) tailParts.push(text);
+          continue;
+        }
+        const firstLine = tailParts.length ? tailParts.join('') + text.slice(0, firstNewline) : text.slice(0, firstNewline);
+        tailParts.length = 0;
+        const rest = text.slice(firstNewline + 1).split('\n');
+        const nextTail = rest.pop()!;
+        if (nextTail) tailParts.push(nextTail);
+        for (const line of [firstLine, ...rest]) {
           if (!line.trim()) throw new Error('Ledger contains blank lines; raw line numbers cannot be guaranteed');
           let entry: HistoryEntry;
           try {
@@ -183,7 +193,7 @@ export class Journal implements HistoryStore {
           if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
         }
       }
-      if (tail) throw new Error('Ledger last line was not fully committed; check backups before restoring');
+      if (tailParts.length) throw new Error('Ledger last line was not fully committed; check backups before restoring');
     } catch (error) {
       if (stamp(file) !== version) return undefined;
       throw error;

@@ -73,6 +73,11 @@ test('opt-in input diagnostics count keyboard, paste and wheel routing without i
     await ui.waitUntilRenderFlush();
     input.write('\x1b[O\x1b[I');
     await waitFor(() => input.readableLength, n => n === 0, {label: 'focus reports consumed'});
+    perf.flush();
+    const afterFocus = await readFile(log, 'utf8');
+    assert.doesNotMatch(afterFocus, /input_dropped/, 'focus reports consumed by focusFilter are not counted as dropped');
+    input.write('\x1b[?62;4c');
+    await waitFor(() => input.readableLength, n => n === 0, {label: 'probe reply stripped'});
     input.write('x\x1b[200~PRIVATE_MARKER\x1b[201~\x1b[<64;5;4M');
     await delay(90); await ui.waitUntilRenderFlush();
     assert.ok(output.lines.some(line => line.includes('xPRIVATE_MARKER')));
@@ -90,7 +95,17 @@ class Input extends PassThrough {
   unref() {return this;}
 }
 
-test('a throwing mouse callback leaves the Ink readable loop available for the next key', async () => {
+test('a throwing mouse callback leaves the Ink readable loop available for the next key', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'logox-mouse-err-')), log = join(root, 'perf.log');
+  const before = process.env['LOGOX_PERF_FILE'], enabled = perf.active;
+  t.after(async () => {
+    perf.configure(false);
+    if (before === undefined) delete process.env['LOGOX_PERF_FILE']; else process.env['LOGOX_PERF_FILE'] = before;
+    perf.configure(enabled);
+    await rm(root, {recursive: true, force: true});
+  });
+  process.env['LOGOX_PERF_FILE'] = log;
+  perf.configure(true);
   const input = new Input(), output = new TerminalScreen();
   let calls = 0, keys = '';
   function Capture() {
@@ -108,6 +123,9 @@ test('a throwing mouse callback leaves the Ink readable loop available for the n
     await waitFor(() => calls, n => n === 1, {label: 'throwing mouse handler'});
     input.write('z');
     await waitFor(() => keys, text => text.endsWith('z'), {label: 'key after mouse exception'});
+    perf.flush();
+    const data = await readFile(log, 'utf8');
+    assert.ok(data.includes('input_mouse_error'), 'mouse handler errors are recorded in perf diagnostics');
   } finally {ui.unmount(); await ui.waitUntilExit(); input.destroy(); output.destroy();}
 });
 

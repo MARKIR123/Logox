@@ -345,10 +345,10 @@ export class TerminalPlane {
 
   /** A false return accepts this frame but leaves no room for another one. */
   observeWrite(accepted: unknown): void {
-    if (this.closed || this.draining || (accepted !== false && !this.terminal?.writableNeedDrain)) return;
+    if (this.closed || this.draining || !this.terminal || (accepted !== false && !this.terminal.writableNeedDrain)) return;
     this.draining = true;
     this.cancelAnimation();
-    this.terminal?.once('drain', this.resumeDrain);
+    this.terminal.once('drain', this.resumeDrain);
   }
   private write(text: string): void {
     const erase = this.pendingErase;
@@ -563,7 +563,13 @@ export class TerminalPlane {
   private cancelAnimation(): void {if (this.animationTimer) clearTimeout(this.animationTimer); this.animationTimer = undefined;}
   private armAnimation(): void {
     this.cancelAnimation();
-    if (!this.active || this.closed || this.draining || terminalFocus() === false) return;
+    const unfocused = terminalFocus() === false;
+    if (!this.active || this.closed || this.draining || (unfocused && !this.glowBusy)) return;
+    if (unfocused) {
+      this.animationTimer = setTimeout(() => {this.animationTimer = undefined; this.flush();}, 40);
+      this.animationTimer.unref?.();
+      return;
+    }
     const hasRunning = this.frame?.rows.some(raw => {
       const a = (raw as SceneRow).animation;
       return a?.step?.state === 'running' || a?.active;

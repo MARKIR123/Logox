@@ -170,3 +170,18 @@ test('array digest matches JSON bytes and notices a mutation inside a caller-own
   assert.equal(digest(entries), exact(entries));
   assert.equal(digest([]), exact([]));
 });
+
+test('cold chunked read assembles multi-chunk JSONL lines without losing trailing entries', async t => {
+  const {root, journal} = await fixture(t);
+  const large = 'x'.repeat(600 * 1024);
+  await journal.append(user('before'));
+  await journal.append(user(large));
+  await journal.append(user('after'));
+  const cold = new Journal(root);
+  const loaded = await cold.load('s', 'logox');
+  assert.equal(loaded.length, 3);
+  assert.equal(loaded[0]?.text, 'before');
+  assert.equal(loaded[1]?.text.length, large.length);
+  assert.equal(loaded[1]?.text, large);
+  assert.equal(loaded[2]?.text, 'after');
+});

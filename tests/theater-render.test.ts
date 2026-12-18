@@ -573,6 +573,22 @@ test('plane coalesces updates and stops animation until drain, including a pre-e
   assert.equal(terminal.listenerCount('drain'), 0);
 });
 
+test('a plane without a terminal stream never wedges when output returns false', () => {
+  const writes: string[] = [];
+  const plane = new TerminalPlane(text => {writes.push(text); return false;});
+  const show = (text: string) => {
+    plane.present({...base, band: {y: 6, height: 1, width: 8, animate: () => ({lines: [[{text}]], sprites: [], busy: false})}});
+    plane.flush();
+  };
+  try {
+    plane.afterInkWrite('\x1b[?1049h');
+    show('first');
+    show('second');
+    assert.equal(writes.length, 2);
+    assert.match(writes[1]!, /second/);
+  } finally {plane.dispose();}
+});
+
 test('only explicit blur suspends the animation clock and focus immediately resumes it', t => {
   t.mock.timers.enable({apis: ['setTimeout']});
   const before = terminalFocus();

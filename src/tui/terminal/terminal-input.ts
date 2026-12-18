@@ -72,7 +72,7 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
         const received = typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
         let raw = received;
         if (win32 && !expired && received) {
-          if (holdTimer) clearTimeout(holdTimer);
+          if (holdTimer) {clearTimeout(holdTimer); holdTimer = undefined;}
           raw = win32.push(received);
           // Give a split record a chance to finish, then let Ink see a raw Esc.
           // Re-enter through readable without feeding it back into the translator.
@@ -85,7 +85,7 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
         // Strip terminal replies before looking for Escape, including replies split before their terminator.
         try {raw = imageGraphics.feed(raw);} catch {/* keep the input if a probe failed */}
         if (raw === '') {
-          if (perf.active && !expired && received) perf.recordRender('input_dropped', 0);
+          if (perf.active && !expired && received && !win32?.pending) perf.recordRender('input_dropped', 0);
           continue;
         }
         const text = carry + raw;
@@ -102,7 +102,7 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
             if (!pointerCapture.current.active() && (event.action === 'drag' || event.action === 'move') &&
                 tokens[i + 1]?.event?.action === event.action) continue;
             if (perf.active && (event.action === 'wheel_up' || event.action === 'wheel_down')) perf.recordRender('input_wheel', 0);
-            try {mouseHandlerRef.current(event);} catch { /* Keep Ink's readable loop alive for subsequent keys. */ }
+            try {mouseHandlerRef.current(event);} catch {if (perf.active) perf.recordRender('input_mouse_error', 0);}
           }
         }
         const tail = /\[<[\d;]*$/.exec(text);
@@ -112,7 +112,7 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
         for (const {at, length} of consumedKeys.reverse()) keys = keys.slice(0, at) + keys.slice(at + length);
         let cleaned = keys;
         try {cleaned = focusFilter.push(keys);} catch {cleaned = keys;}
-        if (perf.active && !expired && received && !cleaned && !consumedKeys.length && !tokens.some(token => token.event)) {
+        if (perf.active && !expired && received && !cleaned && cleaned === keys && !consumedKeys.length && !tokens.some(token => token.event)) {
           perf.recordRender('input_dropped', 0);
         }
         if (cleaned === received) return chunk;
@@ -126,7 +126,6 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
     let measureTimer: ReturnType<typeof setTimeout> | undefined;
     const measureAfterResize = () => {
       if (measureTimer) clearTimeout(measureTimer);
-      if (holdTimer) clearTimeout(holdTimer);
       measureTimer = setTimeout(() => imageGraphics.refreshCellSize(probeWrite, process.stdout.columns ?? 80, process.stdout.rows ?? 24), 100);
       measureTimer.unref?.();
     };
@@ -137,6 +136,7 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
     return () => {
       if (realTerminal) process.stdout.off('resize', measureAfterResize);
       if (measureTimer) clearTimeout(measureTimer);
+      if (holdTimer) clearTimeout(holdTimer);
       if (foldTimerRef.current) clearTimeout(foldTimerRef.current);
       stdin.read = originalRead;
       stdout?.write((win32 ? WIN32_INPUT_MODE_OFF : '') + '\x1b[0 q\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l' + FOCUS_REPORTING_OFF);

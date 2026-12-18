@@ -83,3 +83,24 @@ test('without motion the rails change at once; the terminal losing focus dims th
     assert.equal(t.latest(), t.lit, 'focus-in restores it');
   } finally {setTerminalFocus(undefined); t.p.dispose();}
 });
+
+test('blur finishes the focused rail fade and then pauses unfocused perch animation until focus returns', async () => {
+  const t = plane();
+  let perchTicks = 0;
+  const perch = {frameMs: 40, animate: () => {perchTicks++; return {cells: [], sprites: [], busy: true};}};
+  try {
+    t.p.present({...t.frame(true), perch});
+    await delay(350);
+    assert.equal(t.latest(), t.lit);
+    t.writes.length = 0;
+    setTerminalFocus(false);
+    await delay(350);
+    assert.equal(t.latest(), t.quiet, 'blur glow still finishes fading to quiet');
+    const settledTicks = perchTicks;
+    await delay(250);
+    assert.equal(perchTicks, settledTicks, 'unfocused perch animation stays paused once blur glow finishes');
+    setTerminalFocus(true);
+    await delay(150);
+    assert.ok(perchTicks > settledTicks, 'focus-in resumes perch animation');
+  } finally {setTerminalFocus(undefined); t.p.dispose();}
+});
