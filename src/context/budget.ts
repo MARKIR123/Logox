@@ -1,5 +1,6 @@
 import {z} from 'zod';
 import {createHash, randomUUID} from 'node:crypto';
+import {setImmediate as yieldTurn} from 'node:timers/promises';
 import type {ModelMessage, ModelRequest, ModelTurn} from '../runtime/messages.js';
 import type {ModelCapacity} from './contracts.js';
 import {extractDiscoveredToolNames, retainDiscoveryPairs} from '../tools/discovery.js';
@@ -34,7 +35,32 @@ export function digest(value: unknown): string {
 export function prefixDigest(entries: readonly unknown[], length: number): string {
   return digest(length === entries.length ? entries : entries.slice(0, length));
 }
+
+async function arrayHashAsync(values: readonly unknown[], prefix?: readonly unknown[]) {
+  const prior = prefix && prefixes.get(prefix);
+  const hash = prior?.copy() ?? createHash('sha256').update('[');
+  let nextYield = performance.now() + 8;
+  for (let i = prior ? prefix!.length : 0; i < values.length; i++) {
+    if (i) hash.update(',');
+    hash.update(JSON.stringify(values[i]) ?? 'null');
+    if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
+  }
+  return hash;
+}
+
+export async function historySnapshotAsync<T>(entries: readonly T[], previous?: readonly T[]): Promise<readonly T[]> {
+  const snapshot = Object.freeze(previous ? [...previous, ...entries] : entries);
+  prefixes.set(snapshot, await arrayHashAsync(snapshot, previous));
+  return snapshot;
+}
+
+export async function prefixDigestAsync(entries: readonly unknown[], length: number): Promise<string> {
+  const values = length === entries.length ? entries : entries.slice(0, length);
+  return (prefixes.get(values)?.copy() ?? await arrayHashAsync(values)).update(']').digest('hex');
+}
+
 export function textTokenWeight(text: string): number {
+  if (!/[^\x00-\x7f]/.test(text)) return text.length / 4;
   let tokens = 0;
   for (const char of text) tokens += char.codePointAt(0)! > 0x7f ? 1 : 0.25;
   return tokens;
@@ -55,7 +81,16 @@ export function truncateToTokens(text: string, budget: number): string {
 }
 /** Estimated tokens of one image, used by every request estimate and by the request fingerprint sizes. */
 export const IMAGE_TOKENS = 1200;
+const estimates = new WeakMap<ModelMessage, number>();
 export function estimateMessage(message: ModelMessage): number {
+  if (!Object.isFrozen(message)) return messageTokens(message);
+  const cached = estimates.get(message);
+  if (cached !== undefined) return cached;
+  const tokens = messageTokens(message);
+  estimates.set(message, tokens);
+  return tokens;
+}
+function messageTokens(message: ModelMessage): number {
   if (message.role === 'context') {
     if (message.kind === 'capability-change' && message.data?.baseline === true) return 0;
     return estimateText(runtimeContextText(message)) + 8;
@@ -91,9 +126,18 @@ export const usageRecordSchema = z.strictObject({time: z.number().finite().optio
   .refine(record => record.cacheRead + record.cacheWrite <= record.input, 'Cache usage cannot exceed total input')
   .refine(record => (record.cacheWrite1h ?? 0) <= record.cacheWrite, 'One-hour cache writes cannot exceed cache writes');
 export type UsageRecord = z.infer<typeof usageRecordSchema>;
+
+function requestHeader(request: ModelRequest) {
+  return digest({system: request.system, tools: request.tools, ...(request.toolDiscovery ? {toolDiscovery: request.toolDiscovery} : {})});
+}
+
+function immutable(value: unknown): boolean {
+  return !value || typeof value !== 'object' || Object.isFrozen(value) && Object.values(value).every(immutable);
+}
+
 /** An anchor belongs to the exact model, rules, tool schemas and projected prefix. */
 export class TokenMeter {
-  private anchor: {identity: string; prefix: ModelRequest; tokens: number} | undefined;
+  private anchor: {identity: string; header: string; messages: ModelMessage[]; prefixDigest: string; stable: boolean; tokens: number} | undefined;
   readonly spent = {input: 0, output: 0, cacheRead: 0, cacheWrite: 0};
   private records: UsageRecord[] = [];
   private readonly requests = new Map<UsageRecord['category'], number>();
@@ -115,14 +159,15 @@ export class TokenMeter {
   /** True when the request extends the provider-anchored prefix, so its token count rests on reported usage. */
   anchored(request: ModelRequest, model: ModelCapacity): boolean {
     const anchor = this.anchor;
-    return !!anchor && anchor.identity === model.identity && request.messages.length >= anchor.prefix.messages.length &&
-      digest({system: request.system, tools: request.tools, ...(request.toolDiscovery ? {toolDiscovery: request.toolDiscovery} : {}), messages: request.messages.slice(0, anchor.prefix.messages.length)}) === digest(anchor.prefix);
+    if (!anchor || anchor.identity !== model.identity || request.messages.length < anchor.messages.length ||
+      requestHeader(request) !== anchor.header) return false;
+    if (anchor.stable && anchor.messages.every((message, index) => message === request.messages[index])) return true;
+    return prefixDigest(request.messages, anchor.messages.length) === anchor.prefixDigest;
   }
   estimate(request: ModelRequest, model: ModelCapacity): number {
     const anchor = this.anchor;
-    if (anchor?.identity === model.identity && request.messages.length >= anchor.prefix.messages.length &&
-      digest({system: request.system, tools: request.tools, ...(request.toolDiscovery ? {toolDiscovery: request.toolDiscovery} : {}), messages: request.messages.slice(0, anchor.prefix.messages.length)}) === digest(anchor.prefix)) {
-      return anchor.tokens + request.messages.slice(anchor.prefix.messages.length)
+    if (anchor && this.anchored(request, model)) {
+      return anchor.tokens + request.messages.slice(anchor.messages.length)
         .reduce((sum, message) => sum + estimateMessage(message), 0);
     }
     return estimateRequest(request);
@@ -144,9 +189,9 @@ export class TokenMeter {
     this.chargeUsage(usage, model.identity, 'task');
     if (!usage || !['complete', 'tools'].includes(turn.stop) || !Number.isFinite(usage.input + usage.output) ||
       usage.input <= 0 || usage.output < 0) {this.anchor = undefined; return;}
-    this.anchor = {identity: model.identity, prefix: {system: request.system, tools: request.tools,
-      ...(request.toolDiscovery ? {toolDiscovery: request.toolDiscovery} : {}),
-      messages: [...request.messages, turn.message]}, tokens: usage.input + usage.output};
+    const messages = [...request.messages, turn.message];
+    this.anchor = {identity: model.identity, header: requestHeader(request), messages,
+      prefixDigest: digest(messages), stable: messages.every(immutable), tokens: usage.input + usage.output};
   }
   invalidate(): void {this.anchor = undefined;}
 }

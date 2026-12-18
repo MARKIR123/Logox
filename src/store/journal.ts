@@ -1,6 +1,7 @@
 import {isDirector} from '../runtime/director-id.js';
-import {appendFile, mkdir, readFile} from 'node:fs/promises';
-import {fileInfo, freezeTree, Ledger, RecentFiles, stamp, type HistoryView} from './journal-cache.js';
+import {appendFile, mkdir, readFile, stat} from 'node:fs/promises';
+import {createReadStream, stat as statFile} from 'node:fs';
+import {fileInfo, freezeTree, Ledger, RecentFiles, stamp, type ArchiveStamp, type HistoryView} from './journal-cache.js';
 import {reportText} from '../runtime/envelope.js';
 import {createHash, randomUUID} from 'node:crypto';
 import {join} from 'node:path';
@@ -13,7 +14,7 @@ import {deliverySchema, type Delivery} from '../runtime/delivery.js';
 import {systemEventSchema, type SystemEvent} from '../runtime/system-events.js';
 import {readNoticeSchema, type ReadNotice} from '../runtime/notices.js';
 import {contextStateSchema, deliberateStopLabel, isActionLine, pendingFoldSchema, roundSchema, stripLeadingActionLines, summarizeRound, type ContextState, type PendingFold, type RoundRecord, type RoundStatus, type RoundSummary} from '../context/contracts.js';
-import {digest, historySnapshot} from '../context/budget.js';
+import {estimateMessage, historySnapshotAsync, prefixDigestAsync} from '../context/budget.js';
 import {contextSnapshot} from '../context/continuity.js';
 import {runtimeRoundSummary, synopsisRoundMemory, type RoundMemory} from '../context/round-memory.js';
 import {parseSynopsis} from '../context/synopsis.js';
@@ -78,22 +79,25 @@ export interface HistoryStore {
   loadDeliveries?(sessionId: string): Promise<readonly Delivery[]>;
   saveDeliveries?(sessionId: string, deliveries: readonly Delivery[]): Promise<void>;
 }
-// Hash the same JSON array as digest(entries.slice(start, end)), without allocating a second
-// full ledger string or monopolizing the terminal while validating a large saved context.
-async function historyDigest(entries: readonly HistoryEntry[], start: number, end: number): Promise<string> {
-  const hash = createHash('sha256').update('[');
-  let nextYield = performance.now() + 8;
-  for (let index = start; index < end; index++) {
-    if (index > start) hash.update(',');
-    hash.update(JSON.stringify(entries[index]));
-    if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
-  }
-  return hash.update(']').digest('hex');
+function historyDigest(entries: readonly HistoryEntry[], start: number, end: number): Promise<string> {
+  return prefixDigestAsync(start ? entries.slice(start, end) : entries, end - start);
+}
+
+async function serialize(tails: Map<string, Promise<void>>, key: string, write: () => Promise<void>): Promise<void> {
+  const operation = (tails.get(key) ?? Promise.resolve()).then(write);
+  const tail = operation.catch(() => {});
+  tails.set(key, tail);
+  try {await operation;}
+  finally {if (tails.get(key) === tail) tails.delete(key);}
 }
 
 export class Journal implements HistoryStore {
   private readonly lineMaps = new Map<string, number[]>();
   private readonly ledgers = new RecentFiles<Ledger>();
+  private readonly loading = new Map<string, Promise<Ledger | undefined>>();
+  private readonly appendTails = new Map<string, Promise<void>>();
+  private readonly archiveTails = new Map<string, Promise<void>>();
+  private readonly verifiedArchives = new RecentFiles<{stamp: string; call: unknown; result: unknown}>(4096);
   private readonly paths = new RecentFiles<string>();
   private readonly branches = new RecentFiles<{version: string; value: z.infer<typeof branchSchema>}>();
   private checkpointTail: Promise<void> = Promise.resolve();
@@ -145,26 +149,47 @@ export class Journal implements HistoryStore {
   }
   private async ledger(sessionId: string, ownerId: string): Promise<Ledger> {
     const file = this.path(sessionId, ownerId);
-    const info = fileInfo(file), version = stamp(info), cached = this.ledgers.get(file);
-    if (cached?.version === version) return cached;
-    const text = version ? await this.read(file) : '';
-    if (text === undefined || version !== stamp(file)) return this.ledger(sessionId, ownerId);
-    if (text && !text.endsWith('\n')) throw new Error('Ledger last line was not fully committed; check backups before restoring');
-    const lines = text.split('\n');
-    if (lines.at(-1) === '') lines.pop();
-    if (lines.some(line => !line.trim())) throw new Error('Ledger contains blank lines; raw line numbers cannot be guaranteed');
-    const entries: HistoryEntry[] = [];
-    let nextYield = performance.now() + 8;
-    for (const [index, line] of lines.entries()) {
-      if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
-      try {
-        const entry = entrySchema.parse(JSON.parse(line));
-        if (entry.sessionId !== sessionId || entry.ownerId !== ownerId) throw new Error('Actor ledger identity mismatch');
-        entries.push(freezeTree(entry));
-      } catch {throw new Error('Ledger record corrupt: ' + this.path(sessionId, ownerId) + ', line ' + (index + 1) + '; original left unmodified');}
+    for (;;) {
+      const info = fileInfo(file), version = stamp(info), cached = this.ledgers.get(file);
+      if (cached?.version === version) return cached;
+      let pending = this.loading.get(file);
+      if (!pending) {
+        pending = this.readLedger(file, sessionId, ownerId, version, Number(info?.size ?? 0))
+          .finally(() => this.loading.delete(file));
+        this.loading.set(file, pending);
+      }
+      const ledger = await pending;
+      if (ledger && ledger.version === stamp(file)) return ledger;
     }
-    if (version !== stamp(file)) return this.ledger(sessionId, ownerId);
-    const ledger = new Ledger(version, Number(info?.size ?? 0), historySnapshot(entries));
+  }
+  private async readLedger(file: string, sessionId: string, ownerId: string, version: string, size: number): Promise<Ledger | undefined> {
+    const entries: HistoryEntry[] = [];
+    // Decode bounded chunks so even the initial UTF-8 conversion and line split yield.
+    let tail = '', nextYield = performance.now() + 8;
+    try {
+      if (version) for await (const chunk of createReadStream(file, {encoding: 'utf8', highWaterMark: 256 * 1024})) {
+        const lines = (tail + chunk).split('\n');
+        tail = lines.pop()!;
+        for (const line of lines) {
+          if (!line.trim()) throw new Error('Ledger contains blank lines; raw line numbers cannot be guaranteed');
+          let entry: HistoryEntry;
+          try {
+            entry = entrySchema.parse(JSON.parse(line));
+            if (entry.sessionId !== sessionId || entry.ownerId !== ownerId) throw new Error('Actor ledger identity mismatch');
+          } catch {throw new Error('Ledger record corrupt: ' + file + ', line ' + (entries.length + 1) + '; original left unmodified');}
+          entries.push(freezeTree(entry));
+          // Prime estimates during the yielding scan, before a synchronous first request.
+          if (entry.message) estimateMessage(entry.message);
+          if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
+        }
+      }
+      if (tail) throw new Error('Ledger last line was not fully committed; check backups before restoring');
+    } catch (error) {
+      if (stamp(file) !== version) return undefined;
+      throw error;
+    }
+    const ledger = new Ledger(version, size, await historySnapshotAsync(entries));
+    if (version !== stamp(file)) return undefined;
     this.ledgers.set(file, ledger);
     return ledger;
   }
@@ -187,8 +212,9 @@ export class Journal implements HistoryStore {
     const version = stamp(this.branchPath(sessionId));
     if (ledger.view?.branch === version) return ledger.view;
     const branch = await this.branch(sessionId, version);
-    const view = ledger.project(version, branch.hidden[ownerId] ?? []);
+    const view = await ledger.projectAsync(version, branch.hidden[ownerId] ?? []);
     const file = this.path(sessionId, ownerId);
+    if (ledger.version !== stamp(file) || version !== stamp(this.branchPath(sessionId))) return this.loadHistory(sessionId, ownerId);
     if (view.indices) this.lineMaps.set(file, view.indices);
     else this.lineMaps.delete(file);
     return view;
@@ -212,10 +238,14 @@ export class Journal implements HistoryStore {
       hidden[owner] = [...removed].sort((a, b) => a - b);
       const after = raw.filter((_, index) => !removed.has(index));
       let rounds: RoundRecord[] = [], context: ContextState | undefined;
-      try {rounds = (await this.rounds(sessionId, owner, before)).filter(round => round.end <= after.length && digest(after.slice(round.start, round.end)) === round.sourceHash);} catch {}
+      try {
+        for (const round of await this.rounds(sessionId, owner, before)) {
+          if (round.end <= after.length && await historyDigest(after, round.start, round.end) === round.sourceHash) rounds.push(round);
+        }
+      } catch {}
       try {
         const state = await this.loadContext(sessionId, owner, before);
-        if (state && state.sourceLength <= after.length && digest(after.slice(0, state.sourceLength)) === state.sourceHash) context = state;
+        if (state && state.sourceLength <= after.length && await prefixDigestAsync(after, state.sourceLength) === state.sourceHash) context = state;
       } catch {}
       retained.push({owner, rounds, context});
     }
@@ -404,8 +434,11 @@ export class Journal implements HistoryStore {
   }
   async append(raw: HistoryEntry): Promise<void> {
     const entry = entrySchema.parse({...raw, time: raw.time ?? Date.now()});
-    await mkdir(this.directory, {recursive: true});
     const file = this.path(entry.sessionId, entry.ownerId);
+    return serialize(this.appendTails, file, () => this.appendEntry(file, entry));
+  }
+  private async appendEntry(file: string, entry: HistoryEntry): Promise<void> {
+    await mkdir(this.directory, {recursive: true});
     const ledger = await this.ledger(entry.sessionId, entry.ownerId);
     const line = JSON.stringify(entry) + '\n';
     await appendFile(file, line, 'utf8');
@@ -476,7 +509,7 @@ export class Journal implements HistoryStore {
     // An absorbed activity extends the record it joined and keeps its memory; if that record is gone it is written as a reply instead.
     const absorbed = placement.kind === 'absorb' && joined ? existing.find(record => record.activityId === joined) : undefined;
     if (absorbed) {
-      const extended: RoundRecord = {...absorbed, end, sourceHash: digest(entries.slice(absorbed.start, end)), sourceLines: this.sourceLines(sessionId, ownerId, absorbed.start, end)};
+      const extended: RoundRecord = {...absorbed, end, sourceHash: await historyDigest(entries, absorbed.start, end), sourceLines: this.sourceLines(sessionId, ownerId, absorbed.start, end)};
       roundSchema.parse(extended);
       return this.saveRounds(sessionId, ownerId, entries, [...existing.filter(record => record.activityId !== absorbed.activityId), extended], extended);
     }
@@ -517,7 +550,7 @@ export class Journal implements HistoryStore {
     const sourceLines = this.sourceLines(sessionId, ownerId, start, end);
     const delivery = dispatch && final.trim()
       ? {title: summary.title, text: final} : undefined;
-    const record: RoundRecord = {activityId: roundId, start, end, sourceHash: digest(entries.slice(start, end)), status, summary,
+    const record: RoundRecord = {activityId: roundId, start, end, sourceHash: await historyDigest(entries, start, end), status, summary,
       ordinal, memory, sourceLines, ...(delivery ? {delivery} : {})};
     roundSchema.parse(record);
     return this.saveRounds(sessionId, ownerId, entries, [...existing.filter(item => item.activityId !== roundId), record], record);
@@ -549,20 +582,34 @@ export class Journal implements HistoryStore {
     const file = await this.statePath(sessionId, ownerId, 'context'), version = stamp(file);
     if (!version) return undefined;
     const view = this.currentView(sessionId, ownerId);
-    const directory = stamp(this.path(sessionId, ownerId) + '.tools');
-    if (view?.entries === entries && view.context?.stamp === version && view.context.directory === directory) return view.context.state;
+    // Editing an existing archive need not touch its directory's timestamp.
+    if (view?.entries === entries && view.context?.stamp === version) {
+      const cached = view.context;
+      if (await this.archivesUnchanged(cached.archives)) return cached.state;
+      const archives = await this.verifyArchives(cached.state, entries);
+      if (!archives) return undefined;
+      cached.archives = archives;
+      return cached.state;
+    }
     const raw = await this.read(file);
     if (raw === undefined) return undefined;
     const state = contextStateSchema.parse(JSON.parse(raw));
     if (state.sessionId !== sessionId || state.ownerId !== ownerId) return undefined;
-    const valid = await this.validateContext(state, entries);
-    if (valid && view?.entries === entries) view.context = {stamp: version, directory, state: freezeTree(valid)};
-    return valid;
+    const archives = await this.validateContext(state, entries);
+    if (!archives) return undefined;
+    if (view?.entries === entries) view.context = {stamp: version, state: freezeTree(state), archives};
+    return state;
   }
-  private async validateContext(state: ContextState, entries: readonly HistoryEntry[], previous?: ContextState): Promise<ContextState | undefined> {
-    const {sessionId, ownerId} = state;
-    if (state.sourceLength > entries.length || (state.sourceLength === entries.length ? digest(entries) : await historyDigest(entries, 0, state.sourceLength)) !== state.sourceHash) return undefined;
-    const snapshot = contextSnapshot(entries.slice(0, state.sourceLength).map(storedMessage));
+  private async validateContext(state: ContextState, entries: readonly HistoryEntry[]): Promise<ArchiveStamp[] | undefined> {
+    if (state.sourceLength > entries.length || await prefixDigestAsync(entries, state.sourceLength) !== state.sourceHash) return undefined;
+    const messages: ModelMessage[] = [];
+    let nextYield = performance.now() + 8;
+    for (let i = 0; i < state.sourceLength; i++) {
+      const value = storedMessage(entries[i]!);
+      if (value.role === 'context' || value.role === 'tool' && value.name === 'LoadTools') messages.push(value);
+      if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
+    }
+    const snapshot = contextSnapshot(messages);
     for (const key of ['discoveredTools', 'environmentBaseline', 'environmentCurrent'] as const) {
       if (state[key] !== undefined && JSON.stringify(state[key]) !== JSON.stringify(snapshot[key])) return undefined;
     }
@@ -570,17 +617,62 @@ export class Journal implements HistoryStore {
     if (state.folded.some(index => !inRange(index) || entries[index]?.role !== 'user') ||
       state.memo && (state.memo.end > state.sourceLength || state.memo.end < state.sourceLength && entries[state.memo.end]?.role !== 'user') ||
       state.working && (state.working.start >= state.working.end || state.working.end > state.sourceLength || state.memo && state.working.start < state.memo.end || entries.slice(state.working.start, state.working.end).some(entry => entry.role === 'user'))) return undefined;
-    const verified = new Set(previous?.archives.map(archive => archive.callIndex + ':' + archive.resultIndex + ':' + archive.hash));
-    for (const archive of state.archives) {
-      if (inRange(archive.resultIndex) && verified.has(archive.callIndex + ':' + archive.resultIndex + ':' + archive.hash)) continue;
-      const assistant = entries[archive.callIndex]?.message, result = entries[archive.resultIndex]?.message;
-      if (!inRange(archive.callIndex) || !inRange(archive.resultIndex) || archive.callIndex >= archive.resultIndex ||
-        assistant?.role !== 'assistant' || result?.role !== 'tool' || !assistant.toolCalls?.some(call => call.id === result.callId)) return undefined;
-      const content = await this.read(this.archivePath(sessionId, ownerId, archive.hash));
-      const call = assistant.toolCalls.find(call => call.id === result.callId);
-      if (content !== JSON.stringify({call, result}) || content === undefined || createHash('sha256').update(content).digest('hex') !== archive.hash) return undefined;
+    return this.verifyArchives(state, entries);
+  }
+  // Only the same validated, immutable view can take this path. A single completion
+  // per batch avoids thousands of promises on each turn. A miss needs full validation.
+  private async archivesUnchanged(archives: readonly ArchiveStamp[]): Promise<boolean> {
+    for (let start = 0; start < archives.length; start += 1024) {
+      const end = Math.min(start + 1024, archives.length);
+      const unchanged = await new Promise<boolean>(resolve => {
+        let remaining = end - start, valid = true;
+        for (let i = start; i < end; i++) {
+          const known = archives[i]!;
+          statFile(known.file, {bigint: true}, (error, info) => {
+            if (error || known.stamp !== stamp(info)) valid = false;
+            if (!--remaining) resolve(valid);
+          });
+        }
+      });
+      if (!unchanged) return false;
     }
-    return state;
+    return true;
+  }
+  private async verifyArchives(state: ContextState, entries: readonly HistoryEntry[]): Promise<ArchiveStamp[] | undefined> {
+    const {sessionId, ownerId, archives} = state;
+    const checked: ArchiveStamp[] = [];
+    let nextYield = performance.now() + 8;
+    // Bound outstanding I/O while letting the filesystem workers overlap independent stats.
+    const batch = 64;
+    for (let start = 0; start < archives.length; start += batch) {
+      if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
+      const valid = await Promise.all(archives.slice(start, start + batch).map(async archive => {
+        const assistant = entries[archive.callIndex]?.message, result = entries[archive.resultIndex]?.message;
+        if (archive.resultIndex >= state.sourceLength || archive.callIndex >= archive.resultIndex ||
+          assistant?.role !== 'assistant' || result?.role !== 'tool') return false;
+        const call = assistant.toolCalls?.find(call => call.id === result.callId);
+        if (!call) return false;
+        const file = this.archivePath(sessionId, ownerId, archive.hash);
+        let version: string;
+        try {version = stamp(await stat(file, {bigint: true}));}
+        catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false; throw error;}
+        const known = this.verifiedArchives.get(file);
+        const frozen = Object.isFrozen(call) && Object.isFrozen(result);
+        checked.push({file, stamp: version});
+        if (known?.stamp === version) {
+          if (frozen && known.call === call && known.result === result) return true;
+          if (JSON.stringify({call: known.call, result: known.result}) !== JSON.stringify({call, result})) return false;
+        } else {
+          const content = await this.read(file);
+          if (content === undefined || content !== JSON.stringify({call, result}) ||
+            createHash('sha256').update(content).digest('hex') !== archive.hash || stamp(file) !== version) return false;
+        }
+        if (frozen) this.verifiedArchives.set(file, {stamp: version, call, result});
+        return true;
+      }));
+      if (valid.includes(false)) return undefined;
+    }
+    return checked;
   }
   /** The cliff compaction staged for one owner (any status), or undefined when none was staged or the file is unreadable. */
   async loadPendingFold(sessionId: string, ownerId: string): Promise<PendingFold | undefined> {
@@ -599,12 +691,9 @@ export class Journal implements HistoryStore {
     const parsed = contextStateSchema.parse(state), {sessionId, ownerId} = parsed;
     const file = await this.statePath(sessionId, ownerId, 'context');
     const view = this.currentView(sessionId, ownerId);
-    const directory = stamp(this.path(sessionId, ownerId) + '.tools');
-    const prior = view?.context;
-    const previous = prior?.directory === directory && prior.stamp === stamp(file) ? prior.state : undefined;
-    const valid = view && await this.validateContext(parsed, view.entries, previous);
+    const archives = view && await this.validateContext(parsed, view.entries);
     await atomicWrite(file, Buffer.from(JSON.stringify(parsed)));
-    if (view && valid) view.context = {stamp: stamp(file), directory, state: freezeTree(valid)};
+    if (view && archives) view.context = {stamp: stamp(file), state: freezeTree(parsed), archives};
   }
   archivePath(sessionId: string, ownerId: string, hash: string): string {
     if (!/^[a-f0-9]{64}$/.test(hash)) throw new Error('Invalid tool archive identity');
@@ -612,16 +701,12 @@ export class Journal implements HistoryStore {
   }
   async archive(sessionId: string, ownerId: string, value: unknown): Promise<string> {
     const text = JSON.stringify(value), hash = createHash('sha256').update(text).digest('hex');
-    const file = this.archivePath(sessionId, ownerId, hash), existing = await this.read(file);
-    if (existing !== undefined && existing !== text) throw new Error('Tool archive content verification failed');
-    if (existing === undefined) {
-      const context = this.currentView(sessionId, ownerId)?.context;
-      const directory = this.path(sessionId, ownerId) + '.tools';
-      const known = context && context.directory === stamp(directory);
-      await atomicWrite(file, Buffer.from(text));
-      // Our own new file did not invalidate any previously verified archive.
-      if (known) context.directory = stamp(directory);
-    }
+    const file = this.archivePath(sessionId, ownerId, hash), directory = this.path(sessionId, ownerId) + '.tools';
+    await serialize(this.archiveTails, directory, async () => {
+      const existing = await this.read(file);
+      if (existing !== undefined && existing !== text) throw new Error('Tool archive content verification failed');
+      if (existing === undefined) await atomicWrite(file, Buffer.from(text));
+    });
     return hash;
   }
 }

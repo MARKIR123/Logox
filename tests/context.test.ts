@@ -5,7 +5,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {Journal} from '../src/store/journal.js';
 import {ContextManager, ContextBudgetError} from '../src/context/manager.js';
-import {TokenMeter, estimateRequest, watermarks} from '../src/context/budget.js';
+import {TokenMeter, estimateMessage, estimateRequest, watermarks} from '../src/context/budget.js';
 import {summarizeRound, type ModelCapacity} from '../src/context/contracts.js';
 import {contextPolicySchema, loadConfig, modelSettings} from '../src/config/config.js';
 import {ProviderRegistry} from '../src/providers/registry.js';
@@ -13,6 +13,29 @@ import {AuthStorage} from '../src/providers/auth.js';
 import type {ModelMessage, ModelRequest, Provider} from '../src/runtime/messages.js';
 import {createTestApplication as createApplication} from './runtime-fixture.js';
 import {synopsisBlock} from '../src/context/synopsis.js';
+
+test('message estimates reuse frozen values and stay live for mutable objects', () => {
+  let reads = 0;
+  const frozen = Object.freeze({role: 'user' as const, get text() {reads++; return 'hello';}});
+  assert.equal(estimateMessage(frozen), estimateMessage(frozen));
+  assert.equal(reads, 1);
+  const mutable = {role: 'user' as const, text: 'before'};
+  const before = estimateMessage(mutable);
+  mutable.text = 'after'.repeat(100);
+  assert.ok(estimateMessage(mutable) > before);
+});
+
+test('anchors compare observed bytes even when the same mutable message is edited', () => {
+  const meter = new TokenMeter(), model = {identity: 'model', window: 5000};
+  const input = {role: 'user' as const, text: 'one'}, reply = {role: 'assistant' as const, text: 'two'};
+  const request = {system: '', tools: [], messages: [input]};
+  meter.observe(request, {stop: 'complete', message: reply, usage: {input: 20, output: 5}}, model);
+  const next = {...request, messages: [input, reply]};
+  assert.equal(meter.estimate(next, model), 25);
+  input.text = 'changed';
+  assert.equal(meter.anchored(next, model), false);
+  assert.equal(meter.anchored({...next, messages: [{...input, text: 'one'}, {...reply}]}, model), true);
+});
 
 // Chinese fixtures cover legacy round-summary parsing and multilingual token estimation.
 const identity = {sessionId: 's', ownerId: 'logox'};

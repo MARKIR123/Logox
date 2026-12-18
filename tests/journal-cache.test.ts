@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {mkdtemp, rm, truncate, writeFile} from 'node:fs/promises';
+import {mkdtemp, readFile, rm, truncate, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test, {type TestContext} from 'node:test';
-import {digest} from '../src/context/budget.js';
+import {digest, historySnapshot, historySnapshotAsync, prefixDigest, prefixDigestAsync} from '../src/context/budget.js';
 import {Journal, type HistoryEntry} from '../src/store/journal.js';
+import {RecentFiles} from '../src/store/journal-cache.js';
 
 const identity = {sessionId: 's', ownerId: 'logox'};
 const user = (text: string): HistoryEntry => ({version: 1, ...identity, activityId: text, role: 'user', text, time: 1});
@@ -16,6 +17,15 @@ async function fixture(t: TestContext) {
   t.after(() => rm(root, {recursive: true, force: true}));
   return {root, journal: new Journal(root)};
 }
+
+test('recent files keep 32 ledgers and evict the least recently used', () => {
+  const cache = new RecentFiles<string>();
+  for (let i = 0; i < 32; i++) cache.set(String(i), String(i));
+  assert.equal(cache.get('0'), '0');
+  cache.set('32', '32');
+  assert.equal(cache.get('1'), undefined);
+  assert.equal(cache.get('0'), '0');
+});
 
 test('five turns extend a frozen prefix without rereading the ledger, rounds or 101 archives', async t => {
   const {root, journal} = await fixture(t);
@@ -32,7 +42,10 @@ test('five turns extend a frozen prefix without rereading the ledger, rounds or 
   const initial = await journal.load('s', 'logox');
   await journal.saveContext({version: 1, ...identity, sourceLength: initial.length, sourceHash: exact(initial), folded: [], archives});
   const warm = new Journal(root);
-  const entries = await warm.load('s', 'logox');
+  const cold = t.mock.method(warm as unknown as {readLedger(): Promise<unknown>}, 'readLedger');
+  const [entries, same] = await Promise.all([warm.load('s', 'logox'), warm.load('s', 'logox')]);
+  assert.equal(cold.mock.callCount(), 1);
+  assert.equal(entries, same);
   const state = await warm.loadContext('s', 'logox', entries);
   assert.equal(state?.archives.length, 101);
   const rounds = await warm.rounds('s', 'logox', entries);
@@ -50,7 +63,13 @@ test('five turns extend a frozen prefix without rereading the ledger, rounds or 
   }
   assert.equal(entries.length, initial.length);
   assert.ok(Object.isFrozen(entries[1]?.message));
+  await Promise.all(Array.from({length: 4}, (_, i) => warm.append(user('parallel ' + i))));
   const current = await warm.load('s', 'logox');
+  assert.deepEqual(current.slice(-4).map(entry => entry.text), ['parallel 0', 'parallel 1', 'parallel 2', 'parallel 3']);
+  assert.equal(current[0], entries[0]);
+  assert.equal(cold.mock.callCount(), 1);
+  assert.equal(await warm.rounds('s', 'logox', current), rounds);
+  assert.equal(await warm.loadContext('s', 'logox', current), state);
   await warm.saveContext({...state!, sourceLength: current.length, sourceHash: digest(current)});
   assert.equal((await warm.loadContext('s', 'logox', current))?.sourceLength, current.length);
   assert.equal(reads.mock.callCount(), 0);
@@ -64,6 +83,52 @@ test('five turns extend a frozen prefix without rereading the ledger, rounds or 
     archives: [...archives, {callIndex: current.length, resultIndex: current.length + 1, hash}]});
   assert.equal((await warm.loadContext('s', 'logox', next))?.archives.length, 102);
   assert.ok(reads.mock.calls.every(item => item.arguments[0] === warm.archivePath('s', 'logox', hash)));
+  await Promise.all([1, 2, 3].map(i => warm.archive('s', 'logox', {extra: i})));
+  reads.mock.resetCalls();
+  const saved = await warm.loadContext('s', 'logox', next);
+  assert.ok(saved);
+  await warm.saveContext(saved);
+  assert.equal(reads.mock.callCount(), 0);
+  const file = warm.archivePath('s', 'logox', hash);
+  const content = await readFile(file, 'utf8');
+  await writeFile(file, content.replace('next', 'evil'));
+  assert.equal(await warm.loadContext('s', 'logox', next), undefined);
+  await writeFile(file, content);
+  assert.ok(await warm.loadContext('s', 'logox', next));
+  await rm(file);
+  assert.equal(await warm.loadContext('s', 'logox', next), undefined);
+});
+
+test('a write during a shared cold load retries the stale version once', async t => {
+  const {journal} = await fixture(t);
+  const file = journal.path('s', 'logox');
+  await writeFile(file, JSON.stringify(user('old')) + '\n');
+  const target = journal as unknown as {readLedger(...args: unknown[]): Promise<unknown>};
+  const original = target.readLedger.bind(journal);
+  const reads = t.mock.method(target, 'readLedger', async (...args: unknown[]) => {
+    const loaded = await original(...args);
+    if (reads.mock.callCount() === 1) await writeFile(file, JSON.stringify(user('replaced')) + '\n');
+    return loaded;
+  });
+  const [a, b] = await Promise.all([journal.load('s', 'logox'), journal.load('s', 'logox')]);
+  assert.equal(a, b);
+  assert.equal(a[0]?.text, 'replaced');
+  assert.equal(reads.mock.callCount(), 2);
+});
+
+test('asynchronous history hashes yield and match exact array bytes for full and partial prefixes', async () => {
+  const entries = Array.from({length: 1024}, (_, i) => ({i, text: '字💡"\n'.repeat(1024)}));
+  let yielded = false;
+  setImmediate(() => {yielded = true;});
+  const frozen = await historySnapshotAsync(entries);
+  assert.ok(yielded && Object.isFrozen(frozen));
+  assert.equal(await prefixDigestAsync(frozen, frozen.length), digest(historySnapshot([...entries])));
+  yielded = false;
+  setImmediate(() => {yielded = true;});
+  assert.equal(await prefixDigestAsync(frozen, 1000), prefixDigest(entries, 1000));
+  assert.ok(yielded);
+  assert.equal(digest(await historySnapshotAsync([entries[0]!], frozen)), exact([...entries, entries[0]]));
+  assert.equal(await prefixDigestAsync([], 0), exact([]));
 });
 
 test('external replacements, forks, truncation and sidecar edits invalidate warm projections', async t => {

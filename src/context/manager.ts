@@ -1,4 +1,5 @@
 import {isFinished} from '../runtime/activity-status.js';
+import {setImmediate as yieldTurn} from 'node:timers/promises';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {ContextPolicy} from '../config/config.js';
 import type {ModelMessage, ModelRequest, ModelTurn, Provider, ToolCall, TurnUsage} from '../runtime/messages.js';
@@ -6,7 +7,7 @@ import {createRuntimeContextMessage} from '../runtime/context-updates.js';
 import {normalizeMessages} from '../runtime/messages.js';
 import {inputMessage, storedImages} from '../runtime/provenance.js';
 import {Journal, storedMessage, type HistoryEntry, type TaskCheckpoint} from '../store/journal.js';
-import {digest, prefixDigest, estimateMessage, estimateRequest, estimateText, TokenMeter, watermarks} from './budget.js';
+import {digest, prefixDigestAsync, estimateMessage, estimateRequest, estimateText, TokenMeter, watermarks} from './budget.js';
 import {CacheClock} from './cache-clock.js';
 import type {CacheLifetime} from '../providers/cache.js';
 import {supersededReads} from './supersession.js';
@@ -111,20 +112,26 @@ function splitRounds(entries: readonly HistoryEntry[], records: readonly RoundRe
     return {start, end, closed: !!record || index < starts.length - 1, ...(record ? {record} : {})};
   });
 }
-function toolPairs(entries: readonly HistoryEntry[]): Pair[] {
+async function indexMessages(entries: readonly HistoryEntry[]) {
+  const sourceMessages: ModelMessage[] = [];
+  const resultIndices = new Map<string, number>();
   const pairs: Pair[] = [];
   const pending = new Map<string, {callIndex: number; call: ToolCall}>();
-  entries.forEach((entry, index) => {
+  let nextYield = performance.now() + 8;
+  for (const [index, entry] of entries.entries()) {
     const value = message(entry);
+    sourceMessages.push(value);
     if (value.role === 'assistant' && !value.contextExcluded && !value.toolsExcluded) for (const call of value.toolCalls ?? []) {
       pending.set(call.id, {callIndex: index, call});
     }
     if (value.role === 'tool') {
+      resultIndices.set(value.callId, index);
       const pair = pending.get(value.callId);
       if (pair) {pairs.push({...pair, resultIndex: index}); pending.delete(value.callId);}
     }
-  });
-  return pairs;
+    if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
+  }
+  return {pairs, sourceMessages, resultIndices};
 }
 /** `estimated` is false only when `input` is anchored on provider-reported usage of the latest response. */
 export interface ContextReading {input: number; high: number; low: number; window: number; output: number; estimated: boolean; categories?: ContextBreakdown}
@@ -339,23 +346,27 @@ export class ContextManager {
     return pinned;
   }
   /** The request projection of one owner at this moment: its ledger, rounds, saved view and the closures that turn a candidate view into messages. */
-  private async buildView(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>, mode: 'request' | 'restore' = 'request', history?: RestoredHistory) {
+  private async buildView(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>, mode: 'request' | 'restore' | 'maintenance' = 'request', history?: RestoredHistory) {
     const model = this.options.model(identity), {journal} = this.options;
     const policy = typeof this.options.policy === 'function' ? this.options.policy(identity) : this.options.policy;
     const marks = watermarks(model, policy);
     const {entries, raw: originalEntries} = history ?? await journal.loadHistory(identity.sessionId, identity.ownerId);
+    // Let filesystem workers check the archives while we index the same immutable snapshot.
+    const saved = journal.loadContext(identity.sessionId, identity.ownerId, entries).catch(() => {
+      if (mode !== 'restore') this.options.report?.(identity, '[Context] Invalid saved view; rebuilding from the raw ledger.');
+      return undefined;
+    });
     const activityIds = [...new Set(originalEntries.filter(entry => entry.role === 'user' && entry.activityId).map(entry => entry.activityId!))];
     const anchors = await this.options.anchors?.(identity) ?? [];
     let records: RoundRecord[];
     try {records = history?.records ?? await journal.rounds(identity.sessionId, identity.ownerId, entries);}
-    catch {records = []; if (mode === 'request') this.options.report?.(identity, '[Context] Invalid round memory; falling back to raw history.');}
-    const rounds = splitRounds(entries, records), pairs = toolPairs(entries);
-    const sourceMessages = entries.map(message);
+    catch {records = []; if (mode !== 'restore') this.options.report?.(identity, '[Context] Invalid round memory; falling back to raw history.');}
+    const rounds = splitRounds(entries, records);
+    const {pairs, sourceMessages, resultIndices} = await indexMessages(entries);
+    const superseded = mode === 'maintenance' ? supersededReads(sourceMessages, this.options.cwd) : new Map<string, string>();
     const discoveryIds = new Set(retainDiscoveryPairs(sourceMessages, extractDiscoveredToolNames(sourceMessages))
       .flatMap(value => value.role === 'tool' ? [value.callId] : []));
-    let state: ContextState | undefined;
-    try {state = await journal.loadContext(identity.sessionId, identity.ownerId, entries);}
-    catch {if (mode === 'request') this.options.report?.(identity, '[Context] Invalid saved view; rebuilding from the raw ledger.');}
+    let state = await saved;
     if (!state || rounds.some(round => !round.closed && (state!.folded.includes(round.start) || state!.memo && round.start < state!.memo.end))) {
       state = {version: 1, sessionId: identity.sessionId, ownerId: identity.ownerId, sourceLength: entries.length, sourceHash: digest(entries), folded: [], archives: []};
     }
@@ -458,14 +469,14 @@ export class ContextManager {
         ? [createRuntimeContextMessage('ledger', `Round ledger (${identity.ownerId}): ${ledger}`)] : [];
       return {...base, messages: [...projected(candidate), ...withoutMemoryOnlyText(anchors), ...coordinates]};
     };
-    return {model, journal, policy, marks, entries, rounds, pairs, sourceMessages, closed, protectedPairs, projected, requestFor, state, base};
+    return {model, journal, policy, marks, entries, rounds, pairs, sourceMessages, resultIndices, superseded, closed, protectedPairs, projected, requestFor, state, base};
   }
   /** `appendOnly` (the provider binds replayed thinking to every earlier message) prevents cache maintenance from dropping thinking or shrinking reads. */
   async prepare(identity: Identity, base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>, signal: AbortSignal, force = false, routine?: RoundStartFold, appendOnly = false, maxOutputOverride?: number):
     Promise<{request: ModelRequest; model: ModelCapacity; compacted: boolean}> {
     signal.throwIfAborted();
     base = this.requestBase(identity, base);
-    const view = await this.buildView(identity, base);
+    const view = await this.buildView(identity, base, appendOnly ? 'request' : 'maintenance');
     const {model, journal, policy, marks, entries, rounds, pairs, sourceMessages, closed, protectedPairs, projected, requestFor} = view;
     let state = view.state, original = view.state;
     // A request over the image limit (the model's, or the routine one when history may be rewritten) gets its oldest images turned into
@@ -474,8 +485,7 @@ export class ContextManager {
     const forcedImages = this.imageForced.delete(this.key(identity));
     const imageLimit = appendOnly ? model.maxImages : Math.min(model.maxImages ?? ROUTINE_IMAGE_LIMIT, ROUTINE_IMAGE_LIMIT);
     if (forcedImages || imageLimit) {
-      const owners = new Map<string, number>();
-      entries.forEach((entry, index) => {const value = message(entry); if (value.role === 'tool') owners.set(value.callId, index);});
+      const owners = view.resultIndices;
       const sent = projected(state).flatMap(value => value.role === 'tool' && imageCount(value) && owners.has(value.callId) ? [{index: owners.get(value.callId)!, count: imageCount(value)}] : [])
         .sort((a, b) => a.index - b.index);
       const total = sent.reduce((sum, item) => sum + item.count, 0), limit = forcedImages ? total : imageLimit!;
@@ -497,6 +507,12 @@ export class ContextManager {
       }
     }
     const meter = this.meter(identity);
+    // Populate cold estimates only for projected messages, yielding between batches.
+    let nextYield = performance.now() + 8;
+    for (const value of projected(state)) {
+      if (Object.isFrozen(value)) estimateMessage(value);
+      if (performance.now() >= nextYield) {await yieldTurn(); nextYield = performance.now() + 8;}
+    }
     let before = meter.estimate(requestFor(state), model);
     // Pinned rounds (stopped or failed, root task still open) are folded by no rule except the last resort below the watermark.
     let pinnedStarts: Set<number> | undefined;
@@ -507,9 +523,8 @@ export class ContextManager {
     let expired: boolean | undefined;
     const cacheCold = () => expired ??= this.cacheExpired(identity, entries.findLast(entry => entry.role === 'assistant')?.time);
     // Reads a later read covers and this view does not yet show as tombstones. Never on an append-only protocol.
-    const cwd = this.options.cwd;
-    const unseen = (value: ContextState): Record<string, string> => appendOnly ? {} :
-      Object.fromEntries([...supersededReads(sourceMessages, cwd)].filter(([id]) => !value.superseded?.[id]));
+    const unseen = (value: ContextState): Record<string, string> =>
+      Object.fromEntries([...view.superseded].filter(([id]) => !value.superseded?.[id]));
     // A valid overview waits for the cache to expire. A routine fold would break the same prefix while it waits.
     let waitingForExpiry = false;
     if (!force) {
@@ -523,7 +538,7 @@ export class ContextManager {
           this.foldListener?.(identity, event, next);
         };
         const now = this.options.now?.() ?? Date.now();
-        const valid = fold.sourceLength <= entries.length && prefixDigest(entries, fold.sourceLength) === fold.sourceHash && (fold.end === entries.length || entries[fold.end]?.role === 'user') &&
+        const valid = fold.sourceLength <= entries.length && await prefixDigestAsync(entries, fold.sourceLength) === fold.sourceHash && (fold.end === entries.length || entries[fold.end]?.role === 'user') &&
           !(state.memo && state.memo.end >= fold.end) && !rounds.some(round => !round.closed && round.start < fold.end);
         if (!valid || !policy.cliff_compaction || this.options.peerWork?.(identity)) await settle('discarded', 'discarded');
         else if (!cacheCold()) waitingForExpiry = true;
