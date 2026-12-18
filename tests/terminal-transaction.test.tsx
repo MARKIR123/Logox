@@ -9,7 +9,9 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {App} from '../src/tui/app.js';
 import {useContext} from 'react';
-import {reassertInput} from '../src/tui/terminal/terminal-input.js';
+import {useInput, useStdin, useStdout} from 'ink';
+import {reassertInput, useTerminalInput} from '../src/tui/terminal/terminal-input.js';
+import {waitFor} from './wait-for.js';
 import {copyToClipboard, osc52Clipboard, COPY_TOO_LARGE} from '../src/tui/terminal/clipboard.js';
 import {renderTerminal, TerminalPlaneContext} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
@@ -70,13 +72,14 @@ test('opt-in input diagnostics count keyboard, paste and wheel routing without i
   try {
     await ui.waitUntilRenderFlush();
     input.write('\x1b[O\x1b[I');
+    await waitFor(() => input.readableLength, n => n === 0, {label: 'focus reports consumed'});
     input.write('x\x1b[200~PRIVATE_MARKER\x1b[201~\x1b[<64;5;4M');
     await delay(90); await ui.waitUntilRenderFlush();
     assert.ok(output.lines.some(line => line.includes('xPRIVATE_MARKER')));
     perf.flush();
     const data = await readFile(log, 'utf8');
     assert.doesNotMatch(data, /PRIVATE_MARKER|64;5;4/);
-    for (const name of ['input_read', 'input_key', 'input_paste', 'input_wheel']) assert.ok(data.includes(name), name);
+    for (const name of ['input_read', 'input_dropped', 'input_key', 'input_paste', 'input_wheel']) assert.ok(data.includes(name), name);
   } finally {ui.unmount(); await ui.waitUntilExit(); input.destroy(); output.destroy();}
 });
 
@@ -86,6 +89,27 @@ class Input extends PassThrough {
   ref() {return this;}
   unref() {return this;}
 }
+
+test('a throwing mouse callback leaves the Ink readable loop available for the next key', async () => {
+  const input = new Input(), output = new TerminalScreen();
+  let calls = 0, keys = '';
+  function Capture() {
+    const {stdin} = useStdin(), {stdout} = useStdout();
+    useTerminalInput(stdin, stdout, {current: () => {calls++; throw new Error('mouse failure');}},
+      {current: null}, {current: {active: () => false, cancel: () => false}});
+    useInput(key => {keys += key;});
+    return null;
+  }
+  const ui = renderTerminal(<Capture/>, {stdout: output, stdin: input, stderr: output, interactive: true,
+    alternateScreen: true, patchConsole: false, exitOnCtrlC: false});
+  try {
+    await ui.waitUntilRenderFlush();
+    input.write('\x1b[<64;5;4M');
+    await waitFor(() => calls, n => n === 1, {label: 'throwing mouse handler'});
+    input.write('z');
+    await waitFor(() => keys, text => text.endsWith('z'), {label: 'key after mouse exception'});
+  } finally {ui.unmount(); await ui.waitUntilExit(); input.destroy(); output.destroy();}
+});
 
 test('Ink 与历史恢复共用输出事务，每个可见提交都保留历史，异步输出不露出清空中间帧', {timeout: 8000}, async () => {
   for (const latency of [0, 5]) {

@@ -44,6 +44,14 @@ test('win32 input records translate to the VT keys Ink parses, Shift+Enter inclu
 
 test('win32 translation passes VT replies through and reassembles records split across reads', () => {
   const t = new Win32InputTranslator();
+  assert.equal(t.push('\x1b'), '');
+  assert.ok(t.pending);
+  assert.equal(t.flushHold(), '\x1b');
+  assert.equal(t.flushHold(), '');
+  assert.equal(t.pending, false);
+  assert.equal(t.push('\x1b'), '');
+  assert.equal(t.push(record(66, 98, 1).slice(1)), 'b');
+  assert.equal(t.flushHold(), '');
   assert.equal(t.push('\x1b[<0;10;5M'), '\x1b[<0;10;5M');
   assert.equal(t.push('\x1b[I'), '\x1b[I');
   const whole = record(66, 98, 1);

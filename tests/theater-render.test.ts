@@ -15,6 +15,7 @@ import {critterFootprint, footInset, PERCH_DEPTH, spriteFootprint, spriteTop, st
 import {renderHalfBlock, renderPerch, renderStage, stagePalette, type SpritePixels} from '../src/tui/theater/render-halfblock.js';
 import {critterSixels, prewarmSprites, renderSixel, sixelSprites} from '../src/tui/theater/render-sixel.js';
 import {imageGraphics} from '../src/tui/terminal/image-graphics.js';
+import {setTerminalFocus, terminalFocus} from '../src/tui/terminal/focus.js';
 import {TerminalPlane, type PlaneBand, type SideSegment} from '../src/tui/terminal/terminal-plane.js';
 import {decodeSixel} from './sixel-decode.js';
 import {waitFor} from './wait-for.js';
@@ -535,6 +536,70 @@ test('the band restores its pixels after Ink erases from a screen row', async ()
     plane.endOutput();
     assert.match(plain(writes.join('')), /\x1b\[9;5H\x1bP/);
   });
+});
+
+test('plane coalesces updates and stops animation until drain, including a pre-existing backlog', t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const terminal = new TerminalScreen(), writes: string[] = [];
+  let ticks = 0, blocked = false;
+  Object.defineProperty(terminal, 'writableNeedDrain', {get: () => blocked});
+  const plane = new TerminalPlane(text => {writes.push(text); return false;}, undefined, undefined, undefined, terminal);
+  const show = (text: string) => {
+    plane.present({...base, band: {y: 6, height: 1, width: 8, animate: () => {
+      ticks++;
+      return {lines: [[{text}]], sprites: [], busy: true};
+    }}});
+    plane.flush();
+  };
+  try {
+    plane.afterInkWrite('\x1b[?1049h');
+    blocked = true;
+    show('initial');
+    assert.equal(ticks, 0);
+    blocked = false;
+    terminal.emit('drain');
+    assert.equal(writes.length, 1);
+    show('middle');
+    show('latest');
+    t.mock.timers.tick(500);
+    assert.equal(ticks, 1);
+    assert.equal(terminal.listenerCount('drain'), 1);
+    terminal.emit('drain');
+    assert.equal(ticks, 2);
+    assert.equal(writes.length, 2);
+    assert.match(writes[1]!, /latest/);
+    assert.doesNotMatch(writes[1]!, /middle/);
+  } finally {plane.dispose(); terminal.destroy();}
+  assert.equal(terminal.listenerCount('drain'), 0);
+});
+
+test('only explicit blur suspends the animation clock and focus immediately resumes it', t => {
+  t.mock.timers.enable({apis: ['setTimeout']});
+  const before = terminalFocus();
+  setTerminalFocus(undefined);
+  const plane = new TerminalPlane(() => {});
+  let ticks = 0;
+  try {
+    plane.afterInkWrite('\x1b[?1049h');
+    plane.present({...base, band: {y: 6, height: 1, width: 5, animate: () => {
+      ticks++;
+      return {lines: [[{text: String(ticks)}]], sprites: [], busy: true};
+    }}});
+    plane.flush();
+    t.mock.timers.tick(100);
+    assert.equal(ticks, 2);
+    setTerminalFocus(false);
+    t.mock.timers.tick(500);
+    assert.equal(ticks, 2);
+    plane.flush();
+    assert.equal(ticks, 3, 'a content repaint still runs');
+    t.mock.timers.tick(500);
+    assert.equal(ticks, 3);
+    setTerminalFocus(true);
+    assert.equal(ticks, 4);
+    t.mock.timers.tick(100);
+    assert.equal(ticks, 5);
+  } finally {plane.dispose(); setTerminalFocus(before);}
 });
 
 test('band animation wakes without timeline activity and stops when the strip is still', async () => {

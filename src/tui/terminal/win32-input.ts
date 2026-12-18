@@ -41,10 +41,16 @@ export class Win32InputTranslator {
   private high: number | undefined;
   private altHigh: number | undefined;
 
+  get pending(): boolean {return this.hold.length > 0;}
+  flushHold(): string {
+    const text = this.hold;
+    this.hold = '';
+    return text;
+  }
+
   /** Translates one read: complete records become VT bytes, other bytes pass through, a record cut at the end waits for the next read. */
   push(chunk: string): string {
-    let text = this.hold + chunk;
-    this.hold = '';
+    let text = this.flushHold() + chunk;
     const partial = PARTIAL.exec(text);
     if (partial && partial[0].length < MAX_HOLD) {
       this.hold = partial[0];

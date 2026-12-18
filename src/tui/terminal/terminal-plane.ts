@@ -293,6 +293,9 @@ export class TerminalPlane {
   private active = false;
   private closed = false;
   private outputHeld = false;
+  private draining = false;
+  private pendingFrame = false;
+  private pendingErase = '';
   private sideBusy = false;
   private bandBusy = false;
   private panelLines: string[] = [];
@@ -329,11 +332,38 @@ export class TerminalPlane {
   private thumbSettleAt = 0;
   private thumbTimer: ReturnType<typeof setTimeout> | undefined;
   private lastBg: string | undefined = undefined;
-  constructor(private readonly write: (text: string) => void, private readonly onFrame?: (metrics: PlaneMetrics) => void,
-    readonly writeRaw: (text: string) => void = write, private readonly flushInput?: () => void) {
-    this.stopFocus = subscribeTerminalFocus(() => {if (!this.closed && this.frame?.focus) this.flush();});
+  constructor(private readonly output: (text: string) => unknown, private readonly onFrame?: (metrics: PlaneMetrics) => void,
+    readonly writeRaw: (text: string) => void = output, private readonly flushInput?: () => void,
+    private readonly terminal?: NodeJS.WritableStream & {readonly writableNeedDrain?: boolean}) {
+    this.stopFocus = subscribeTerminalFocus(() => {
+      if (this.closed) return;
+      if (terminalFocus() === false) this.cancelAnimation();
+      if (this.frame?.focus || terminalFocus() !== false) this.flush();
+    });
     this.stopImages = imageGraphics.subscribe(() => {if (this.closed) return; this.drawOverlay(); if (this.frame) this.flush();});
   }
+
+  /** A false return accepts this frame but leaves no room for another one. */
+  observeWrite(accepted: unknown): void {
+    if (this.closed || this.draining || (accepted !== false && !this.terminal?.writableNeedDrain)) return;
+    this.draining = true;
+    this.cancelAnimation();
+    this.terminal?.once('drain', this.resumeDrain);
+  }
+  private write(text: string): void {
+    const erase = this.pendingErase;
+    this.pendingErase = '';
+    this.observeWrite(this.output(erase + text));
+  }
+  readonly resumeDrain = (): void => {
+    if (!this.draining || this.closed) return;
+    this.terminal?.removeListener('drain', this.resumeDrain);
+    this.draining = false;
+    if (this.pendingFrame) this.flush();
+    else this.armAnimation();
+    if (this.pendingErase && !this.outputHeld) this.write('');
+    this.drawOverlay();
+  };
 
   /** Resize and clear can drop the frame independently of a React commit. */
   get hasFrame(): boolean {return this.frame !== undefined;}
@@ -353,7 +383,7 @@ export class TerminalPlane {
   /** Show a committed panel action before Ink's next throttled footer write. */
   panelStatus(y: number, text: string) {
     const band = this.frame?.band;
-    if (!band?.textOnly || !this.active || this.closed || this.outputHeld || y < band.y + band.height) return;
+    if (!band?.textOnly || !this.active || this.closed || this.outputHeld || this.draining || y < band.y + band.height) return;
     const status = clipEncoded(encodeSide([{text, color: palette.muted}], this.clock), band.width);
     this.write('\x1b[?2026h\x1b7\x1b[' + (y + 1) + ';1H' + reset + rgb(canvasBg(), true) + '\x1b[2K' + status + '\x1b8\x1b[?2026l');
   }
@@ -372,6 +402,7 @@ export class TerminalPlane {
     // The first content after an empty history (a new approval, the first message) must not wait for frame pacing.
     const firstContent = this.displayedRows.length === 0 && frame.rows.length > 0;
     this.frame = frame;
+    if (this.draining) {this.pendingFrame = true; return;}
     if ((hoverChanged || firstContent) && this.active && !this.closed && !this.outputHeld) {
       this.flush();
       return;
@@ -456,7 +487,9 @@ export class TerminalPlane {
     const fillBg = canvasBg(), clearBg = fillBg ? rgb(fillBg, true) : '';
     const blank = ' '.repeat(shown.cols);
     const rows = Array.from({length: shown.rows}, (_, i) => `\x1b[${shown.y + i + 1};${shown.x + 1}H${reset}${clearBg}${blank}${reset}`).join('');
-    this.write('\x1b[?2026h\x1b7' + rows + reset + '\x1b8\x1b[?2026l');
+    const erase = '\x1b[?2026h\x1b7' + rows + reset + '\x1b8\x1b[?2026l';
+    if (this.draining) this.pendingErase += erase;
+    else this.write(erase);
   }
   /**
    * After the lightbox is gone the cells it covered hold Ink's blanks while this plane still believes its rows are on screen, so a diff would
@@ -477,7 +510,7 @@ export class TerminalPlane {
   }
   private drawOverlay(): void {
     const wanted = this.overlayWanted;
-    if (!wanted || !this.active || this.closed || (this.overlayShown && sameSpot(this.overlayShown, wanted))) return;
+    if (!wanted || !this.active || this.closed || this.draining || (this.overlayShown && sameSpot(this.overlayShown, wanted))) return;
     if (this.overlayHeld && performance.now() < this.overlayPauseAt) return;
     let target = wanted, data = imageGraphics.encoded(wanted.spec, 'overlay');
     if (data === undefined) {
@@ -519,7 +552,10 @@ export class TerminalPlane {
       const restore = [...inkRows].sort((a, b) => a - b).map(y => rule && y === rule.y
         ? this.restoreRule(rule, inkSpan, fillBg)
         : this.ink.has(y) ? this.ink.paintRow(y, inkSpan, reset, clearBg) : '').join('');
-      this.write('\x1b[?2026h\x1b7' + reset + clearBg + rows + (band ? clearBand(band, clearBg) : '') + restore + reset + '\x1b8\x1b[?2026l');
+      const erase = '\x1b[?2026h\x1b7' + reset + clearBg + rows + (band ? clearBand(band, clearBg) : '') + restore + reset + '\x1b8\x1b[?2026l';
+      // Only the first geometry was painted. Later resizes replace a pending frame.
+      if (this.draining) {if (this.previous) this.pendingErase += erase;}
+      else this.write(erase);
     }
     this.invalidate();
   }
@@ -527,7 +563,7 @@ export class TerminalPlane {
   private cancelAnimation(): void {if (this.animationTimer) clearTimeout(this.animationTimer); this.animationTimer = undefined;}
   private armAnimation(): void {
     this.cancelAnimation();
-    if (!this.active || this.closed) return;
+    if (!this.active || this.closed || this.draining || terminalFocus() === false) return;
     const hasRunning = this.frame?.rows.some(raw => {
       const a = (raw as SceneRow).animation;
       return a?.step?.state === 'running' || a?.active;
@@ -642,11 +678,19 @@ export class TerminalPlane {
     this.bandShown = next;
   }
   private cancel(): void {this.cancelAnimation(); if (this.timer) clearTimeout(this.timer); this.timer = undefined; this.queued = false;}
-  dispose(): void {this.closed = true; this.cancel(); this.frame = undefined; this.stopImages(); this.stopFocus(); this.clearOverlayTimer(); if (this.thumbTimer) clearTimeout(this.thumbTimer); if (this.repaintTimer) clearTimeout(this.repaintTimer);}
+  dispose(): void {
+    this.closed = true; this.cancel(); this.frame = undefined; this.stopImages(); this.stopFocus(); this.clearOverlayTimer();
+    this.terminal?.removeListener('drain', this.resumeDrain);
+    if (this.thumbTimer) clearTimeout(this.thumbTimer);
+    if (this.repaintTimer) clearTimeout(this.repaintTimer);
+  }
   flush(): void {
     this.cancel();
     const frame = this.frame;
     if (!frame || !this.active || this.closed || this.outputHeld) return;
+    if (this.terminal?.writableNeedDrain) this.observeWrite(false);
+    this.pendingFrame = this.draining;
+    if (this.draining) return;
     const fillBg = canvasBg(), clearBg = fillBg ? rgb(fillBg, true) : '';
     if (this.lastBg !== fillBg) {this.invalidate(); this.lastBg = fillBg;}
     const began = performance.now();
@@ -1019,12 +1063,15 @@ export class TerminalPlane {
     this.ink.endFrame();
     this.perchCells = perchCells;
     this.perchSprites = perchSprites;
-    if (chunks.length) {
+    if (chunks.length || this.pendingErase) {
       // DEC save/restore preserves Ink's composer cursor (including pending wrap); margins are always reset.
-      this.write('\x1b[?2026h\x1b7' + chunks.join('') + reset + '\x1b8\x1b[?2026l');
+      const text = '\x1b[?2026h\x1b7' + chunks.join('') + reset + '\x1b8\x1b[?2026l';
+      const bytes = perf.active ? Buffer.byteLength(this.pendingErase) + Buffer.byteLength(text) : 0;
+      const writing = perf.active ? performance.now() : 0;
+      this.write(text);
       this.lastPaint = performance.now();
-      const renderTime = performance.now() - began;
-      if (perf.active) perf.recordRender('plane_flush', renderTime, {paintedRows, scrolled});
+      const renderTime = this.lastPaint - began;
+      if (perf.active) perf.recordRender('plane_flush', renderTime, {paintedRows, scrolled, writeMs: this.lastPaint - writing, bytes});
       this.onFrame?.({renderTime, scrolled, paintedRows});
     }
     this.armAnimation();

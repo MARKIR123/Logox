@@ -56,20 +56,38 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
     stdout?.write(reporting + '\x1b[2 q' + (win32 ? WIN32_INPUT_MODE_ON : ''));
     const originalRead = stdin.read.bind(stdin);
     let carry = '';
+    let holdTimer: ReturnType<typeof setTimeout> | undefined;
+    let released = '';
     const focusFilter = new FocusReportFilter();
     stdin.read = ((size?: number) => {
       // A chunk that held only focus reports is swallowed and the next read is taken from the stream itself: answering `null` while the
       // stream still owes its own end-of-buffer read stalls the TTY handle, and the process exits with an empty event loop.
       for (;;) {
-        const chunk = originalRead(size);
+        const expired = size !== 0 && released !== '';
+        const chunk = expired ? released : originalRead(size);
         if (chunk === null || chunk === undefined) return chunk;
+        if (expired) released = '';
         // Count stages only; never pass input, mouse positions or paste data to diagnostics.
-        if (perf.active) perf.recordRender('input_read', 0);
+        if (perf.active && !expired) perf.recordRender('input_read', 0);
         const received = typeof chunk === 'string' ? chunk : Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
-        let raw = win32 ? win32.push(received) : received;
+        let raw = received;
+        if (win32 && !expired && received) {
+          if (holdTimer) clearTimeout(holdTimer);
+          raw = win32.push(received);
+          // Give a split record a chance to finish, then let Ink see a raw Esc.
+          // Re-enter through readable without feeding it back into the translator.
+          if (win32.pending) holdTimer = setTimeout(() => {
+            holdTimer = undefined;
+            released = win32.flushHold();
+            if (released && stdin.readable) stdin.emit('readable');
+          }, 20);
+        }
         // Strip terminal replies before looking for Escape, including replies split before their terminator.
         try {raw = imageGraphics.feed(raw);} catch {/* keep the input if a probe failed */}
-        if (raw === '') continue;
+        if (raw === '') {
+          if (perf.active && !expired && received) perf.recordRender('input_dropped', 0);
+          continue;
+        }
         const text = carry + raw;
         const tokens = [...text.matchAll(/\x1b(?:\[<\d+;\d+;\d+[Mm]|\[27(?:;1(?::1)?)?u|(?=\x1b|$))/g)]
           .map(match => ({event: parseSgrMouse(match[0])[0], at: match.index - carry.length, length: match[0].length}));
@@ -84,7 +102,7 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
             if (!pointerCapture.current.active() && (event.action === 'drag' || event.action === 'move') &&
                 tokens[i + 1]?.event?.action === event.action) continue;
             if (perf.active && (event.action === 'wheel_up' || event.action === 'wheel_down')) perf.recordRender('input_wheel', 0);
-            mouseHandlerRef.current(event);
+            try {mouseHandlerRef.current(event);} catch { /* Keep Ink's readable loop alive for subsequent keys. */ }
           }
         }
         const tail = /\[<[\d;]*$/.exec(text);
@@ -94,6 +112,9 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
         for (const {at, length} of consumedKeys.reverse()) keys = keys.slice(0, at) + keys.slice(at + length);
         let cleaned = keys;
         try {cleaned = focusFilter.push(keys);} catch {cleaned = keys;}
+        if (perf.active && !expired && received && !cleaned && !consumedKeys.length && !tokens.some(token => token.event)) {
+          perf.recordRender('input_dropped', 0);
+        }
         if (cleaned === received) return chunk;
         if (cleaned === '') continue;
         return (typeof chunk === 'string' ? cleaned : Buffer.from(cleaned)) as typeof chunk;
@@ -105,6 +126,7 @@ export function useTerminalInput(stdin: ReturnType<typeof useStdin>['stdin'], st
     let measureTimer: ReturnType<typeof setTimeout> | undefined;
     const measureAfterResize = () => {
       if (measureTimer) clearTimeout(measureTimer);
+      if (holdTimer) clearTimeout(holdTimer);
       measureTimer = setTimeout(() => imageGraphics.refreshCellSize(probeWrite, process.stdout.columns ?? 80, process.stdout.rows ?? 24), 100);
       measureTimer.unref?.();
     };

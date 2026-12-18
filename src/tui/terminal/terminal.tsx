@@ -30,8 +30,8 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
   };
   const plane = new TerminalPlane(text => {
     if (restoration) restoration.push(text.replace(synchronized, ''));
-    else terminal.write(text);
-  }, options.onHistoryFrame, text => {terminal.write(text);}, flushInput);
+    else return terminal.write(text);
+  }, options.onHistoryFrame, text => {plane.observeWrite(terminal.write(text));}, flushInput, terminal);
   let resized = false;
   let previousDock: string | undefined;
   const output = new class extends Writable {
@@ -85,7 +85,7 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
         }
         const content = inkText.replace(synchronized, '') + restoration.join('');
         restoration = undefined;
-        if (content) terminal.write('\x1b[?2026h' + content + '\x1b[?2026l', done);
+        if (content) plane.observeWrite(terminal.write('\x1b[?2026h' + content + '\x1b[?2026l', done));
         else done();
       } catch (error) {restoration = undefined; done(error instanceof Error ? error : new Error(String(error)));}
     }
