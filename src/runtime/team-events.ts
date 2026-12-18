@@ -411,7 +411,10 @@ export class TeamStream {
     const {snapshot, sessionId} = input;
     const deliveries = input.deliveries;
     const stable = this.records?.sessionId === sessionId && deliveries === this.deliveries;
-    if (stable && snapshot === this.previous) return this.events;
+    if (stable && this.previous && (snapshot === this.previous ||
+        snapshot.revision < this.previous.revision && snapshot.activities === this.previous.activities && snapshot.interactions === this.previous.interactions)) {
+      return this.events;
+    }
     const prior = this.previous;
     this.previous = snapshot;
     this.deliveries = deliveries;

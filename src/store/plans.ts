@@ -2,10 +2,10 @@
  * The plan board of one session: the plan files of the project (`<project>/.logox/plans/<id>.md`, for people to read and edit), the plans of this
  * session held in memory (a session never inherits a plan of another one; their files stay on disk untouched), and what each reader has been told.
  * The session is a sequence of plans, at most one open (`active` or `done`) at a time; the current plan is the open one, else the latest closed one. Everything that changes a plan goes through `apply()` (the `Plan` tool, the `/tasks` pages, the hub)
- * or `link()` (a dispatch carrying a node); both write the file atomically. The file is read again before each use, so a person's edit is honoured, and
- * when a runtime change meets a change made on disk the two are merged field by field (`mergePlans()`), never one over the other.
+ * or `link()` (a dispatch carrying a node); both write the file atomically. Disk edits are merged on `refresh()`, `plans()`, `describe()`, `active()` and
+ * `changesForRequest()`, so a person's edit is honoured, and when a runtime change meets a change made on disk the two are merged field by field (`mergePlans()`), never one over the other.
  *
- * Statuses are not stored: `plans()` derives them from the work records the application supplies (`derivePlan()`), memoised on the store revision.
+ * Statuses are not stored: `plans()` derives them from the work records the application supplies (`derivePlan()`), memoised on the work revision.
  */
 import {createHash} from 'node:crypto';
 import {mkdirSync, readdirSync, readFileSync} from 'node:fs';
@@ -23,7 +23,7 @@ export interface PlanBoardOptions {
   readonly sessionId: string;
   /** The work records nodes link to (`projectDelegations()` of the session). */
   readonly work: () => readonly PlanWork[];
-  /** Changes whenever `work()` may answer differently (the store revision); it keys the memo of derived plans. */
+  /** Changes whenever `work()` may answer differently (e.g. the team projection revision); it keys the memo of derived plans. */
   readonly workRevision?: () => number;
   /** Actor ids an owner may name. */
   readonly knownOwners?: () => readonly string[];
@@ -213,7 +213,7 @@ export class PlanBoard {
   }
   /**
    * The plan the sidebar draws: the open plan, else the session's latest one that was not abandoned (a closed plan stays readable, with its status). Unlike `active()` it never
-   * reads the plan files, so a view may call it on every store change; derived statuses are memoised on the store revision. Edits made on disk reach it with the
+   * reads the plan files, so a view may call it on every store change; derived statuses are memoised on the work revision. Edits made on disk reach it with the
    * next `refresh()` (any `Plan` call, the Programme page, or the sidebar being opened).
    */
   peek(): DerivedPlan | undefined {

@@ -27,7 +27,12 @@ export async function convertPage(html: string, url: string, signal: AbortSignal
   try {
     return await new Promise<Pick<Page, 'text' | 'title'>>((resolve, reject) => {
       worker.once('message', page => signal.aborted ? reject(signal.reason) : resolve(page));
-      worker.once('error', reject);
+      worker.once('error', error => {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        reject(code === 'ERR_WORKER_OUT_OF_MEMORY'
+          ? new Error('Page could not be read: the page is too large to convert. Try a smaller page from the same site or use WebSearch for another source.', {cause: error})
+          : error);
+      });
       worker.once('exit', () => reject(signal.reason ?? new Error('Page conversion ended without a result.')));
     });
   } finally {
@@ -136,7 +141,8 @@ export class WebFetchClient {
         }
         const raw = await replyBody(response, RESPONSE_BYTES);
         const html = type === 'text/html' || type === 'application/xhtml+xml' || !type && /<(?:!doctype\s+html|html\b)/i.test(raw.slice(0, 500));
-        const content = html ? await convertPage(raw, current.href, combined) : {text: raw, title: ''};
+        const convertSignal = signal ? AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]) : AbortSignal.timeout(TIMEOUT_MS);
+        const content = html ? await convertPage(raw, current.href, convertSignal) : {text: raw, title: ''};
         return {page: {url: current.href, status: response.status, ...content}};
       });
       if (step.page) {
