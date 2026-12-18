@@ -1,4 +1,5 @@
 import {lookup} from 'node:dns/promises';
+import {Worker} from 'node:worker_threads';
 import {isIP, type LookupFunction} from 'node:net';
 import {Agent, fetch as undiciFetch} from 'undici';
 import ipaddr from 'ipaddr.js';
@@ -14,6 +15,26 @@ const BLOCKED_STATUSES = new Set([403, 429, 503, 999]);
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 
 export interface Page {url: string; status: number; text: string; title: string}
+
+/** DOM construction and Markdown conversion can outlast the network timeout on large pages. */
+export async function convertPage(html: string, url: string, signal: AbortSignal): Promise<Pick<Page, 'text' | 'title'>> {
+  signal.throwIfAborted();
+  const worker = new Worker(new URL('./page-worker.js', import.meta.url), {
+    workerData: {html, url}, resourceLimits: {maxOldGenerationSizeMb: 256},
+  });
+  const abort = () => {void worker.terminate();};
+  signal.addEventListener('abort', abort, {once: true});
+  try {
+    return await new Promise<Pick<Page, 'text' | 'title'>>((resolve, reject) => {
+      worker.once('message', page => signal.aborted ? reject(signal.reason) : resolve(page));
+      worker.once('error', reject);
+      worker.once('exit', () => reject(signal.reason ?? new Error('Page conversion ended without a result.')));
+    });
+  } finally {
+    signal.removeEventListener('abort', abort);
+    await worker.terminate();
+  }
+}
 interface Address {address: string; family: number}
 interface FetchNetwork {
   lookup(host: string): Promise<readonly Address[]>;
@@ -115,7 +136,7 @@ export class WebFetchClient {
         }
         const raw = await replyBody(response, RESPONSE_BYTES);
         const html = type === 'text/html' || type === 'application/xhtml+xml' || !type && /<(?:!doctype\s+html|html\b)/i.test(raw.slice(0, 500));
-        const content = html ? (await import('./utils.js')).readablePage(raw, current.href) : {text: raw, title: ''};
+        const content = html ? await convertPage(raw, current.href, combined) : {text: raw, title: ''};
         return {page: {url: current.href, status: response.status, ...content}};
       });
       if (step.page) {

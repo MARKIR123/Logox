@@ -119,6 +119,8 @@ categories:
 - Tests: `tests/tool-parameter-alignment.test.ts` (required lists, alias parsing), `tests/tool-contract-accuracy.test.ts` (description matches behavior).
 
 ## 4. Hard Boundaries
+
+- WebFetch runs DOM extraction in `WebFetchTool/page-worker.ts` after the network checks in `WebFetchTool/http.ts:WebFetchClient`. Keep the worker entry in `scripts/bundle.mjs` and propagate cancellation. Grep fallback reuses a non-global expression per line. See `tests/web-tools.test.ts`.
 - Timeline reuse checks cross-round deliveries with `coordination/SendMessageTool/pairing.ts:sendBoundary` and `ShellJobTool/receipts.ts:shellReceiptLaunch`. Keep these consistent with the tools' pairing rules. See `tests/runtime-timeline-incremental.test.ts`.
 
 - **Program discovery**. One bounded scan per session or reload supplies sorted names only. Keep the 128-file workbench page limit separate. Each eligible actor sees its own directory first, then root programs (reserve up to three), then other folders. Keep full names within 12 entries and 320 characters including separators. Enforced by `tests/workbench.test.ts`.

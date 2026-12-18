@@ -8,7 +8,7 @@ import {DEFAULT_WEB_CONFIG, loadConfig, type ModelSettings} from '../src/config/
 import {cleanScratchpadDir, getActorScratchpadDir} from '../src/kernel/scratchpad.js';
 import {nativeSearchKind} from '../src/providers/web-search.js';
 import type {ModelRequest, Provider} from '../src/runtime/messages.js';
-import {explicitlyRequestedOrigin, WebFetchClient, webUrl} from '../src/tools/WebFetchTool/http.js';
+import {convertPage, explicitlyRequestedOrigin, WebFetchClient, webUrl} from '../src/tools/WebFetchTool/http.js';
 import {executeWebFetch, WEB_FETCH_HEAD} from '../src/tools/WebFetchTool/WebFetchTool.js';
 import {readablePage} from '../src/tools/WebFetchTool/utils.js';
 import {automaToolDefinitions} from '../src/tools/orchestration/AutomaTool/AutomaTool.js';
@@ -23,6 +23,16 @@ const hit = {title: 'Official documentation', url: 'https://docs.example.com/gui
 const response = (value: unknown) => Response.json(value);
 const model = (baseUrl: string, model: string, kind: ModelSettings['kind'] = 'openai_compat', key = 'fixture'): ModelSettings =>
   ({baseUrl, model, kind, key, temperature: 0, maxTokens: 2048, timeoutMs: 1000});
+
+test('WebFetch conversion preserves relative links and can be cancelled during parsing', async () => {
+  const html = '<main><h1>Heading</h1><p><a href="/a">Read more</a></p></main>';
+  const url = 'https://example.org/page';
+  assert.deepEqual(await convertPage(html, url, signal()), readablePage(html, url));
+  const controller = new AbortController();
+  const converting = convertPage(html.repeat(5000), url, controller.signal);
+  controller.abort(new Error('Conversion cancelled'));
+  await assert.rejects(converting, /Conversion cancelled/);
+});
 
 test('native searches use the active provider protocol and keep model usage', async () => {
   const fixtures = [

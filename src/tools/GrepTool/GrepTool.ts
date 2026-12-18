@@ -85,6 +85,7 @@ async function executeJsGrep(
   } catch {
     regex = new RegExp(args.pattern.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), flags);
   }
+  const globalRegex = args.multiline ? new RegExp(regex.source, flags + 'g') : undefined;
   const glob = args.glob ? globRegExp(args.glob) : undefined;
   const matches: ScriptData<'Grep'>['rows'] = [];
 
@@ -103,14 +104,14 @@ async function executeJsGrep(
       return;
     }
     if (mode === 'count') {
-      const count = args.multiline ? (content.match(new RegExp(args.pattern, flags + 'g'))?.length ?? 0)
-        : lines.reduce((total, line) => total + (new RegExp(regex.source, flags).test(line) ? 1 : 0), 0);
+      const count = globalRegex ? (content.match(globalRegex)?.length ?? 0)
+        : lines.reduce((total, line) => total + (regex.test(line) ? 1 : 0), 0);
       if (count) matches.push({path: displayPath(base, file), count});
       return;
     }
     for (let index = 0; index < lines.length; index++) {
       if (matches.length >= headLimit) break;
-      if (!new RegExp(regex.source, flags).test(lines[index]!)) continue;
+      if (!regex.test(lines[index]!)) continue;
       matches.push(contentRow(displayPath(base, file), index + 1, lines[index]!));
     }
   };
