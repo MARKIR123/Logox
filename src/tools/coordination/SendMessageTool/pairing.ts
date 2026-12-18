@@ -29,6 +29,14 @@ export interface SendFacts {
 const isSend = (message: Message): boolean => message.kind === 'tool' && message.step?.call?.name.toLowerCase() === 'sendmessage';
 const failed = (message: Message): boolean => message.step?.state === 'failed' || message.step?.state === 'cancelled' || Boolean(message.step?.disposition);
 
+function incomingKey(message: Message) {
+  const kind = message.role === 'user' ? inputKind(message) : undefined;
+  if (message.notice || kind !== 'collaboration' && kind !== 'collaboration_interrupt' || isWakeBatch(message.text)) return;
+  const peer = parsePeerEnvelope(message.text);
+  return deliveryKey(message.ownerId, peer.from ?? message.source ?? '', peer.body);
+}
+const deliveryKey = (to: string, from: string, text: string) => JSON.stringify([to, from.toLowerCase(), text.trim()]);
+
 const sendFactsCache = new WeakMap<Message, SendFacts | null>();
 export function sendFacts(message: Message): SendFacts | undefined {
   const cached = sendFactsCache.get(message);
@@ -52,21 +60,13 @@ export function pairSendMessages(messages: readonly Message[], activities: reado
   // Incoming peer messages by recipient: a reply's delivered copy is matched to it by sender and body, once each.
   const incoming = new Map<string, Message[]>();
   for (const message of messages) {
-    const kind = message.role === 'user' ? inputKind(message) : undefined;
-    if (message.notice || kind !== 'collaboration' && kind !== 'collaboration_interrupt') continue;
-    const list = incoming.get(message.ownerId) ?? [];
-    list.push(message); incoming.set(message.ownerId, list);
+    const key = incomingKey(message);
+    if (!key) continue;
+    const list = incoming.get(key) ?? [];
+    list.push(message); incoming.set(key, list);
   }
-  const claimed = new Set<string>();
   const deliveredCopy = (asker: string, sender: string, text: string): string | undefined => {
-    const wanted = text.trim();
-    const found = incoming.get(asker)?.find(message => {
-      if (claimed.has(message.id) || isWakeBatch(message.text)) return false;
-      const peer = parsePeerEnvelope(message.text);
-      return (peer.from ?? message.source?.toLowerCase()) === sender.toLowerCase() && peer.body.trim() === wanted;
-    });
-    if (found) claimed.add(found.id);
-    return found?.id;
+    return incoming.get(deliveryKey(asker, sender, text))?.shift()?.id;
   };
   const open: {id: string; activityId: string | undefined; from: string; to: string; text: string}[] = [];
   for (const message of messages) {
@@ -107,4 +107,41 @@ export function pairSendMessages(messages: readonly Message[], activities: reado
     pairs.set(ask.id, {...pairs.get(ask.id), ended: true});
   }
   return pairs;
+}
+
+/** Only an open question, an undelivered answer or an unclaimed delivery
+ * can connect later traffic to a settled conversation. Pair the prefix alone:
+ * the full projection may already include the late answer. */
+export function sendBoundary(prefix: readonly Message[]) {
+  const traffic = prefix.filter(m => isSend(m) || m.role === 'user' && !m.notice);
+  const pairs = pairSendMessages(traffic);
+  const recipients = new Set<string>(), questions = new Set<string>(), withdrawals = new Set<string>();
+  const missing = new Set<string>(), unused = new Set<string>(), claimed = new Set<string>();
+  for (const m of traffic) {
+    const pair = pairs.get(m.id);
+    if (!pair || pair.withdrawn) continue;
+    if (pair.reply) {
+      if (pair.reply.incomingId) claimed.add(pair.reply.incomingId);
+      else missing.add(deliveryKey(m.ownerId, pair.reply.from, pair.reply.text));
+    } else if (pair.answered === false) {
+      const {sender, to} = sendFacts(m)!;
+      questions.add(JSON.stringify([sender, to]));
+      withdrawals.add(JSON.stringify([sender, to, m.activityId]));
+      recipients.add(to);
+    }
+  }
+  for (const m of traffic) {
+    const key = incomingKey(m);
+    if (key && !claimed.has(m.id)) unused.add(key);
+  }
+  return {recipients, crosses(m: Message) {
+    if (missing.size && m.role === 'user' && missing.has(incomingKey(m) ?? '')) return true;
+    if (!isSend(m) || failed(m)) return false;
+    const facts = sendFacts(m);
+    if (!facts || facts.type === 'inform') return false;
+    const {sender, to, text, type} = facts;
+    if (type === 'withdraw') return withdrawals.has(JSON.stringify([sender, to, m.activityId]));
+    return questions.has(JSON.stringify([to, sender])) ||
+      type === 'reply' && unused.has(deliveryKey(to, sender, text));
+  }};
 }

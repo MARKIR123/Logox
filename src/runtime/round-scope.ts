@@ -13,6 +13,12 @@ export interface RoundScope {
   readonly actors: readonly Activity[];
 }
 
+/** Select the Director without building the companion graph for display-only readers. */
+export function activeDirector(activities: readonly Activity[]) {
+  return activities.findLast(item => isDirector(item.ownerId) && isWorking(item.status)) ??
+    activities.findLast(item => isDirector(item.ownerId) && item.status === 'queued');
+}
+
 /**
  * What Esc in the Logox window can stop: the Logox round, and every open companion activity that Logox's work produced
  * (dispatches, `after`-queued tasks, nested dispatches, wake and collaboration activities). Work the user started in an
@@ -21,8 +27,7 @@ export interface RoundScope {
 export function roundScope(activities: readonly Activity[], sessionId: string): RoundScope {
   const mine = activities.filter(item => item.sessionId === sessionId);
   const byId = new Map(mine.map(item => [item.activityId, item]));
-  const director = mine.findLast(item => isDirector(item.ownerId) && isWorking(item.status)) ??
-    mine.findLast(item => isDirector(item.ownerId) && item.status === 'queued');
+  const director = activeDirector(mine);
   const userStarted = (item: Activity): boolean => !isDirector(item.ownerId) &&
     inputKind({ownerId: item.ownerId, ...(item.inputKind ? {inputKind: item.inputKind} : {}), source: item.inputKind ? undefined : DIRECTOR_ID}) === 'human';
   const fromUser = (item: Activity): boolean => {

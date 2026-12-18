@@ -33,10 +33,10 @@ import type {ScrollerHoverState} from './timeline/scroller-lens.js';
 import {createPlaneScroller} from './timeline/scroller.js';
 import {projectPortfolioScene} from '../demo/scene-state.js';
 import {buildDemoSceneRows, INITIAL_DEMO_DRAFT, initialDemoSceneState, type DemoSceneUi} from '../demo/scene.js';
-import {cast, type ActorId} from '../actors/ensemble.js';
+import type {ActorId} from '../actors/ensemble.js';
 import {ActivityCard} from './timeline/activity-card.js';
 import {InteractionCard} from './interactions/interaction-card.js';
-import {ownerColor, type ActorStyle, type ActorStyles} from './appearance/actor-style.js';
+import {actorStyleResolver, ownerColor, type ActorStyle, type ActorStyles} from './appearance/actor-style.js';
 import {uiSettings, uiSettingsRevision} from '../config/ui-settings.js';
 import {palette} from './appearance/theme.js';
 import {canvasBg, windowAccent} from './appearance/colors.js';
@@ -194,24 +194,8 @@ export function App({projectRoot, store, savedView, backgroundBusy, backgroundWa
   const themeRev = useSyncExternalStore(subscribeTheme, themeRevision);
   const themeVersion = themeRev * 1000 + userLabelRevision() + uiSettingsRevision() * 1e9 + imageVersion * 1e12;
   const definitions = getActors?.();
-  const rolesCache = useRef<{key: string; activities: typeof snapshot.activities; roles: ActorStyles} | null>(null);
-  const roles = useMemo<ActorStyles>(() => {
-    if (!definitions) return cast;
-    let key = '';
-    for (let i = 0; i < definitions.length; i++) {
-      const d = definitions[i]!;
-      key += `${d.id}\0${d.symbol}\0${d.name}\0${d.title ?? ''}\0${d.color ?? ''}\n`;
-    }
-    const prev = rolesCache.current;
-    if (prev && prev.key === key && prev.activities === snapshot.activities) {
-      return prev.roles;
-    }
-    const next: Record<string, ActorStyle> = Object.fromEntries(definitions.map(role => [role.id, role]));
-    for (const activity of snapshot.activities) if (activity.kind === 'actor' && !next[activity.ownerId])
-      next[activity.ownerId] = {symbol: '◇', name: activity.ownerId, title: 'Past role', get color() {return palette.accent;}};
-    rolesCache.current = {key, activities: snapshot.activities, roles: next};
-    return next;
-  }, [definitions, snapshot.activities]);
+  const resolveStyles = useMemo(actorStyleResolver, []);
+  const roles = useMemo(() => resolveStyles(definitions, snapshot.activities), [resolveStyles, definitions, snapshot.activities]);
   const loginState = useSyncExternalStore(authentication?.subscribe ?? noLoginSubscription, authentication?.getSnapshot ?? noLoginSnapshot);
   const loginFolded = loginState?.phase === 'wizard' && Boolean(loginState.collapsed);
   const layout = useSyncExternalStore(statusbar?.subscribe ?? noLoginSubscription, statusbar?.getSnapshot ?? noLoginSnapshot);

@@ -1,7 +1,7 @@
 import {messageFrame} from '../../runtime/message-frame.js';
 import {isUnfinished} from '../../runtime/activity-status.js';
+import {activeDirector} from '../../runtime/round-scope.js';
 import type {Activity, Message, RuntimeSnapshot} from '../../runtime/contracts.js';
-import {roundScope} from '../../runtime/round-scope.js';
 import type {TeamEvent} from '../../runtime/team-events.js';
 import type {ActorStyles} from '../appearance/actor-style.js';
 import {liveStatus, liveStatusLine} from '../timeline/live-status.js';
@@ -29,7 +29,7 @@ function toolClass(messages: readonly Message[]): ToolClass {
 export function stageFacts(snapshot: RuntimeSnapshot, sessionId: string, events: readonly TeamEvent[], roles: ActorStyles): StageFacts {
   const roster = Object.entries(roles).map(([id, {name, color}]) => ({id, name, color, art: builtInArt.has(id) ? id : 'masked'}));
   const activities = snapshot.activities.filter(activity => activity.sessionId === sessionId && activity.kind !== 'anamnesis');
-  const {director} = roundScope(activities, sessionId);
+  const director = activeDirector(activities);
   const selected = new Map<string, Activity>();
   for (const activity of activities) {
     const previous = selected.get(activity.ownerId);

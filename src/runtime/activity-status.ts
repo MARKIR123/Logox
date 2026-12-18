@@ -18,10 +18,11 @@ const chains = new WeakMap<readonly Activity[], ReadonlyMap<string, readonly Act
 export function actorAttempts(activities: readonly Activity[]): ReadonlyMap<string, readonly Activity[]> {
   const cached = chains.get(activities);
   if (cached) return cached;
-  const byId = new Map(activities.map(item => [item.activityId, item]));
   const attempts = new Map<string, Activity[]>();
+  let byId: Map<string, Activity> | undefined;
   for (const item of activities) {
     if (!item.resumeTaskId || attempts.has(item.activityId)) continue;
+    byId ??= new Map(activities.map(a => [a.activityId, a]));
     const path: Activity[] = [];
     const seen = new Set<string>();
     let at = item;

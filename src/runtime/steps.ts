@@ -22,6 +22,7 @@ export class Steps {
     private readonly now: () => number = Date.now, private readonly currentStage: () => Step['stage'] = () => undefined) {}
   phase(phase: NonNullable<Activity['phase']>): void {
     const activity = this.store.activities.get(this.identity.sessionId, this.identity.activityId);
+    if (activity?.phase === phase && activity.retrySince === undefined && activity.retry === undefined) return;
     if (activity && !isFinished(activity.status)) {
       this.store.activities.update(this.identity.sessionId, this.identity.activityId, {phase,
         ...(activity.retrySince !== undefined ? {retrySince: undefined} : {}), ...(activity.retry !== undefined ? {retry: undefined} : {})});

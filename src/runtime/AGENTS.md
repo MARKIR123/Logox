@@ -84,6 +84,7 @@ The managed terminal calls `src/host/workspace-hub.ts:WorkspaceHub.touchSession(
 - Tests: `tests/message-delivery.test.ts`, `tests/human-input-delivery.test.ts`.
 
 ## 4. Hard Boundaries
+- Repeating a clean phase in `steps.ts:Steps` publishes nothing. `team-events.ts:TeamStream` and `team-events.ts:sameTeamInputs` ignore phase, retry, fingerprint and version changes while retaining task and delivery changes. See `tests/runtime-timeline-incremental.test.ts`.
 - `store.ts:RuntimeStore.setStreamCadence()` changes the display timing of text chunks only. Structural updates flush buffered text immediately. See `tests/runtime-publication.test.ts`.
 
 - **Collaboration inputs** use `provenance.ts:inputMessage()` and never enter the human authorization history. See `tests/actor-collaboration-input.test.ts`.

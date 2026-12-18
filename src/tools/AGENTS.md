@@ -119,6 +119,7 @@ categories:
 - Tests: `tests/tool-parameter-alignment.test.ts` (required lists, alias parsing), `tests/tool-contract-accuracy.test.ts` (description matches behavior).
 
 ## 4. Hard Boundaries
+- Timeline reuse checks cross-round deliveries with `coordination/SendMessageTool/pairing.ts:sendBoundary` and `ShellJobTool/receipts.ts:shellReceiptLaunch`. Keep these consistent with the tools' pairing rules. See `tests/runtime-timeline-incremental.test.ts`.
 
 - **Program discovery**. One bounded scan per session or reload supplies sorted names only. Keep the 128-file workbench page limit separate. Each eligible actor sees its own directory first, then root programs (reserve up to three), then other folders. Keep full names within 12 entries and 320 characters including separators. Enforced by `tests/workbench.test.ts`.
 - **Pinned handoff**. A clean, settled Script can export its executed dependencies with `use.pins()`. Optional per-job pins in `orchestration/AutomaTool/grant.ts:JobGrant` restrict all program loads including dependencies, survive continue and never add tool or path access. The host checks authorized Read data before passing it into QuickJS. See `tests/script-tool.test.ts` and `tests/automa-background-app.test.ts`.

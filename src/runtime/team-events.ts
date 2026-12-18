@@ -12,6 +12,7 @@
  *  - `report`: a settled companion activity handing back its result (`Delegation.result`), to whoever dispatched it.
  *  - `waiting`: work ordered `after` others (`Delegation.after`), and work waiting for an approval or an answer.
  */
+import {isDeepStrictEqual} from 'node:util';
 import {messageFrame, changedIndices, type MessageFrame} from './message-frame.js';
 import {isFinished, isQueuedOrPaused} from './activity-status.js';
 import type {Message, RuntimeSnapshot} from './contracts.js';
@@ -354,10 +355,19 @@ export function teamMembers(events: readonly TeamEvent[]): string[] {
 /** Whether a member took part in an event (as the sender, a recipient, or the dispatcher of a worker). */
 export const involves = (event: TeamEvent, member: string): boolean => event.from === member || event.to.includes(member) || event.dispatcher === member;
 
+// Parsing a phase update also copies nested data such as after and actorDispatch.
+// Compare only changed records and keep new activity fields significant by default.
+function sameTeamActivities(before: RuntimeSnapshot['activities'], after: RuntimeSnapshot['activities']) {
+  if (before === after) return true;
+  if (before.length !== after.length) return false;
+  const fields = ({phase, retrySince, retry, fingerprint, version, ...rest}: typeof before[number]) => rest;
+  return before.every((a, i) => a === after[i] || isDeepStrictEqual(fields(a), fields(after[i]!)));
+}
+
 /** Sidebar and team events depend on message membership, conversations and swarms, not
  * running tool internals or thinking text. Check the entire delta even after skipped publications. */
 export function sameTeamInputs(before: RuntimeSnapshot, after: RuntimeSnapshot): boolean {
-  if (before.activities !== after.activities || before.interactions !== after.interactions) return false;
+  if (before.interactions !== after.interactions || !sameTeamActivities(before.activities, after.activities)) return false;
   const old = messageFrame(before), next = messageFrame(after);
   if (old.length !== next.length) return false;
   const indices = changedIndices(old, next);
@@ -394,7 +404,6 @@ export class TeamStream {
     const deliveries = JSON.stringify(input.deliveries ?? []);
     const stable = this.records?.sessionId === sessionId && deliveries === this.deliveries;
     if (stable && snapshot === this.previous) return this.events;
-    this.computed++;
     const prior = this.previous;
     this.previous = snapshot;
     this.deliveries = deliveries;
@@ -402,9 +411,10 @@ export class TeamStream {
     if (changed === undefined) {
       this.records = new TeamRecords(sessionId);
       this.records.advance(snapshot);
-    } else if (!changed && stable && prior?.activities === snapshot.activities && prior.interactions === snapshot.interactions) {
+    } else if (!changed && stable && prior && prior.interactions === snapshot.interactions && sameTeamActivities(prior.activities, snapshot.activities)) {
       return this.events;
     }
+    this.computed++;
     const records = this.records!;
     records.open.clear();
     for (const a of snapshot.activities) if (a.sessionId === sessionId && !isFinished(a.status) && a.status !== 'waiting_input') records.open.add(a.activityId);

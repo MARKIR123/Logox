@@ -1,4 +1,5 @@
 import {cast} from '../../actors/ensemble.js';
+import type {Activity} from '../../runtime/contracts.js';
 import {deriveActorCardColors} from '../../actors/definitions.js';
 import {contrastRatio, relativeLuminance, TEXT_CONTRAST} from '../../config/theme-legibility.js';
 import {userLabel} from '../../config/user-profile.js';
@@ -24,6 +25,25 @@ export interface ActorStyle {
   readonly activityVerbs?: ActivityVerbs | undefined;
 }
 export type ActorStyles = Readonly<Record<string, ActorStyle>>;
+
+/** A mounted window keeps its styles while activity progress changes. Preserve
+ * first-appearance order for past roles, including when history is cleared. */
+export function actorStyleResolver() {
+  let prior: {key: string; roles: ActorStyles} | undefined;
+  return (definitions: readonly (ActorStyle & {id: string})[] | undefined, activities: readonly Activity[]): ActorStyles => {
+    if (!definitions) return cast;
+    const known = new Set(definitions.map(d => d.id));
+    const past = new Set<string>();
+    for (const a of activities) if (a.kind === 'actor' && !known.has(a.ownerId)) past.add(a.ownerId);
+    const key = JSON.stringify([definitions.map(d => [d.id, d.symbol, d.name, d.title, d.color,
+      d.cardClosed, d.cardOpen, d.thinkingAnimation, d.activityVerbs]), [...past]]);
+    if (prior?.key === key) return prior.roles;
+    const roles: Record<string, ActorStyle> = Object.fromEntries(definitions.map(role => [role.id, role]));
+    for (const id of past) roles[id] = {symbol: '◇', name: id, title: 'Past role', get color() {return palette.accent;}};
+    prior = {key, roles};
+    return roles;
+  };
+}
 
 /** Anamnesis is an actor like any other whose identity colour is the theme's `anamnesis` token (read live). */
 export function anamnesisStyle(): ActorStyle {
