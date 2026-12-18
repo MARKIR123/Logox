@@ -5,7 +5,8 @@ import {summarize} from './utils.mjs';
 
 const script = fileURLToPath(import.meta.url);
 const scales = [500, 5000, 20000];
-const limits = {stream: 5, tool: 15, hover: 5, wheel: 3, resize: 15, theme: 15};
+const limits = {stream: 5, tool: 15, hover: 5, wheel: 3, resize: 15, theme: 15,
+  'actor-think': 3, 'actor-draft': 5, 'actor-phase': 5, 'director-tool-concurrent': 10};
 const metric = (size, name) => 'scale:' + size + '-' + name;
 
 export function scaleInvarianceFailures(metrics) {
@@ -37,13 +38,17 @@ export function runScaleInvarianceBench() {
     const result = execFileSync(process.execPath, ['--expose-gc', script, String(n)], {encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit']});
     Object.assign(metrics, JSON.parse(result));
   }
-  return {metrics, details: {scales, pairs: 50, viewport: 28, cadenceMs: 50, ratioLimit: 4}};
+  return {metrics, details: {scales, pairs: 50, viewport: 28, cadenceMs: 50, draftingMs: 250, ratioLimit: 4}};
 }
 
 async function measure(n) {
   const {RuntimeStore, STREAM_COALESCE_MS} = await import('../../dist/src/runtime/store.js');
   const {messageFrame} = await import('../../dist/src/runtime/message-frame.js');
   const {TeamStream} = await import('../../dist/src/runtime/team-events.js');
+  const {Steps} = await import('../../dist/src/runtime/steps.js');
+  const {cast} = await import('../../dist/src/actors/ensemble.js');
+  const {stageFacts} = await import('../../dist/src/tui/theater/facts.js');
+  const {actorStyleResolver} = await import('../../dist/src/tui/appearance/actor-style.js');
   const {buildStageDocument} = await import('../../dist/src/tui/timeline/stage.js');
   const {viewport} = await import('../../dist/src/tui/timeline/viewport.js');
   const {stickyIndex} = await import('../../dist/src/tui/timeline/timeline-overlay.js');
@@ -155,6 +160,61 @@ async function measure(n) {
     applyTheme(previousPalette);
     setActiveTheme(previousTheme);
   }
+  // Keep the existing history and run overlapping requests. Five 50 ms
+  // publications per drafting update, with no timer sleeps in CPU samples.
+  const identity = {sessionId, ownerId: 'techne', activityId: 'companion'};
+  const director = 'r' + (n / 10 - 1);
+  const steps = new Steps(store, identity);
+  const thought = store.batch(() => {
+    const task = {kind: 'actor', rootActivityId: director, parentActivityId: director, inputKind: 'director',
+      title: 'Review exports', stage: 'Review', detail: ''};
+    store.activities.create({...task, ...identity, status: 'running'});
+    store.activities.create({...task, sessionId, activityId: 'reviewer', ownerId: 'kalon', status: 'completed'});
+    store.message(sessionId, 'kalon', 'user', 'Check names', {activityId: 'reviewer', inputKind: 'director'});
+    store.message(sessionId, 'techne', 'user', 'Check exports', {activityId: identity.activityId, inputKind: 'director'});
+    store.message(sessionId, owner, 'notice', 'Sent', {activityId: director, kind: 'tool',
+      step: call('SendMessage', 'active-ask', {type: 'ask', to: 'techne', message: 'Which exports changed?'})});
+    store.message(sessionId, owner, 'user', '[Report from kalon · Names]\nNames checked.', {
+      activityId: director, inputKind: 'collaboration', source: 'kalon', reportOf: 'reviewer'});
+    return steps.thinking();
+  });
+  const styles = actorStyleResolver();
+  const definitions = Object.entries(cast).map(([id, role]) => ({id, ...role}));
+  const renderConcurrent = () => {
+    const snapshot = store.getSnapshot();
+    const roles = styles(definitions, snapshot.activities);
+    stageFacts(snapshot, sessionId, updateTeam(), roles);
+    doc = buildStageDocument(snapshot, sessionId, owner, width, {}, null, {}, roles, {}, doc);
+    tail();
+  };
+  renderConcurrent();
+  const settled = doc.blocks[0];
+  assert.notEqual(doc.blockFor(identity.activityId), undefined);
+  const concurrent = new Map();
+  const tick = (name, i, update) => {
+    const now = performance.now();
+    update();
+    renderConcurrent();
+    const elapsed = performance.now() - now;
+    if (!concurrent.has(name)) concurrent.set(name, []);
+    if (i >= 10) concurrent.get(name).push(elapsed);
+    assert.equal(doc.blocks[0], settled);
+    samples.push(doc.materializedCount);
+  };
+  for (let i = 0; i < 70; i++) {
+    for (let chunk = 0; chunk < 5; chunk++) tick('actor-think', i, () => {
+      store.appendMessage(thought, ' checking');
+      store.flush();
+    });
+    tick('actor-draft', i, () => steps.drafting(thought, {tool: 'Edit', target: 'active.ts', chars: 500 + i}));
+    const projections = team.computed;
+    tick('actor-phase', i, () => steps.phase(i % 2 ? 'model' : 'tool'));
+    assert.equal(team.computed, projections, 'phase-only changes must reuse team events');
+    tick('director-tool-concurrent', i, () => store.message(sessionId, owner, 'notice', 'Read', {
+      activityId: director, kind: 'tool', step: call('Read', 'read-' + i, {file_path: 'module-' + i + '.ts'})}));
+  }
+  for (const [name, times] of concurrent) metrics[metric(n, name)] = summarize(times);
+  assert.equal(messageFrame(store.getSnapshot()).materialized, false);
   for (let i = 0; i < doc.blocks.length; i += 37) {
     doc.materializeWindow(doc.bit.prefixSum(i), height, 0);
     samples.push(doc.materializedCount);
