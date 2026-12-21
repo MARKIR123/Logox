@@ -44,7 +44,7 @@ async function mount(items: SettingsItem[], pages: SettingsPageLink[], columns =
     close: async () => {await act(async () => {instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy();}};
 }
 const rowOf = (lines: readonly string[], text: string) => {const at = lines.findIndex(line => line.includes(text)); assert.ok(at >= 0, 'row with ' + text + '\n' + lines.join('\n')); return at;};
-const stripped = (value: string) => value.replace(/ *┃$/, '').trimEnd();
+const stripped = (value: string) => value.split('│')[0]!.replace(/ *┃$/, '').trimEnd();
 const width = (value: string) => [...value].length;
 
 test('settings: open header, quiet controls and group labels at each width tier', async () => {
@@ -57,64 +57,107 @@ test('settings: open header, quiet controls and group labels at each width tier'
         const lines = ui.lines().map(stripped);
         assert.ok(lines.every(line => width(line) <= columns), columns + ': no row is wider than the screen');
         const text = ui.screen();
-        assert.match(lines[0]!, /^ {2}Settings/); assert.doesNotMatch(lines[0]!, /unsaved/);
-        assert.ok(text.indexOf('APPEARANCE') < text.indexOf('Theme') && text.indexOf('Theme') < text.indexOf('SPLASH') && text.indexOf('SPLASH') < text.indexOf('CONVERSATION'));
-        assert.match(lines[rowOf(lines, 'Theme')]!, /^ {2}❯ Theme +logox-dark › *┃?$/, columns + ': the Theme row is a page row that shows the saved theme before its arrow');
-        assert.match(lines[rowOf(lines, 'Tool card tint')]!, /‹ standard ›$|standard$/, columns + ': values are right-aligned, with arrows on a select');
-        assert.match(lines[rowOf(lines, 'Animations')]!, /\[✓\]$/, columns + ': booleans are checkboxes at the right edge');
-        assert.match(text, /Colour theme; the \/theme page/, 'the selected row has a description');
+        assert.match(lines[0]!, /^ +Settings/); assert.doesNotMatch(lines[0]!, /unsaved/);
+        if (columns === 38) for (const label of ['Tool card tint', 'Context bar width', 'Theater graphics', 'Theater size', 'Theater shadows']) assert.ok(text.includes(label), label);
+        if (columns >= 108) assert.doesNotMatch(text, /Appearance · /);
+        else assert.ok(text.indexOf('Appearance · ') < text.indexOf('Theme') && text.indexOf('Theme') < text.indexOf('Splash · '));
+        assert.match(lines[rowOf(lines, 'Theme')]!, /❯ Theme +logox-dark ›/);
+        assert.match(lines[rowOf(lines, 'Animations')]!, /\[✓\] On/);
+        assert.match(lines[rowOf(lines, 'Theme') + 1]!, /Colour theme/);
         assert.match(lines.at(-1)!, /Enter Open.*Esc Close/);
-        assert.match(lines[0]!, /\/ Search +1\/30 +×$/);
-        assert.match(lines[rowOf(lines, 'Cursor')]!, /Block █$/);
-        assert.doesNotMatch(lines[rowOf(lines, 'Cursor')]!, /[‹›]/);
-        assert.equal(width(lines[rowOf(lines, 'Animations')]!), Math.min(72, columns - 4) + 2);
+        assert.match(lines[0]!, /\/ Search +1\/\d+ +×$/);
+        assert.match(lines[rowOf(lines, 'Cursor')]!, /‹ *Block █ *›/);
         if (!text.includes('Your name')) {
           const name = settingsEntries(items, f.pages, '').findIndex(entry => entry.label === 'Your name');
           assert.ok(name > 0);
           await ui.key('\x1b[B'.repeat(name));
         }
         const visible = ui.lines().map(stripped);
-        assert.match(visible[rowOf(visible, 'Your name')]!, /\(none\)$/, 'text rows show their value plainly');
+        assert.match(visible[rowOf(visible, 'Your name')]!, /\(none\)/, 'text rows show their value plainly');
       } finally {await ui.close();}
     }
   } finally {await f.close();}
 });
 
-test('a tall page has one context line; a long list scrolls with the selection', async () => {
+test('wide sections, inert hover, inline choices, mouse and keyboard reset', async () => {
+  const f = await settingsFixture();
+  const ui = await mount(f.items(), f.pages, 213, 55);
+  try {
+    const click = (text: string) => {const row = rowOf(ui.lines(), text); return ui.click(ui.lines()[row]!.indexOf(text), row);};
+    const cursor = rowOf(ui.lines(), 'Cursor'), saved = ui.screen();
+    await ui.move(ui.lines()[cursor]!.indexOf('Cursor'), cursor);
+    assert.equal(ui.screen(), saved);
+    await click('Cursor'); assert.match(ui.screen(), /←→ Change · Enter Next/); await click('Underline _');
+    assert.match(ui.screen(), /❯ Cursor +‹ Underline _ › \*/);
+    assert.match(ui.screen(), /Default Block █ +Backspace Reset/);
+    await click('Backspace Reset');
+    await ui.key('d'); await ui.key('\x7f');
+    assert.deepEqual(ui.calls.previews, [['cursor', 'Underline _'], ['cursor', 'Block █'], ['cursor', 'Underline _'], ['cursor', 'Block █']]);
+    await click('Splash'); assert.match(ui.screen(), /❯ Start page/);
+    await ui.key('['); assert.match(ui.screen(), /❯ Theme/);
+    await ui.key('\t'); assert.match(ui.screen(), /❯ Start page/);
+    await ui.key(' '); await click('Ctrl+S Save all');
+    assert.deepEqual(ui.calls.saved, [{startPage: false}]);
+  } finally {await ui.close(); await f.close();}
+});
+
+test('WASD and spaces type literally; clearing the filter returns to the original row and scroll', async () => {
+  const f = await settingsFixture();
+  const ui = await mount(f.items(), f.pages, 90, 14);
+  try {
+    await ui.key('\x1b[F'); await ui.key('s');
+    const row = rowOf(ui.lines(), '❯ Shortcuts');
+    await ui.key('/');
+    for (const key of 'wasd work') await ui.key(key);
+    assert.match(ui.screen(), /\/wasd work▌/);
+    await ui.key('\x15'); await ui.key('your name'); await ui.key('\r');
+    await ui.key(' '); assert.doesNotMatch(ui.screen(), /▌/);
+    await ui.key('\r');
+    for (const key of 'wasd work') await ui.key(key);
+    assert.match(ui.screen(), /wasd work▌/);
+    await ui.key('\r'); await ui.key('\x1b');
+    assert.match(ui.lines()[row]!, /❯ Shortcuts/);
+    await ui.key('\x13');
+    assert.deepEqual(ui.calls.saved, [{userName: 'wasd work'}]);
+  } finally {await ui.close(); await f.close();}
+});
+
+test('inline help stays beside the selected row; a long list scrolls with the selection', async () => {
   const f = await settingsFixture();
   const tall = await mount(f.items(), f.pages, 60, 40);
   try {
-    assert.match(tall.screen(), /Colour theme; the \/theme page previews each one live.*…/);
+    assert.match(tall.screen(), /Colour theme; the \/theme page/);
   } finally {await tall.close();}
   const short = await mount(f.items(), f.pages, 80, 12);
   try {
-    assert.doesNotMatch(short.screen(), /Colour theme/);
+    assert.match(short.screen(), /Colour theme/);
     assert.match(short.screen(), /Esc Close/);
-    assert.doesNotMatch(short.screen(), /PAGES/, 'only part of the list fits');
+    assert.doesNotMatch(short.screen(), /Pages · \d+/, 'only part of the list fits');
     await short.key('\x1b[F');
     assert.match(short.screen(), /❯ Shortcuts/, 'End selects the last row and scrolls it into view');
-    assert.match(short.screen(), /PAGES/);
+    assert.match(short.screen(), /Pages · \d+/);
     await short.key('\x1b[H');
     assert.match(short.screen(), /❯ Theme/);
-    assert.match(short.screen(), /APPEARANCE/, 'the group heading comes back with its first row');
+    assert.match(short.screen(), /Appearance · \d+/, 'the group heading comes back with its first row');
   } finally {await short.close(); await f.close();}
 });
 
-test('keyboard: arrows choose and change, Space toggles, the unsaved count follows the drafts, Enter saves only what changed', async () => {
+test('keyboard: arrows choose and change, Space toggles, the unsaved count follows the drafts, Ctrl+S saves only what changed', async () => {
   const f = await settingsFixture();
   const ui = await mount(f.items(), f.pages);
   try {
-    await ui.key('\x1b[C'); assert.deepEqual(ui.calls.opened, ['theme']);
+    for (const key of ['w', 'a', 'd', ' ', '\x1b[C']) await ui.key(key);
+    assert.match(ui.screen(), /❯ Theme/); assert.deepEqual(ui.calls.opened, []);
     await ui.key('\x1b[B'); await ui.key('\x1b[C');
     assert.match(ui.screen(), /Settings · 1 unsaved/); assert.match(ui.screen(), /‹ Underline _ ›/);
-    await ui.key('\x1b[D'); assert.doesNotMatch(ui.screen(), /unsaved/, 'back to the saved value is no change');
+    await ui.key('\x1b[D'); assert.doesNotMatch(ui.screen(), /Settings · .*unsaved/, 'back to the saved value is no change');
     await ui.key('\x1b[D'); assert.match(ui.screen(), /‹ Bar \| ›/, 'left wraps around');
     await ui.key('\x1b[B'); await ui.key(' ');
-    assert.match(ui.screen(), /❯ Animations +•\[ \]/, 'Space toggles a checkbox'); assert.match(ui.screen(), /Settings · 2 unsaved/);
+    assert.match(ui.screen(), /❯ Animations +\[ \] Off \*/, 'Space toggles a checkbox'); assert.match(ui.screen(), /Settings · 2 unsaved/);
     await ui.key('\x1b[B'); await ui.key('\x1b[B'); await ui.key('\x1b[B'); await ui.key('\x1b[C'); await ui.key('\x1b[C');
-    assert.match(ui.screen(), /❯ Context bar width +•‹ 24 ›/, 'a number steps by 4 and stops at its maximum');
+    assert.match(ui.screen(), /❯ Context bar width +‹ 24 › \*/, 'a number steps by 4 and stops at its maximum');
     await ui.key('\x1b[C'); assert.match(ui.screen(), /‹ 24 ›/);
-    await ui.key('\r');
+    await ui.key('\x13');
     assert.deepEqual(ui.calls.saved, [{cursor: 'Bar |', animations: false, contextBarWidth: 24}]);
     assert.equal(ui.calls.discards, 0);
   } finally {await ui.close(); await f.close();}
@@ -125,8 +168,8 @@ test('Enter steps a clean value; Ctrl+S saves from a page row', async () => {
   const ui = await mount(f.items(), f.pages);
   try {
     await ui.key('\r'); assert.deepEqual(ui.calls.opened, ['theme'], 'Enter on the Theme row opens the /theme page'); assert.equal(ui.calls.discards, 0);
-    await ui.key('\x1b[B'); await ui.key('\r'); assert.equal(ui.calls.discards, 0); assert.deepEqual(ui.calls.saved, []); assert.match(ui.screen(), /•‹ Underline _ ›/);
-    await ui.key('\x1b[C'); await ui.key('\x1b[F'); assert.match(ui.screen(), /Enter Open · Ctrl\+S Save/);
+    await ui.key('\x1b[B'); await ui.key('\r'); assert.equal(ui.calls.discards, 0); assert.deepEqual(ui.calls.saved, []); assert.match(ui.screen(), /‹ Underline _ › \*/);
+    await ui.key('\x1b[C'); await ui.key('\x1b[F'); assert.match(ui.screen(), /Enter Open.*Ctrl\+S Save/);
     await ui.key('\x13'); assert.equal(ui.calls.saved.length, 1);
   } finally {await ui.close(); await f.close();}
 });
@@ -155,7 +198,7 @@ test('search filters rows by label, description and group; Esc clears, no match 
   try {
     await ui.key('/'); assert.match(ui.screen(), /\/▌/);
     await ui.key('diff layout'); assert.match(ui.screen(), new RegExp(`/diff layout▌ +1/1`), 'the header counts within the filtered list');
-    assert.match(ui.screen(), /Diff layout/); assert.doesNotMatch(ui.screen(), /Cursor/); assert.match(ui.screen(), /CONVERSATION/);
+    assert.match(ui.screen(), /Diff layout/); assert.doesNotMatch(ui.screen(), /Cursor/); assert.match(ui.screen(), /Conversation · \d+/);
     assert.match(ui.screen(), /Enter Done · Esc Clear/);
     await ui.key('\r'); assert.match(ui.screen(), new RegExp(`/diff layout +1/1`), 'Enter keeps the filter and returns to the list');
     await ui.key('\x1b[C'); assert.match(ui.screen(), /‹ unified ›/, 'the filtered row is editable');
@@ -194,45 +237,38 @@ test('mouse: click selects, ‹ › change, a checkbox toggles, wheel moves, pag
   const f = await settingsFixture();
   const ui = await mount(f.items(), f.pages);
   try {
-    const cursor = rowOf(ui.lines(), 'Cursor');
-    await ui.click(6, cursor); assert.match(ui.screen(), /❯ Cursor/, 'a click selects the row'); assert.deepEqual(ui.calls.previews, []);
-    await ui.click(ui.lines()[cursor]!.trimEnd().lastIndexOf('›'), cursor); assert.match(ui.screen(), /‹ Underline _ ›/, '› steps forward');
-    await ui.click(ui.lines()[cursor]!.indexOf('‹ Underline'), cursor); assert.match(ui.screen(), /‹ Block █ ›/, '‹ steps back'); assert.doesNotMatch(ui.screen(), /unsaved/);
-    const animations = rowOf(ui.lines(), 'Animations');
-    await ui.click(ui.lines()[animations]!.replace(/ *┃$/, '').trimEnd().length - 2, animations);
-    assert.match(ui.screen(), /❯ Animations +•\[ \]/, 'the checkbox toggles'); assert.match(ui.screen(), /1 unsaved/);
-    await ui.click(ui.lines()[animations]!.replace(/ *┃$/, '').trimEnd().length - 2, animations); assert.match(ui.screen(), /Animations +\[✓\]/);
-    await ui.click(6, cursor);
-    await ui.wheel(30, cursor, 1); assert.match(ui.screen(), /❯ Animations/, 'wheel down moves the selection');
-    await ui.wheel(30, cursor, -1); assert.match(ui.screen(), /❯ Cursor/, 'wheel up moves it back');
-    // Footer buttons.
-    const footer = ui.lines().findIndex(text => text.includes('↑↓ Move'));
-    await ui.click(ui.lines()[footer]!.indexOf('←→ Change') + 2, footer); assert.match(ui.screen(), /‹ Underline _ ›/, '←→ Change is a button');
-    await ui.click(ui.lines()[footer]!.indexOf('/ Search') + 2, footer); assert.match(ui.screen(), /\/▌/, '/ Search is a button');
-    await ui.key('\x1b'); await ui.key('\x1b[B'); // clearing the search selects the first row (the Theme page row); Cursor is the next one
-    await ui.click(ui.lines()[footer]!.indexOf('Enter Save') + 2, footer); assert.deepEqual(ui.calls.saved, [{cursor: 'Underline _'}]);
-    await ui.click(ui.lines()[footer]!.indexOf('Esc Close') + 2, footer); assert.match(ui.screen(), /Discard 1 unsaved change/, 'Esc Close is a button and asks first');
-    await ui.key('n');
-    // Page rows open on a click, wherever on the row.
-    await ui.key('\x1b[F'); const pages = rowOf(ui.lines(), 'Permissions');
-    await ui.click(8, pages); assert.deepEqual(ui.calls.opened, ['permissions']);
-    await ui.click(ui.lines()[pages]!.indexOf('›'), rowOf(ui.lines(), 'Models & pricing')); assert.deepEqual(ui.calls.opened, ['permissions', 'models']);
+    const click = (text: string) => {const row = rowOf(ui.lines(), text); return ui.click(ui.lines()[row]!.indexOf(text), row);};
+    await click('Cursor'); assert.match(ui.screen(), /❯ Cursor/); assert.deepEqual(ui.calls.previews, []);
+    await click('‹ Block'); assert.match(ui.screen(), /‹ Bar \| ›/);
+    const row = rowOf(ui.lines(), '❯ Cursor');
+    await ui.click(ui.lines()[row]!.indexOf('›'), row); assert.doesNotMatch(ui.screen(), /Settings · .*unsaved/);
+    await click('[✓] On'); assert.match(ui.screen(), /❯ Animations +\[ \] Off/);
+    await click('On   Off'); assert.match(ui.screen(), /Animations +\[✓\]/);
+    await ui.wheel(30, row, -1); assert.match(ui.screen(), /❯ Cursor/);
+    await ui.wheel(30, row, 1); assert.match(ui.screen(), /❯ Animations/);
+    await ui.key('w'); await click('←→ Change'); await click('/ Search'); assert.match(ui.screen(), /\/▌/);
+    await ui.key('\x1b'); await click('Ctrl+S Save'); assert.deepEqual(ui.calls.saved, [{cursor: 'Underline _'}]);
+    await click('Esc Close'); assert.match(ui.screen(), /Discard 1 unsaved change/);
+    await ui.key('n'); await ui.key('\x1b[F');
+    await click('Permissions'); assert.deepEqual(ui.calls.opened, []);
+    const page = rowOf(ui.lines(), '❯ Permissions');
+    await ui.click(ui.lines()[page]!.indexOf('›'), page); assert.deepEqual(ui.calls.opened, ['permissions']);
   } finally {await ui.close(); await f.close();}
 });
 
-test('hover highlights rows and footer buttons but only the focused row shows step arrows', async () => {
+test('hover highlights rows and footer buttons without moving rows', async () => {
   const f = await settingsFixture();
   const ui = await mount(f.items(), f.pages);
   try {
     const cursor = rowOf(ui.lines(), 'Cursor'), count = () => ui.output.text.split(HOVER_SGR).length;
     const initial = count();
-    await ui.move(6, cursor); assert.match(ui.screen(), /❯ Theme/, 'hover never moves the selection');
+    await ui.move(ui.lines()[cursor]!.indexOf('Cursor'), cursor); assert.match(ui.screen(), /❯ Theme/, 'hover never moves the selection');
     assert.ok(count() > initial, 'the hovered row repaints in the window colour');
     await ui.key('\x1b[B');
     await ui.move(6, rowOf(ui.lines(), 'Tool card tint'));
     assert.match(ui.screen(), /❯ Cursor +‹ Block █ ›/);
-    assert.equal(ui.lines().filter(line => line.includes('‹')).length, 1);
-    assert.doesNotMatch(ui.lines()[rowOf(ui.lines(), 'Tool card tint')]!, /[‹›]/);
+    assert.ok(ui.lines().filter(line => line.includes('‹')).length > 1);
+    assert.match(ui.lines()[rowOf(ui.lines(), 'Tool card tint')]!, /[‹›]/);
     const footer = ui.lines().findIndex(text => text.includes('↑↓ Move')), mark = count();
     await ui.move(ui.lines()[footer]!.indexOf('Esc Close') + 2, footer);
     assert.ok(count() > mark, 'a footer button repaints too');
@@ -247,7 +283,7 @@ test('a sub-page draws over the settings, Esc returns, and the drafts underneath
   try {
     await ui.key('\x1b[B'); await ui.key('\x1b[C'); assert.match(ui.screen(), /1 unsaved/);
     await ui.rerender({sub});
-    assert.match(ui.screen(), /Shortcuts/); assert.match(ui.screen(), /Ctrl\+S {2}save/); assert.doesNotMatch(ui.screen(), /APPEARANCE/);
+    assert.match(ui.screen(), /Shortcuts/); assert.match(ui.screen(), /Ctrl\+S {2}save/); assert.doesNotMatch(ui.screen(), /Appearance · /);
     await ui.key('\x1b[B'); await ui.key('\r'); assert.deepEqual(ui.calls.saved, [], 'settings keys are inert while the sub-page is open');
     const header = rowOf(ui.lines(), '◀ Settings');
     await ui.click(ui.lines()[header]!.indexOf('Settings'), header); assert.equal(ui.calls.closedSub, 1);
@@ -284,13 +320,13 @@ test('the layout plan is the single source for drawing and hit regions', async (
     const plan = settingsLayout({...common, view});
     assert.equal(plan.dirty, 1); assert.equal(plan.header.map(seg => seg.text).join('').trim().startsWith('Settings · 1 unsaved'), true);
     assert.ok(plan.header.some(seg => seg.text === '1 unsaved' && seg.color === palette.warning), 'the unsaved count uses the warning colour');
-    assert.deepEqual(plan.hits.filter(hit => hit.region.y === 4).map(hit => hit.command.kind), ['open'], 'the Theme page row opens as a whole');
-    assert.deepEqual(plan.hits.filter(hit => hit.region.y === 5).map(hit => hit.command.kind), ['select']);
+    assert.deepEqual(plan.hits.filter(hit => hit.region.y === 4).map(hit => hit.command.kind), ['open', 'select'], 'the value opens and the label selects');
+    assert.deepEqual(plan.hits.filter(hit => hit.region.y === 5).map(hit => hit.command.kind), [], 'the description is inert');
     const hovered = settingsLayout({...common, view, pointer: {x: 6, y: 5}});
-    assert.deepEqual(hovered.hits.filter(hit => hit.region.y === 5).map(hit => hit.command.kind), ['select'], 'hover adds no arrow hits');
+    assert.deepEqual(hovered.hits.filter(hit => hit.region.y === 5).map(hit => hit.command.kind), [], 'hover adds no arrow hits');
     const cursor = settingsLayout({...common, view: {...view, selected: 1}}).hits.filter(hit => hit.region.y === 5);
     assert.deepEqual(cursor.map(hit => hit.command.kind), ['change', 'change', 'select'], 'narrow regions come before the row-wide one');
-    assert.ok(cursor[0]!.region.x1 === cursor[0]!.region.x0 + 1 && cursor[1]!.region.x1 === 74, 'the arrows are one cell at the value block edges');
+    assert.ok(cursor[0]!.region.x1 === cursor[0]!.region.x0 + 1 && cursor[1]!.region.x1 === cursor[2]!.region.x1 - 2, 'the arrows are one cell at the value block edges');
     assert.deepEqual(changedDrafts(items, {cursor: 'Bar |', animations: true, ghost: 1}), {cursor: 'Bar |'}, 'unchanged and unknown drafts are not changes');
     // Selected rows use the picker style (❯ cursor and accent label, never a background).
     const selectedRow = plan.rows.find(row => row.some(seg => seg.text === '❯ '))!;
@@ -314,24 +350,36 @@ test('the compact header searches and × checks an in-progress edit even with a 
     await ui.key('Ada'); assert.match(ui.screen(), /Ada▌/);
     await close(); assert.equal(ui.calls.discards, 1);
     assert.match(ui.screen(), /Discard 1 unsaved change\?/);
-    await ui.key('n'); assert.match(ui.screen(), /•Ada/);
+    await ui.key('n'); assert.match(ui.screen(), /Ada \*/);
     await close(); await ui.key('y'); assert.equal(ui.calls.discards, 2);
   } finally {await ui.close(); await f.close();}
 });
 
-test('boolean arrows toggle in either direction and Enter saves only the draft', async () => {
+test('boolean arrows toggle in either direction and Enter does not save a pending draft', async () => {
   const f = await settingsFixture();
   const ui = await mount(f.items(), f.pages, 90, 24);
   try {
     await ui.key('\x1b[B\x1b[B');
     for (const key of ['\x1b[C', '\x1b[D']) {
-      await ui.key(key); assert.match(ui.screen(), /Animations +•\[ \]/);
-      assert.match(ui.lines().at(-2)!, / · customized/);
+      await ui.key(key); assert.match(ui.screen(), /Animations +\[ \] Off \*/);
+      assert.match(ui.screen(), /Default On/);
       await ui.key(key); assert.match(ui.screen(), /Animations +\[✓\]/);
-      assert.doesNotMatch(ui.screen(), /unsaved|customized/);
+      assert.doesNotMatch(ui.screen(), /Settings · .*unsaved|Backspace Reset/);
     }
-    await ui.key('\r'); await ui.key('\r');
-    assert.deepEqual(ui.calls.saved, [{animations: false}]);
+    await ui.key('\r'); await ui.key('\r'); assert.deepEqual(ui.calls.saved, []);
+    await ui.key('\r'); await ui.key('\x13'); assert.deepEqual(ui.calls.saved, [{animations: false}]);
+  } finally {await ui.close(); await f.close();}
+});
+
+test('narrow numeric reset stays clickable and reverts only the selected draft', async () => {
+  const f = await settingsFixture();
+  const ui = await mount(f.items(), f.pages, 38, 16);
+  try {
+    await ui.key('s'); await ui.key('d'); await ui.key('/'); await ui.key('context bar width'); await ui.key('\r'); await ui.key('d');
+    assert.match(ui.screen(), /Range .*step 4/);
+    const row = rowOf(ui.lines(), 'Backspace Reset');
+    await ui.click(ui.lines()[row]!.indexOf('Reset'), row);
+    await ui.key('\x13'); assert.deepEqual(ui.calls.saved, [{cursor: 'Underline _'}]);
   } finally {await ui.close(); await f.close();}
 });
 

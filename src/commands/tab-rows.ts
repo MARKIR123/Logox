@@ -8,7 +8,6 @@ export const row = {
   muted: (text: string): TabRow => ({kind: 'text', text, tone: 'muted'}),
   bullet: (text: string): TabRow => ({kind: 'text', text: '• ' + text, indent: 2}),
   rule: (title?: string): TabRow => ({kind: 'rule', ...(title ? {title} : {})}),
-  tabs: (labels: readonly string[], active: number): TabRow => ({kind: 'tabs', labels, active}),
   blank: (): TabRow => ({kind: 'blank'}),
 };
 export function rowText(value: TabLine): string {
@@ -16,7 +15,8 @@ export function rowText(value: TabLine): string {
   if (value.kind === 'field') return value.label + ': ' + value.value;
   if (value.kind === 'rule') return value.title ? '─── ' + value.title + ' ───' : '──────────';
   if (value.kind === 'blank') return '';
-  if (value.kind === 'tabs') return value.labels.map((label, at) => (at === value.active ? '❯ ' : '  ') + label).join('  ');
+  if (value.kind === 'provider') return ['Provider: ' + value.name, 'Base URL: ' + value.baseUrl, 'Status: ' + value.status,
+    'Models (' + value.models.length + ')', ...value.models.map(m => [m.name + (m.offline ? ' [offline]' : ''), m.window, m.thinking, m.marks].join(' · '))].join('\n');
   return ' '.repeat(value.kind === 'text' ? value.indent ?? 0 : 0) + value.text;
 }
 /** Plain `lines` for copy, search and legacy consumers; `rows` only when some line is structured. */

@@ -19,8 +19,8 @@ export const shortcutGroups: readonly {readonly title: string; readonly items: r
     ['Ctrl+K', 'Fold or unfold the question panel'], ['Ctrl+X', 'Cancel the focused request'], ['Esc', 'Answer later'],
   ]},
   {title: 'Pages and pickers', items: [
-    ['Up / Down, Left / Right', 'Move, change a value'], ['Enter', 'Save or confirm'], ['/', 'Search (in /settings)'], ['Esc', 'Back or discard'],
-    ['Tab / Shift+Tab', 'Switch tabs or provider'], ['Ctrl+X', 'Delete the selected item where offered'],
+    ['Arrows / WASD', 'Move in settings and provider lists'], ['Enter', 'Open, save or confirm'], ['Space', 'Toggle or step a value'], ['/', 'Search (in /settings)'], ['Esc', 'Back or discard'],
+    ['Tab / Shift+Tab', 'Switch tabs'], ['Ctrl+X', 'Delete the selected item where offered'],
   ]},
   {title: 'Application', items: [['Ctrl+C', 'Copy the selection; twice within 1.5 s to quit'], ['Ctrl+D', 'Quit now']]},
   {title: 'Mouse', items: [

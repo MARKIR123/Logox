@@ -247,7 +247,7 @@ test('workbench exposes only scoped metadata, leaves MCP cold and cannot replace
     const revision = programDigest('run');
     await app.tools.programs.record('techne', 'other', true, [{name: 'design/render', revision, outcome: 'returned'}]);
     const before = app.store.getSnapshot().messages.length;
-    await app.submit('/workbench', 'techne');
+    await app.submit('/workbench me', 'techne');
     const page = app.surfaces.getSnapshot();
     assert.ok(page?.kind === 'page');
     assert.equal(page.title, 'Workbench · techne');
@@ -260,7 +260,7 @@ test('workbench exposes only scoped metadata, leaves MCP cold and cannot replace
     assert.doesNotMatch(JSON.stringify(page), /private (argument|value|source)/);
     assert.equal(app.store.getSnapshot().messages.length, before);
     app.surfaces.cancel();
-    await app.submit('/workbench', 'logox');
+    await app.submit('/workbench me', 'logox');
     const director = app.surfaces.getSnapshot();
     assert.ok(director?.kind === 'page');
     assert.ok(!JSON.stringify(director.tabs).includes(revision.slice(0, 12)));
@@ -280,6 +280,8 @@ test('one bounded inventory feeds all actors, with summary readers and no shared
   const app = await createTestApplication({cwd, config, env: {}, resourceOptions: {home: cwd, boundary: cwd}, authPath: join(cwd, 'auth.json')});
   try {
     const fixture = workbenchFixture();
+    t.mock.method(app.resources, 'skillsFor', ({actorId}: {actorId: string}) => [{name: 'same', description: 'Shared',
+      source: actorId === 'logox' ? 'built-in' : 'user', path: join(cwd, 'same.md'), revision: 'a'.repeat(64), level: 'core'}]);
     const calls = {scan: 0, memory: 0, telemetry: 0, evals: 0};
     const inventory = t.mock.method(app.extensions.mcp, 'inventoryByOwner');
     const history = t.mock.method(app.tools.programs, 'list');
@@ -305,6 +307,9 @@ test('one bounded inventory feeds all actors, with summary readers and no shared
     assert.deepEqual(techne.changes, ['Feedback · correction', 'Changed since check · design/render']);
     assert.equal(snapshot.actors[0]!.memory.length, 1);
     assert.equal(snapshot.actors[0]!.skills.some(s => s.name === 'lighting'), false);
+    assert.deepEqual(snapshot.actors[0]!.skills.map(s => s.assetId), ['skill:built-in:same']);
+    assert.equal(techne.skills.find(s => s.name === 'same')?.assetId, 'skill:user:same');
+    assert.equal(snapshot.actors[0]!.skills[0]!.revision, 'a'.repeat(64));
     assert.equal(snapshot.telemetry!.team.usage.inputTokens, 200);
     assert.equal(snapshot.tools.some(t => t.assetId === toolAssetId('mcp', 'demo', 'render')), true);
     assert.equal(toolAssetId('mcp__demo__render'), 'tool:mcp:demo:render');
@@ -324,6 +329,47 @@ test('workbench formats money, tokens, elapsed time and open-ended latency bucke
   assert.deepEqual([1_000_000, 3_884_441, 9_900_000, 10_000_000].map(tokens), ['1.0M', '3.9M', '9.9M', '10M']);
   assert.deepEqual([2559000, 18400, 240, 0].map(duration), ['42m39s', '18.4s', '240ms', '0s']);
   assert.deepEqual([60000, 98000].map(latencyBound), ['≥60s', '≥60s']);
+});
+
+test('the roster starts on the current actor; tool inspection preserves its owner and asset through refresh', async t => {
+  const {cwd} = await project(t);
+  const config = await loadConfig(cwd, {tools: {script: true}, provider: {model: 'fixture', context_window: 24000}}, {}, cwd, cwd);
+  const app = await createTestApplication({cwd, config, env: {}, resourceOptions: {home: cwd, boundary: cwd}, authPath: join(cwd, 'auth.json')});
+  const {sessionId, store, surfaces} = app;
+  const workbench = () => {const page = surfaces.getSnapshot(); return page?.kind === 'page' ? page.workbench : undefined;};
+  try {
+    const call = {id: 's', name: 'Script', arguments: '{}'};
+    const child = {id: 'c', name: 'demo/render', arguments: '{}'};
+    const step = {state: 'completed' as const, elapsedMs: 12, title: 'Read', call,
+      script: [{call: child, state: 'completed' as const, elapsedMs: 8, text: 'ok'}]};
+    const id = store.message(sessionId, 'techne', 'assistant', '', {kind: 'tool', step});
+    const text = store.message(sessionId, 'logox', 'assistant', 'Read');
+    const direct = store.message(sessionId, 'logox', 'assistant', '', {kind: 'tool',
+      step: {state: 'completed', elapsedMs: 5, title: 'Read', call: {id: 'r', name: 'Read', arguments: '{}'}}});
+    const before = store.getSnapshot().messages;
+    assert.equal(await surfaces.inspectTool!(text), false);
+    assert.equal(await surfaces.inspectTool!(id, 1), false);
+    assert.equal(await surfaces.inspectTool!(id), false);
+    const updates = t.mock.method(surfaces, 'updateWorkbench');
+    const ready = surfaces.inspectTool!(id, 0);
+    assert.equal(workbench()?.assetId, 'tool:mcp:demo:render');
+    assert.equal(workbench()?.actorId, 'techne');
+    assert.equal(await ready, true);
+    await waitFor(() => updates.mock.callCount(), n => n === 2, {label: 'tool page refreshed'});
+    assert.ok(workbench()?.snapshot);
+    assert.equal(workbench()?.assetId, 'tool:mcp:demo:render');
+    assert.equal(workbench()?.actorId, 'techne');
+    assert.equal(await surfaces.inspectTool!(direct), false);
+    surfaces.cancel();
+    assert.equal(await surfaces.inspectTool!(direct), true);
+    assert.equal(workbench()?.assetId, 'tool:Read');
+    assert.equal(workbench()?.actorId, 'logox');
+    surfaces.cancel();
+    await app.submit('/workbench', 'techne');
+    assert.equal(workbench()?.actorId, null);
+    assert.equal(workbench()?.focusActorId, 'techne');
+    assert.equal(store.getSnapshot().messages, before);
+  } finally {await app.close();}
 });
 
 test('closing the first snapshot before catch-up cannot redraw it or a replacement workbench', async t => {
@@ -349,7 +395,7 @@ test('cold workbench refreshes once in place with actor trends and independent t
   const {cwd} = await project(t), home = join(cwd, 'home'), dataDir = await projectData(cwd, home);
   const ownerId = 'techne', folder = join(cwd, '.logox', 'skills', ownerId), file = join(folder, 'lighting.md');
   await mkdir(folder, {recursive: true});
-  await writeFile(file, '---\nname: lighting\ndescription: Test lighting\n---\nSteps.');
+  await writeFile(file, '---\nname: lighting\ndescription: Test lighting\norigin: learned\nlearned_by: kalon\nlearned_at: 2026-12-17\n---\nSteps.');
   const config = await loadConfig(cwd, {tools: {script: true}, provider: {model: 'fixture', context_window: 24000}}, {}, cwd, home);
   const app = await createTestApplication({cwd, config, env: {}, resourceOptions: {home, boundary: cwd}, authPath: join(home, 'auth.json')});
   const {sessionId} = app;
@@ -368,7 +414,7 @@ test('cold workbench refreshes once in place with actor trends and independent t
       input: 137, output: 12, cacheRead: 27, cacheWrite: 0});
     await usage.flush();
     const skills = new SkillUsage({cwd, home, dataDir, resources: app.resources, onError: error => assert.fail(String(error))});
-    skills.read(file, {sessionId, actorId: ownerId, activityId: 'a'});
+    skills.read(file, {sessionId, actorId: ownerId, activityId: 'a'}, await readFile(file));
     await skills.idle();
     const name = 'design/render', revision = programDigest('previous');
     await new ProgramVerifications(dataDir).record({name, revision, passed: true, checkDigest: programDigest('check'),
@@ -388,7 +434,7 @@ test('cold workbench refreshes once in place with actor trends and independent t
         programRuns: [{name, revision, outcome: 'returned', durationMs: 10, actorId: ownerId, worker: false}]}});
     const updates = t.mock.method(app.surfaces, 'updateWorkbench');
     const list = t.mock.method(app.tools.programs, 'list');
-    await app.submit('/workbench', ownerId);
+    await app.submit('/workbench me', ownerId);
     const cold = updates.mock.calls[0]!.arguments[0];
     assert.equal(cold.workbench!.snapshot!.telemetry!.coverage.sessionsStaleOrPending, 1);
     assert.match(cold.tabs[3]!.lines[0]!, /Updating 1 session…/);
@@ -399,6 +445,15 @@ test('cold workbench refreshes once in place with actor trends and independent t
     assert.equal(updates.mock.callCount(), 2);
     assert.equal(list.mock.callCount(), 1);
     app.surfaces.cancel();
+    const refreshed = actor.workbench!.snapshot!;
+    const read = refreshed.tools.find(t => t.name === 'Read');
+    assert.ok(read?.description && read.visibleActors?.includes(ownerId));
+    assert.deepEqual(refreshed.tools.find(t => t.name === 'Reload')?.visibleActors, ['logox']);
+    const skill = refreshed.skills.find(s => s.assetId === 'skill:project:lighting');
+    assert.equal(skill?.description, 'Test lighting');
+    assert.deepEqual([skill?.learnedBy, skill?.learnedAt], ['kalon', '2026-12-17']);
+    assert.deepEqual(skill?.visibleActors, [ownerId]);
+    assert.ok(skill?.revision && refreshed.telemetry!.assets.skills[skill.assetId]?.byActorRevision?.[ownerId]?.[skill.revision] === 1);
     const growth = actor.tabs.find(tab => tab.id === 'growth')!.lines.join('\n');
     assert.match(growth, /137 in · 12 out/);
     assert.match(growth, /Tokens: 149 ↑29/);
@@ -416,6 +471,9 @@ test('cold workbench refreshes once in place with actor trends and independent t
     assert.match(assets, /design\/render · ! changed since check/);
     assert.match(assets, /1 returned · 0 threw · 0 blocked/);
     assert.match(assets, /Activations: 1/);
+    assert.match(assets, /SHA-256: [a-f0-9]{64}/);
+    assert.match(assets, /This revision: 1/);
+    assert.match(growth, /lighting ×1 · project/);
     const dashboard = team.tabs.find(tab => tab.id === 'telemetry')!.lines.join('\n');
     assert.match(dashboard, /137 in · 12 out/);
     assert.match(dashboard, /0 direct · 1 in Script/);
@@ -452,7 +510,7 @@ test('exact live workbench queries leave the current turn, ledger and command su
     await waitFor(() => updates.mock.callCount(), n => n === 2, {label: 'team workbench refresh'});
     const surface = app.surfaces.getSnapshot();
     assert.ok(surface?.kind === 'page' && surface.workbench?.actorId === null);
-    const actor = await app.activeSession().query('workbench', 'techne');
+    const actor = await app.activeSession().query('workbench me', 'techne');
     assert.match(actor.tabs[3]!.lines.join(' '), /No highlights yet/);
     assert.equal(app.surfaces.getSnapshot(), surface);
     assert.equal(app.store.getSnapshot().messages, before);
@@ -460,6 +518,8 @@ test('exact live workbench queries leave the current turn, ledger and command su
     assert.equal(sessionQuery('/workbench team start'), undefined);
     assert.equal(sessionQuery('/workbench archive'), undefined);
     assert.equal(sessionQuery('/workbench team'), 'workbench team');
+    assert.equal(sessionQuery('/workbench me'), 'workbench me');
+    assert.equal(sessionQuery('/workbench me extra'), undefined);
   } finally {finish(); await turn; await app.close();}
 });
 

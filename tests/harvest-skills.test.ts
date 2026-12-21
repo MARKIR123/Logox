@@ -178,19 +178,19 @@ test('limits: names, categories, generic folder names, size, secrets, at most on
   } finally {await e.close();}
 });
 
-test('promotion requires reuse evidence from a different session (Skill load or patch) and refuses bodies naming project paths', async () => {
+test('promotion requires a complete read of this project revision in a different session and refuses bodies naming project paths', async () => {
   const e = await env();
   try {
     const resources = new Resources(e.cwd, {home: e.home, boundary: e.root});
     const dataDir = projectDataDir(e.cwd, e.home);
     const usage = new SkillUsage({home: e.home, cwd: e.cwd, dataDir, resources});
     const tools = new Tools(e.cwd, undefined, new PermissionEngine(e.cwd, 'default'), {home: e.home, dataDir});
-    tools.onSkillRead = (path, context) => usage.read(path, context);
+    tools.onSkillRead = (path, context, evidence, skill, complete) => usage.read(path, context, evidence, skill, complete);
     tools.skills = {visible: actorId => resources.skillsFor({actorId}), uses: skills => usage.entriesFor(skills)};
     const store = new SkillStore(
       {user: e.user, project: e.project, builtin: e.builtin, cwd: e.cwd},
       () => '2026-11-27',
-      {sessions: name => usage.sessionsFor('project', name), recordSession: (name, sessionId) => usage.recordSession('project', name, sessionId)},
+      {projectDeliveries: (name, revision) => usage.projectDeliveries(name, revision), recordSession: (name, sessionId) => usage.recordSession('project', name, sessionId)},
     );
     const ctx = (sessionId: string, activityId: string): ActorContext => ({sessionId, activityId, ownerId: 'techne', history: [], signal: new AbortController().signal,
       report() {}, say() {}, async record() {}, async ask() {return {status: 'cancelled', reason: 'Unused'};},
@@ -232,7 +232,7 @@ test('promotion requires reuse evidence from a different session (Skill load or 
     assert.match(skillsDetail(promoted), /• run-vitest-fast \(promoted, user techne\/test-running\)/);
     assert.match(skillsPage(promoted.changes), /## Promoted · techne\/test-running\/run-vitest-fast \(project → user, new category\)/);
 
-    // 4. Patching in a later session also earns promotion eligibility (patching in the same session does not).
+    // 4. A patch remains a recorded session, but cannot qualify its own new output.
     await store.apply([create({name: 'triage-flakes', category: 'engineering', category_description: undefined, body: 'Re-run one test in isolation first.'})], 'techne', 'sess-1');
     await store.apply([{op: 'patch', name: 'triage-flakes', old: 'Re-run one test', new: 'Re-run the failing test'}], 'techne', 'sess-1');
     assert.equal((await store.apply([{op: 'promote', name: 'triage-flakes'}], 'techne', 'sess-1')).changes.length, 0, 'same-session patch is not reuse');
@@ -240,18 +240,34 @@ test('promotion requires reuse evidence from a different session (Skill load or 
       {op: 'patch', name: 'triage-flakes', old: 'in isolation first.', new: 'alone before blaming concurrency.'},
       {op: 'promote', name: 'triage-flakes'},
     ], 'techne', 'sess-2');
-    assert.deepEqual(patchAndPromote.refused, []);
-    assert.deepEqual(patchAndPromote.changes.map(item => item.kind), ['patched', 'promoted']);
+    assert.match(patchAndPromote.refused[0]!, /not eligible/);
+    assert.deepEqual(patchAndPromote.changes.map(item => item.kind), ['patched']);
+    assert.deepEqual(await usage.sessionsFor('project', 'triage-flakes'), ['sess-1', 'sess-2']);
 
     // 4b. Reading a project skill file with Read in a later session also earns promotion reuse evidence (even before /reload).
     await store.apply([create({name: 'read-reused', category: 'engineering', category_description: undefined, body: 'Check the diff before running tests.'})], 'techne', 'sess-1');
     const readTools = new Tools(e.cwd, undefined, new PermissionEngine(e.cwd, 'creative'), {home: e.home, dataDir});
-    readTools.onSkillRead = (path, context) => usage.read(path, context);
-    const readRes = await readTools.execute({id: 'r1', name: 'Read', arguments: JSON.stringify({file_path: join(e.project, 'techne', 'engineering', 'read-reused.md')})}, ctx('sess-2', 'act-r1'));
-    assert.equal(readRes.isError, false);
+    readTools.onSkillRead = tools.onSkillRead;
+    const read = async (name: string, limit?: number) => {
+      const file_path = join(e.project, 'techne', 'engineering', name + '.md');
+      const result = await readTools.execute({id: 'r1', name: 'Read', arguments: JSON.stringify({file_path, limit})}, ctx('sess-2', 'act-r1'));
+      assert.equal(result.isError, false);
+      return result.text;
+    };
+    const eligible = async () => (await store.describeFor('techne')).includes('read-reused (project, techne/engineering, eligible to promote)');
+    assert.match(await read('read-reused', 1), /^1: ---/);
+    assert.equal(await eligible(), false, 'only saw the header');
+    assert.equal((await store.apply([{op: 'promote', name: 'read-reused'}], 'techne', 'sess-2')).changes.length, 0);
+    await read('read-reused');
+    assert.equal(await eligible(), true, 'a complete read upgrades the same activation');
+    await store.apply([{op: 'patch', name: 'read-reused', old: 'Check the diff', new: 'Review the diff'}], 'techne', 'sess-1');
+    await read('read-reused', 1);
+    assert.equal(await eligible(), false, 'a complete older read and a newer header are not a complete current read');
+    assert.equal((await store.apply([{op: 'promote', name: 'read-reused'}], 'techne', 'sess-2')).changes.length, 0);
+    assert.match(await read('read-reused'), /Review the diff/);
     await usage.idle();
     assert.equal((await usage.usage()).project['read-reused']?.count, 1);
-    assert.deepEqual(await usage.sessionsFor('project', 'read-reused'), ['sess-2']);
+    assert.deepEqual(await usage.sessionsFor('project', 'read-reused'), ['sess-2', 'sess-1']);
     const promotedByRead = await store.apply([{op: 'promote', name: 'read-reused'}], 'techne', 'sess-2');
     assert.deepEqual(promotedByRead.refused, []);
     assert.equal(promotedByRead.changes[0]?.kind, 'promoted');
@@ -260,8 +276,8 @@ test('promotion requires reuse evidence from a different session (Skill load or 
     await writeFile(join(e.cwd, 'pelican-bike.html'), '<svg></svg>\n');
     await store.apply([create({name: 'repo-coupled', category: 'engineering', category_description: undefined, body: 'Inspect `src/anamnesis/skills.ts` before editing.'})], 'techne', 'sess-1');
     await store.apply([create({name: 'cwd-file-coupled', category: 'engineering', category_description: undefined, body: 'Open pelican-bike.html and check the wheels.'})], 'techne', 'sess-1');
-    await usage.recordSession('project', 'repo-coupled', 'sess-2');
-    await usage.recordSession('project', 'cwd-file-coupled', 'sess-2');
+    await read('repo-coupled');
+    await read('cwd-file-coupled');
     assert.ok(!(await store.describeFor('techne')).includes('repo-coupled (project, techne/engineering, eligible to promote)'));
     const blocked1 = await store.apply([{op: 'promote', name: 'repo-coupled'}], 'techne', 'sess-2');
     assert.deepEqual(blocked1.changes, []);
@@ -269,6 +285,21 @@ test('promotion requires reuse evidence from a different session (Skill load or 
     const blocked2 = await store.apply([{op: 'promote', name: 'cwd-file-coupled'}], 'techne', 'sess-2');
     assert.deepEqual(blocked2.changes, []);
     assert.match(blocked2.refused[0]!, /cannot promote because the body names a project path \(pelican-bike\.html\)/);
+  } finally {await e.close();}
+});
+
+test('a new date alone cannot turn one full delivery into a second session', async () => {
+  const e = await env();
+  try {
+    const deliveries = ['only'];
+    const store = new SkillStore(e, () => '2026-11-28', {projectDeliveries: async () => deliveries});
+    const created = await e.store.apply([create()], 'techne', '');
+    assert.equal(created.changes.length, 1);
+    const promote = () => store.apply([{op: 'promote', name: 'run-vitest-fast'}], 'techne', 'only');
+    assert.doesNotMatch(await store.describeFor('techne'), /eligible to promote/);
+    assert.equal((await promote()).changes.length, 0);
+    deliveries.push('another');
+    assert.equal((await promote()).changes[0]?.kind, 'promoted');
   } finally {await e.close();}
 });
 

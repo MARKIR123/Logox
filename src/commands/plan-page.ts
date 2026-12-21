@@ -27,7 +27,7 @@ const ACT = 'act:', TASK = 'task:';
 
 export interface PlanPageDeps {
   surfaces: CommandSurfaces;
-  board: Pick<PlanBoard, 'peek'>;
+  board: Pick<PlanBoard, 'peek' | 'mine'>;
   tasks: Pick<TasksCommand, 'openDelegation'>;
   actors: {find(id: string): {name: string} | undefined};
   store: Pick<RuntimeStore, 'getSnapshot'>;
@@ -134,7 +134,14 @@ export function createPlanPages(deps: PlanPageDeps) {
       });
   };
   surfaces.programmeOpener = openProgramme;
-  surfaces.planTaskOpener = nodeId => openTask(nodeId);
+  surfaces.delegationOpener = id => tasks.openDelegation(id, async () => {});
+  surfaces.planTaskOpener = async (nodeId, planId) => {
+    if (!planId) return openTask(nodeId);
+    const plan = board.mine(planId), node = plan?.nodes.find(item => item.id === nodeId);
+    if (!plan || !node) return false;
+    await openDetail(plan, node, async () => {});
+    return true;
+  };
 
   return {openProgramme, openDetail, openTask};
 }

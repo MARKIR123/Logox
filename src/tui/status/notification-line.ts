@@ -150,6 +150,7 @@ export function widgetDetail(id: StatusbarId, status: StageStatus, actor: string
   switch (id) {
     case 'context': return contextDetail(status, actor, width);
     case 'model': return modelDetail(status);
+    case 'account': return join([[value(status.account?.label ?? 'ChatGPT')], ...(status.account?.next ? [[dim('Next turn: ' + status.account.next)]] : []), [click('click to choose account')]]);
     case 'permission': {
       const mode = status.permission, known = mode && Object.hasOwn(permissionModes, mode) ? permissionModes[mode as keyof typeof permissionModes] : undefined;
       return join([[value(mode ?? 'none', known ? palette[known.colorToken] : palette.fg), ...(known ? [dim(' — ' + known.description)] : [])], [click('click to change')]]);
@@ -167,7 +168,7 @@ export function widgetDetail(id: StatusbarId, status: StageStatus, actor: string
 }
 /** Slash command a click on the widget runs for the window, or undefined when the widget is read-only. */
 export function widgetCommand(id: StatusbarId): string | undefined {
-  return id === 'model' ? '/model' : id === 'permission' ? '/permissions' : id === 'effort' ? '/effort' : undefined;
+  return id === 'account' ? '/login openai-auth' : id === 'model' ? '/model' : id === 'permission' ? '/permissions' : id === 'effort' ? '/effort' : undefined;
 }
 
 export interface PillDetailInput {

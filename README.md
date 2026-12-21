@@ -6,18 +6,20 @@
 </p>
 
 <p align="center">
-  <b>多模型协同的终端编程助手</b>：主控拆解需求，专职角色并行实现、设计与审查，上下文与记忆自动沉淀。
+  <b>一个能接着工作的 AI 团队工作空间。</b> 在终端里和同事协作，在浏览器里一起审阅作品。项目留下工作现场和可复用的方法，下一次从真实记录接手。
 </p>
 
 <p align="center">
   <a href="https://www.npmjs.com/package/@kurios/logox"><img src="https://img.shields.io/npm/v/@kurios/logox?color=7DA1DE&label=npm" alt="npm"></a>
-  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%E2%89%A5%2022-7FAE99" alt="Node.js 22+"></a>
+  <a href="https://nodejs.org"><img src="https://img.shields.io/badge/node-%E2%89%A5%2022.19.0-7FAE99" alt="Node.js 22.19.0+"></a>
   <img src="https://img.shields.io/badge/react%2019%20%C2%B7%20ink%208-B3A0D4" alt="React 19 · Ink 8">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-E5C07B" alt="MIT License"></a>
 </p>
 
 <p align="center">
   <a href="#快速上手">快速上手</a> ·
+  <a href="docs/ROADMAP.md">长期计划书</a> ·
+  <a href="https://github.com/MARKIR123/Logox/issues/new/choose">反馈</a> ·
   <a href="docs/USAGE.md">使用手册</a> ·
   <a href="docs/UI-SPEC.md">终端操作</a> ·
   <a href="docs/COLORS.md">主题</a> ·
@@ -27,6 +29,14 @@
 <p align="center">
   <img src="assets/stage.svg" alt="Logox 终端工作台：主控拆解任务后，多个角色并行处理并实时展示状态与耗时" width="880"/>
 </p>
+
+## 这次试用，试着把工作放到明天
+
+在一个不含敏感数据的小项目里做两轮讨论，中途改一次主意。第二天用 `/resume` 回到原会话，按 Alt+F 打开 **Echoes**，引用当时改主意的那句话。让另一位成员接手，先只说下一步，不改文件。**你还得重讲多少背景？**
+
+也可以在 `/studio` 中选一段修改，附上疑问带回终端草稿；或在 `/workbench` 看同事学会了哪些方法。[计划书](docs/ROADMAP.md)区分了已经能用的功能和还需要验证的想法。
+
+[报告问题或分享工作经历](https://github.com/MARKIR123/Logox/issues/new/choose)时请注明版本、系统和终端。可以只写「我想做什么、卡在哪、最后怎么绕过去」。Issues 公开可见，请勿上传密钥、原始会话、Studio 地址、私人代码或未脱敏的诊断输出。
 
 ## 为什么是多角色协作
 
@@ -70,18 +80,17 @@
 
 ## 快速上手
 
-需要 Node.js 22 或更高版本。
+**GitHub 试用版 · 0.2.0-preview.1** · Node.js 22.19.0 或更高，建议使用 Node.js 24 LTS。下列命令从 GitHub 安装此版，而不是从 npm 获取旧版：
 
 ```bash
-npm install -g @kurios/logox
-logox
+npm install -g https://github.com/MARKIR123/Logox/releases/download/v0.2.0-preview.1/kurios-logox-0.2.0-preview.1.tgz
+logox --install-profiles
+logox --demo
 ```
 
-首次启动没有可用模型时，会自动打开设置向导。想先看看效果，不需要任何 API Key：
+第二行只补齐缺失的默认角色，适用于 npm 跳过安装脚本的环境。演示无需密钥。退出后在自己的项目目录执行 `logox`，首次启动没有可用模型时会打开设置向导。使用在线模型可能产生费用。也可[从源码运行](#参与开发)。
 
-```bash
-npx @kurios/logox --demo   # 离线演示多角色并行协作界面
-```
+[GitHub 试用包与说明](https://github.com/MARKIR123/Logox/releases/tag/v0.2.0-preview.1) · [npm 渠道](https://www.npmjs.com/package/@kurios/logox)独立发布，功能可能不同。
 
 行为异常时先运行 `logox --doctor`，它会检查 Node 版本、终端能力、ripgrep、Playwright、角色配置和模型凭据，并告诉你缺什么。
 
@@ -111,6 +120,14 @@ name = "local"
 ## 终端与字体
 
 请使用支持真彩色的终端（Windows Terminal、iTerm2、Ghostty、WezTerm、Alacritty 等），并把字体设为带 Nerd Font 字形的等宽字体。推荐 [Maple Mono NF CN](https://github.com/subframe7536/maple-font/releases)，中英文与图标一款覆盖；也可以用 [JetBrainsMono Nerd Font](https://www.nerdfonts.com/font-downloads)。没有 Nerd Font 时，状态栏的部分字形会显示为方块。
+
+## 从一次工作开始
+
+打开项目后直接说出要做的事。要一起看时，在终端输入 `/studio`：点选同事，阅读本会话的发言、已保存的修改预览和项目共享技能。点段落或框选原文，写下想法，点「Add to draft」。带出处的引用会回到原终端草稿，**由你决定是否发送**。临时页面只连本机；用 `/studio close` 断开，或等待 30 分钟自动关闭。不要转发打开时的地址。
+
+- 不想打开浏览器？按 **Alt+F** 打开 Echoes，查找本会话的旧工作并引用。
+- 想把方法留给同事？在 `/skills` 的项目技能详情页按 **s** 并确认共享；**u** 收回到当前成员。**x** 并确认退役，之后只能在归档详情按 **r** 主动恢复。内置技能不能搬动。
+- 隔天回来，按 **Ctrl+R** 找到原会话；想从空白开始用 `/new`。查看历史不等于重新授权执行。
 
 ## 常用命令
 

@@ -1,7 +1,7 @@
 import {lstat, readFile, readdir, mkdir, open, link, rename, unlink} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {immutable} from '../runtime/contracts.js';
 import {withFileLock} from '../store/file-lock.js';
 import {builtinActors} from './builtins.js';
@@ -40,6 +40,15 @@ async function readOptionalProfile(path: string, checked?: Set<string>): Promise
     throw error;
   }
 }
+
+// Known shipped files, not fragments. Hash the same trimmed UTF-8 text as parseActorProfile, with LF line endings.
+const installedCopies = new Map([
+  ['logox/collaboration.md', [
+    '8b0d22a369c76ecd95a2317c345f9465ce2ecc29fc69559c51e0b3c1084d9ff2', // 364d1e28
+    'cd63c1ca39fe427abde6b0b6475988b28b1be4f6b579c8702fb0cbc819aa5938', // b30b829c
+    'f343aca5932cee80153b060a7981f88b49c4efb3c23e93b1ccabbf2196795397', // before read-only asks
+  ]],
+]);
 
 export class ActorCatalog {
   private value: ActorSnapshot = immutable({definitions: builtinActors, issues: [], revision: 0});
@@ -133,7 +142,10 @@ export class ActorCatalog {
               const compression = compressionRaw ? decoder.decode(compressionRaw) : undefined;
               const execution = executionRaw ? decoder.decode(executionRaw) : undefined;
               const collaboration = collaborationRaw ? decoder.decode(collaborationRaw) : undefined;
-              const actor = parseActorProfile({config, persona, compression, execution, collaboration});
+              // Omit a seeded sidecar *before* parsing, so the user's YAML value still wins.
+              const copies = directory === directories[0] && installedCopies.get(entry.name + '/collaboration.md');
+              const seeded = copies && collaboration && copies.includes(createHash('sha256').update(collaboration.trim().replaceAll('\r\n', '\n')).digest('hex'));
+              const actor = parseActorProfile({config, persona, compression, execution, collaboration: seeded ? undefined : collaboration});
               if (entry.name !== actor.id) throw new Error('Directory name must match the actor id');
               return {actor};
             } catch (error) {

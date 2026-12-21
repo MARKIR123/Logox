@@ -12,15 +12,28 @@ interface Hit {readonly line: string; readonly text: string; readonly context: b
 interface Group {readonly path: string; readonly hits: Hit[]; count?: number}
 
 /** Parses Grep output (content, files_with_matches or count mode) into per-file groups. */
-function parseGrep(result: string, mode: string, limited: boolean): Group[] {
+function parseGrep(result: string, {mode, limited, grouped, matches, context}: NonNullable<ToolFacts['search']>): Group[] {
   const rows = result.split('\n');
-  if (limited) rows.pop();
+  if (limited && !grouped) rows.pop();
   const groups: Group[] = [], byPath = new Map<string, Group>();
   const group = (path: string): Group => {
     let found = byPath.get(path);
     if (!found) {found = {path, hits: []}; byPath.set(path, found); groups.push(found);}
     return found;
   };
+  if (grouped) {
+    let current: Group | undefined, remaining = matches + context;
+    for (const row of rows) {
+      if (!remaining) break; // Limit notice or runtime notes are not file headings.
+      const hit = /^(\d+)([:-]) (.*)$/s.exec(row);
+      if (!hit) current = group(row);
+      else if (current) {
+        current.hits.push({line: hit[1]!, text: hit[3]!, context: hit[2] === '-'});
+        remaining--;
+      }
+    }
+    return groups;
+  }
   for (const row of rows) {
     if (mode === 'files_with_matches') {group(row); continue;}
     if (mode === 'count') {
@@ -28,12 +41,9 @@ function parseGrep(result: string, mode: string, limited: boolean): Group[] {
       group(at > 0 ? row.slice(0, at) : row).count = Number.isFinite(count) ? count : 0;
       continue;
     }
-    const hit = /^(.*?):(\d+): (.*)$/.exec(row);
-    const context = hit ? undefined : /^(.*?)-(\d+)- (.*)$/.exec(row);
-    const bare = hit || context ? undefined : /^(.*?): (.*)$/.exec(row);
-    if (hit) {group(hit[1]!).hits.push({line: hit[2]!, text: hit[3]!, context: false});}
-    else if (context) group(context[1]!).hits.push({line: context[2]!, text: context[3]!, context: true});
-    else if (bare) {group(bare[1]!).hits.push({line: '', text: bare[2]!, context: false});}
+    // Take the first record separator: context text can itself contain a path:line: reference.
+    const hit = /^(.*?)(?::(\d+): |-(\d+)- |: )(.*)$/s.exec(row);
+    if (hit) group(hit[1]!).hits.push({line: hit[2] ?? hit[3] ?? '', text: hit[4]!, context: hit[3] !== undefined});
   }
   return groups;
 }
@@ -66,7 +76,7 @@ export function grepView(args: Record<string, unknown>, result: string, facts?: 
   const summary = [...flags, total, context && (context + ' context')].filter(Boolean).join(' · ');
   // A continuation can itself look like a path:line: hit. Keep the original multiline records intact.
   const body = facts?.indexed || (mode === 'content' && args.multiline === true && files) ? receiptBody(result) : {empty: limited ? 'No records returned' : 'No matches',
-    lines: () => files ? grepLines(args, parseGrep(result, mode, limited), mode) : []};
+    lines: () => files ? grepLines(args, parseGrep(result, search), mode) : []};
   return resultView(body, summary, String(flags[0] || count), width);
 }
 

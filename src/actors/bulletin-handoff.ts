@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {lstat, open} from 'node:fs/promises';
-import {resolve} from 'node:path';
+import {basename, resolve} from 'node:path';
 import {memoryRecordSchema, parseMemoryFile} from '../anamnesis/memory.js';
 
 export interface BoardHandoff {id: string; version: string; text: string; paths: string[]}
@@ -66,17 +66,42 @@ function handoff(id: string, text = `Board [[${id}]]: source unavailable. Do not
   return {id, text, paths, version: createHash('sha256').update(text).digest('hex')};
 }
 
-async function decision(cwd: string, topic: Topic): Promise<BoardHandoff> {
-  const {id, title, decisions, questions} = topic;
+const FACT_BYTES = 1200;
+function decisionLink({decisions, questions}: Topic) {
   const link = /^\[([^\[\]]{1,48})\]\(memory\/([a-z0-9][a-z0-9_-]{0,63})\.md\)$/.exec(decisions[0] ?? '');
-  if (!link || decisions.length !== 1 || questions.length > 1 || (questions[0]?.length ?? 0) > 160) return handoff(id);
-  const name = link[2]!, path = `.logox/memory/${name}.md`;
-  const raw = await localFile(cwd, ['.logox', 'memory', name + '.md'], 32 * 1024);
-  if (!raw) return handoff(id);
+  if (link && decisions.length === 1 && questions.length <= 1 && (questions[0]?.length ?? 0) <= 160) return link;
+  return undefined;
+}
+
+function decisionFact(name: string, raw: string): string {
   const record = memoryRecordSchema.safeParse({name, ...parseMemoryFile(raw, {name})});
-  if (!record.success) return handoff(id);
-  const fact = record.data.content.split(/^\*\*(?:Why|How to apply):\*\*/m)[0]!.replace(/\s+/g, ' ').trim();
-  if (!fact || Buffer.byteLength(fact) > 1200) return handoff(id);
+  if (!record.success) return '';
+  return record.data.content.split(/^\*\*(?:Why|How to apply):\*\*/m)[0]!.replace(/\s+/g, ' ').trim();
+}
+
+/** Advisory only. Inspect the tool's committed bytes, not a later writer's version. */
+export async function boardWriteNote(cwd: string, path: string, bytes: Buffer): Promise<string> {
+  if (bytes.length <= FACT_BYTES || bytes.length > 32 * 1024) return '';
+  const name = basename(path, '.md');
+  if (path !== resolve(cwd, '.logox', 'memory', name + '.md')) return '';
+  const fact = decisionFact(name, new TextDecoder('utf8', {fatal: true}).decode(bytes));
+  const size = Buffer.byteLength(fact);
+  if (size <= FACT_BYTES) return '';
+  const all = topics(await localFile(cwd, ['.logox', 'bulletin.md'], 128 * 1024) ?? '');
+  const counts = new Map<string, number>();
+  for (const {id} of all) counts.set(id, (counts.get(id) ?? 0) + 1);
+  if (!all.some(topic => counts.get(topic.id) === 1 && decisionLink(topic)?.[2] === name)) return '';
+  return '\nBoard handoff unavailable: decision ' + size + '/' + FACT_BYTES + ' UTF-8 bytes. Shorten it or move supporting details below a **Why:** line.';
+}
+
+async function decision(cwd: string, topic: Topic): Promise<BoardHandoff> {
+  const {id, title, questions} = topic;
+  const link = decisionLink(topic);
+  if (!link) return handoff(id);
+  const name = link[2]!, path = '.logox/memory/' + name + '.md';
+  const raw = await localFile(cwd, ['.logox', 'memory', name + '.md'], 32 * 1024);
+  const fact = raw && decisionFact(name, raw);
+  if (!fact || Buffer.byteLength(fact) > FACT_BYTES) return handoff(id);
   const text = [`Board [[${id}]] ${title} (.logox/bulletin.md)`, `Decided · ${link[1]}: ${fact} (${path})`,
     ...(questions[0] ? ['Open: ' + questions[0]] : [])].join('\n');
   return handoff(id, text, [resolve(cwd, path)]);

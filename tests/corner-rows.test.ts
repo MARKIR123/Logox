@@ -140,7 +140,7 @@ test('SendMessage: the reply hangs under its ask card; the incoming copy is not 
   const f = team();
   const ask = f.call('techne', 'SendMessage', {to: 'kalon', type: 'ask', summary: 'Art ready?', message: 'Is the art ready?'});
   f.call('kalon', 'SendMessage', {to: 'techne', type: 'reply', message: 'Yes, ready at assets/art.png'});
-  f.incoming('techne', 'kalon', '[Message from kalon · ready]\nYes, ready at assets/art.png');
+  f.incoming('techne', 'kalon', '[Reply from kalon · ready]\nYes, ready at assets/art.png');
   const rows = f.view('techne'), lines = texts(rows);
   assert.match(lines.find(text => text.includes('Ask → '))!, /Ask → ✧ Kalon · Art ready\? · answered/);
   const header = lines.findIndex(text => /⎿ ✧ Kalon · reply/.test(text));
@@ -168,7 +168,7 @@ test('SendMessage: in the Director timeline an actor-to-actor ask keeps its repl
   const f = team();
   f.call('techne', 'SendMessage', {to: 'kalon', type: 'ask', message: 'Is the art ready?'});
   f.call('kalon', 'SendMessage', {to: 'techne', type: 'reply', message: 'Yes, ready at assets/art.png'});
-  f.incoming('techne', 'kalon', '[Message from kalon · ready]\nYes, ready at assets/art.png');
+  f.incoming('techne', 'kalon', '[Reply from kalon · ready]\nYes, ready at assets/art.png');
   // The asker's card shows the ask as a tool row, the reply hangs under it, and the delivered copy of the reply is not drawn again.
   const rows = f.view('logox', {ta: true}), lines = texts(rows);
   assert.ok(lines.some(text => text.includes('⎿ ✧ Kalon · reply')), lines.join('\n'));
@@ -181,8 +181,8 @@ test('SendMessage: two asks to two actors each get their own reply underneath', 
   f.call('techne', 'SendMessage', {to: 'aletheia', type: 'ask', message: 'Tests?'});
   f.call('kalon', 'SendMessage', {to: 'techne', type: 'reply', message: 'Warm palette.'});
   f.call('aletheia', 'SendMessage', {to: 'techne', type: 'reply', message: 'Tests pass.'});
-  f.incoming('techne', 'kalon', '[Message from kalon]\nWarm palette.');
-  f.incoming('techne', 'aletheia', '[Message from aletheia]\nTests pass.');
+  f.incoming('techne', 'kalon', '[Reply from kalon]\nWarm palette.');
+  f.incoming('techne', 'aletheia', '[Reply from aletheia]\nTests pass.');
   const lines = texts(f.view('techne'));
   const [first, second] = [lines.findIndex(text => /⎿ ✧ Kalon · reply/.test(text)), lines.findIndex(text => /⎿ .*Aletheia · reply/.test(text))];
   assert.ok(first > 0 && second > first, lines.join('\n'));

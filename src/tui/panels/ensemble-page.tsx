@@ -2,8 +2,9 @@ import React, {useRef, useState, type ReactElement} from 'react';
 import {readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {Box, Text, useInput} from 'ink';
-import type {EnsembleData} from '../../runtime/ensemble-view.js';
+import type {EnsembleData, EnsembleSkillAction} from '../../runtime/ensemble-view.js';
 import {palette} from '../appearance/theme.js';
+import {HintText} from '../components/key-hints.js';
 import {footerParts, hitFooter, panePadding, panelRows, type FooterAction} from '../components/panel-frame.js';
 import {inRegion, usePointer, useMouse} from '../terminal/mouse.js';
 import {clipLine} from '../terminal/text.js';
@@ -21,12 +22,14 @@ const WHEEL_LINES = 3;
  * (folders open and close by Space, Enter and a click). `/skills` opens the page straight on the Skills tree.
  * Keyboard, mouse and the footer buttons all run the same commands (`stepEnsemble`); editing is delegated to the host (`onEdit`), never done here.
  */
-export function EnsemblePage({data, width, height, y = 0, notice = '', home = homedir(), readText = readTextFile, onClose, onModel, onEdit, onNotice, onRestore}: {
+export function EnsemblePage({data, width, height, y = 0, notice = '', home = homedir(), readText = readTextFile, onClose, onModel, onEdit, onNotice, onRestore, onSkill}: {
   data: EnsembleData; width: number; height: number; /** Screen row of the page's top rule. */ y?: number; notice?: string; home?: string;
   readText?: (path: string) => string | undefined;
   onClose(): void; onModel(actorId: string): void; onEdit(path: string): void; onNotice?(text: string): void;
   /** Moves an archived skill back; the host refreshes `data` afterwards. */
   onRestore?(name: string): void;
+  /** Retires, shares or unshares one skill (asked and confirmed on the page); the host refreshes `data` afterwards. */
+  onSkill?(action: EnsembleSkillAction): void;
 }): ReactElement {
   const start = Math.max(0, data.actors.findIndex(actor => actor.id === data.initial));
   const view = useRef<EnsembleState>(initialState(start, data.initialRoute === 'skills' ? {kind: 'skills'} : {kind: 'main'}));
@@ -43,6 +46,7 @@ export function EnsemblePage({data, width, height, y = 0, notice = '', home = ho
     else if (effect.kind === 'model') onModel(effect.actorId);
     else if (effect.kind === 'edit') onEdit(effect.path);
     else if (effect.kind === 'restore') onRestore?.(effect.name);
+    else if (effect.kind === 'skill') onSkill?.(effect.action);
     else onNotice?.(effect.text);
   };
   const run = (command: EnsembleCommand) => {
@@ -68,6 +72,9 @@ export function EnsemblePage({data, width, height, y = 0, notice = '', home = ho
     if (input === 'm') {run({kind: 'model'}); return;}
     if (input === 'e') run({kind: 'edit'});
     else if (input === 'r') run({kind: 'restore'});
+    else if (input === 's') run({kind: 'share'});
+    else if (input === 'u') run({kind: 'unshare'});
+    else if (input === 'x') run({kind: 'retire'});
   });
 
   const actions: readonly FooterAction[] = plan.footer.actions.map(item => ({label: item.label, run: () => run(item.command)}));
@@ -104,9 +111,7 @@ export function EnsemblePage({data, width, height, y = 0, notice = '', home = ho
     <Box height={frame.bodyHeight} flexShrink={0} overflow="hidden" flexDirection="column">
       {plan.rows.map((segs, index) => <Line key={index} segs={segs}/>)}
     </Box>
-    <Box height={1} flexShrink={0} paddingX={padding}><Text color={palette.muted} wrap="truncate">{footerView.length
-      ? footerView.map((part, index) => <Text key={index} {...(part === hoveredFooter ? {color: plan.color, bold: true} : {})}>{part.text}</Text>)
-      : clipLine(plan.footer.text, columns)}</Text></Box>
+    <Box height={1} flexShrink={0} paddingX={padding}><HintText text={clipLine(plan.footer.text, columns)} parts={footerView.length ? footerView : undefined} hovered={hoveredFooter} hoverColor={plan.color}/></Box>
     {height >= 4 && rule}
   </Box>;
 }

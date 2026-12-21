@@ -1,6 +1,6 @@
 {
   "name": "@kurios/logox",
-  "version": "0.1.0",
+  "version": "0.2.0-preview.1",
   "type": "module",
   "description": "LOGOX terminal UI programming assistant and subagent ensemble",
   "license": "MIT",
@@ -34,7 +34,9 @@
     "dist/src",
     "scripts/install-actor-profiles.mjs",
     "config.example.toml",
-    "assets",
+    "assets/*.svg",
+    "assets/brand",
+    "assets/studio",
     "README.md",
     "LICENSE"
   ],
@@ -96,6 +98,6 @@
     "score:session": "node scripts/score-session.mjs"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.19.0"
   }
 }

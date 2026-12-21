@@ -7,6 +7,7 @@ import {planUnknownLinkNode} from '../../../prompts/runtime/plan.js';
 import {FALLBACK_CAPABILITIES} from '../../../providers/capabilities.js';
 import type {BackgroundBoard, BackgroundDispatch} from '../../../runtime/background-jobs.js';
 import {isDirector} from '../../../runtime/director-id.js';
+import {skippedForSteer} from '../../../runtime/steer.js';
 import type {ModelTurn, ToolCall} from '../../../runtime/messages.js';
 import {isReadOnlyTool} from '../../catalog.js';
 import type {ToolRegistry} from '../../registry.js';
@@ -39,6 +40,19 @@ export async function runAutoma(services: DispatchServices, args: AutomaArgs, co
   const environment = host.automaFor(context.sessionId);
   if (!environment) return {text: 'Automa requires a model provider, and none is configured. Continue with the available tools or ask the user to configure a model.', isError: true};
   const refuse = (text: string): ToolResult => ({text, isError: true, disposition: 'denied'});
+  if (args.results) {
+    if (Object.keys(args).length !== 1) return refuse('Send results alone, e.g. {"results":["T3"]}.');
+    const {sessionId, ownerId, activityId} = context;
+    const names = args.results.some(ref => !looksLikeId(ref)) ? await host.shelf.names(sessionId, ownerId, activityId) : undefined;
+    const ids = new Set(args.results.map(ref => looksLikeId(ref) ? ref.toUpperCase() : names?.get(refKey(ref))));
+    const reports: string[] = [];
+    for (const id of ids) {
+      const worker = id && looksLikeId(id) ? await host.shelf.find(sessionId, ownerId, activityId, id) : undefined;
+      if (!worker?.last || worker.busy) return refuse('Report unavailable. Use finished workers from this task before continuing or releasing them.');
+      reports.push(worker.last.block);
+    }
+    return {text: ['Automa · last retained reports', ...reports, TRUST_LINE].join('\n\n'), isError: false};
+  }
   if (args.wait) return args.jobs?.length || args.release?.length ? refuse(WAIT_ALONE) : waitForBackground(host.background, args.wait, context);
   // Awaited before the one-dispatch check: from that check to `starting.add()` nothing may yield, or two calls of one actor would both pass.
   const rules = projectRulesSection(await environment.guidelines?.(context) ?? []);
@@ -104,6 +118,7 @@ export async function runAutoma(services: DispatchServices, args: AutomaArgs, co
       return refuse('Program pins require Script and Read for the dispatcher.');
     }
   }
+  if (context.steerPending?.()) return skippedForSteer();
   host.starting.add(key);
   const dispatchKey = host.nextDispatchKey(sessionId, ownerId);
   host.dispatches.set(dispatchKey, {sessionId, ownerId, files: plan.jobs.flatMap(job => job.denial ? [] : job.grant.writes)});
@@ -115,7 +130,9 @@ export async function runAutoma(services: DispatchServices, args: AutomaArgs, co
     for (const id of released) await host.shelf.close(sessionId, id);
     if (!plan.jobs.length) return {text: [`Released ${released.join(', ') || 'nothing'}.`, note].filter(Boolean).join('\n'), isError: false};
     const name = (environment.actorName?.(ownerId) ?? ownerId.charAt(0).toUpperCase() + ownerId.slice(1));
-    const {startTool: _principalStep, reportSwarm, parentTurn: _parentTurn, autoReviewed: _autoReviewed, ...principal} = context;
+    // Once dispatched, workers finish independently of a later Steer to their parent.
+    const {startTool: _principalStep, reportSwarm, parentTurn: _parentTurn, autoReviewed: _autoReviewed,
+      steerPending: _parentSteer, subscribeInbox: _parentInbox, ...principal} = context;
     const parallel = args.parallel ?? plan.parallel ?? environment.maxParallel?.() ?? AUTOMA_DEFAULT_PARALLEL;
     // The ids were previewed above; taking them is synchronous, so they are the ones the model was told.
     const fresh = host.shelf.reserve(sessionId, ownerId, plan.jobs.filter(job => !job.job.continue).length, true);
@@ -142,7 +159,7 @@ export async function runAutoma(services: DispatchServices, args: AutomaArgs, co
     }
     const common: DispatchOptions = {
       ...(fork ? {fork} : {}),
-      jobs, parallel, swarmName: profile.name, signal, ...(args.continueAct && isDirector(ownerId) ? {continueAct: true} : {}),
+      jobs, parallel, compact: args.compact, swarmName: profile.name, signal, ...(args.continueAct && isDirector(ownerId) ? {continueAct: true} : {}),
       cwd, root: await realpath(cwd), sessionId, principal: ownerId, activityId, released,
       resolveModel: environment.resolveModel,
       script: !!services.registry()?.scriptEnabled,
@@ -165,6 +182,11 @@ export async function runAutoma(services: DispatchServices, args: AutomaArgs, co
       countRequest: category => environment.countRequest?.(context, category),
       ...(environment.charge ? {charge: (usage: ModelTurn['usage'], model: string, category?: 'fork') => environment.charge!(context, usage, model, category)} : {}),
     };
+    if (context.steerPending?.()) {
+      const skipped = skippedForSteer();
+      if (!released.length) return skipped;
+      return {text: 'Released ' + released.join(', ') + '. Jobs: ' + skipped.text, isError: true, disposition: 'skipped'};
+    }
     if (!background) {
       const result = await executeAutomaDispatch(common);
       const notes = [note, forkNote].filter(Boolean).join('\n');
@@ -196,10 +218,10 @@ export async function runAutoma(services: DispatchServices, args: AutomaArgs, co
 async function waitForBackground(board: BackgroundBoard, ids: readonly string[], context: ActorContext): Promise<ToolResult> {
   const {found, unknown, known} = board.find({sessionId: context.sessionId, ownerId: context.ownerId, activityId: context.activityId}, ids);
   if (unknown.length) return {text: waitUnknown(unknown, known), isError: true, disposition: 'denied'};
-  // Claimed first: their results come back here and are not sent as messages, even by the job that ends last.
-  board.claim(found.map(item => item.job));
-  try {await board.untilEnded(found.map(item => item.job), context.signal);}
-  catch (error) {board.unclaim(found); throw error;}
-  board.take(found);
-  return {text: [`Automa wait · ${found.map(item => item.job.id).join(', ')} ended`, ...found.map(item => item.job.block ?? ''), TRUST_LINE].join('\n\n'), isError: false};
+  const taken = await board.wait(found, context.signal);
+  const prior = found.filter(({job}) => !taken.has(job)).map(({job}) => `${job.id} (${job.status})`);
+  const header = prior.length ? `already delivered: ${prior.join(', ')}` : `${found.map(item => item.job.id).join(', ')} ended`;
+  const parts = [`Automa wait · ${header}`];
+  if (taken.size) parts.push(...[...taken].map(job => job.block ?? ''), TRUST_LINE);
+  return {text: parts.join('\n\n'), isError: false};
 }

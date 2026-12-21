@@ -18,6 +18,7 @@ import {UI as WebSearch} from './WebSearchTool/UI.js';
 import {UI as Actor} from './orchestration/ActorTool/UI.js';
 import {UI as CraftActor} from './orchestration/CraftActorTool/UI.js';
 import {UI as ReadActor} from './orchestration/ReadActorTool/UI.js';
+import {UI as Echoes} from './coordination/EchoesTool/UI.js';
 import {UI as ListActors} from './coordination/ListActorsTool/UI.js';
 import {UI as CancelActor} from './orchestration/CancelActorTool/UI.js';
 import {UI as SendMessage} from './coordination/SendMessageTool/UI.js';
@@ -30,7 +31,7 @@ import {UI as Mcp} from '../extensions/UI.js';
 
 export const toolUIs: Readonly<Record<string, ToolUI>> = {
   Read, Write, Edit, Glob, Grep, Skill, Script, Shell, ShellJob, AskUserQuestion, WebFetch, WebSearch, Actor, CraftActor, ReadActor,
-  ListActors, CancelActor, SendMessage, Plan, Reload, Automa,
+  Echoes, ListActors, CancelActor, SendMessage, Plan, Reload, Automa,
   _GitStatus: GitStatus, LoadTools, mcp: Mcp,
 };
 const lowercase = new Map(Object.entries(toolUIs).map(([name, ui]) => [name.toLowerCase(), ui]));

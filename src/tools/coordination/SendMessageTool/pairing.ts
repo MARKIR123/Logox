@@ -33,6 +33,7 @@ function incomingKey(message: Message) {
   const kind = message.role === 'user' ? inputKind(message) : undefined;
   if (message.notice || kind !== 'collaboration' && kind !== 'collaboration_interrupt' || isWakeBatch(message.text)) return;
   const peer = parsePeerEnvelope(message.text);
+  if (!peer.reply) return; // A progress update may have exactly the same text.
   return deliveryKey(message.ownerId, peer.from ?? message.source ?? '', peer.body);
 }
 const deliveryKey = (to: string, from: string, text: string) => JSON.stringify([to, from.toLowerCase(), text.trim()]);
@@ -73,6 +74,12 @@ export function pairSendMessages(messages: readonly Message[], activities: reado
     if (!isSend(message) || failed(message)) continue;
     const facts = sendFacts(message);
     if (!facts) continue;
+    // A consultation is self-contained: no AskBoard entry or incoming copy, even on replay.
+    const consultation = message.step?.facts?.consultation;
+    if (facts.type === 'ask' && consultation) {
+      pairs.set(message.id, {answered: true, answer: consultation.answer, reply: {from: facts.to, text: consultation.answer}});
+      continue;
+    }
     if (facts.type === 'withdraw') {
       for (const ask of open.filter(ask => ask.activityId === message.activityId && ask.from === facts.sender && ask.to === facts.to)) {
         pairs.set(ask.id, {...pairs.get(ask.id), withdrawn: true});
@@ -122,7 +129,7 @@ export function sendBoundary(prefix: readonly Message[]) {
     if (!pair || pair.withdrawn) continue;
     if (pair.reply) {
       if (pair.reply.incomingId) claimed.add(pair.reply.incomingId);
-      else missing.add(deliveryKey(m.ownerId, pair.reply.from, pair.reply.text));
+      else if (!m.step?.facts?.consultation) missing.add(deliveryKey(m.ownerId, pair.reply.from, pair.reply.text));
     } else if (pair.answered === false) {
       const {sender, to} = sendFacts(m)!;
       questions.add(JSON.stringify([sender, to]));
@@ -138,7 +145,7 @@ export function sendBoundary(prefix: readonly Message[]) {
     if (missing.size && m.role === 'user' && missing.has(incomingKey(m) ?? '')) return true;
     if (!isSend(m) || failed(m)) return false;
     const facts = sendFacts(m);
-    if (!facts || facts.type === 'inform') return false;
+    if (!facts || facts.type === 'inform' || m.step?.facts?.consultation) return false;
     const {sender, to, text, type} = facts;
     if (type === 'withdraw') return withdrawals.has(JSON.stringify([sender, to, m.activityId]));
     return questions.has(JSON.stringify([to, sender])) ||

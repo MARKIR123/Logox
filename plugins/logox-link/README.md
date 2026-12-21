@@ -13,6 +13,19 @@ npm --prefix plugins/logox-link run enable
 
 第二条命令将插件打包到 `~/.logox/terminal-extensions/logox-link.mjs`。它和 Logox 拥有相同的系统访问权限。请先检查你安装的代码。日常启动和构建不会改写已安装的文件。需要本机有可用的 Orca CLI，无须在 Orca 里另装扩展。
 
+## 查看报告（无需配对）
+
+在 Orca 中打开本次 Logox 会话。输入 `/orca reports` 可手动刷新。报告出现在当前会话时间线，标有「Orca」与派工回执中的模型、同项目在线终端的 Agent 标识或终端短号。报告不会自动发给模型、启动工具或回复对方。无需先连接顾问，断开配对也不会关闭这项查看功能。
+
+恢复会话或收到相关命令回执时，插件按需调用 `orca orchestration check --all --full --json`。它只查询当前绑定 Run 的近期消息，不标记已读，不定时轮询。仅显示本会话中能核对来源的两类消息：
+
+- `worker_done`：必须能对上 `worker-start --json` 的 Run、派工号、任务号和工作终端。后台派工须能把 ShellJob 回执关联回启动命令。
+- `status`：回信的线程号必须是本会话 `send --to term_… --type question --json` 的消息号，且发件终端与收件目标一致。支持直接调用和 PowerShell 按终端列表逐一提问。
+
+只读查询失败、切换了绑定 Run、超出 Orca 近期记录范围、包装脚本无法识别或关键回执被裁剪时，可能找不到报告。待对方回复后再用 `/orca reports` 刷新。同一消息编号不会反复插入时间线。
+
+## 接收协作请求（需配对）
+
 1. 在 Orca 中启动 `logox`，已有支持重载的会话直接输入 `/reload`。普通终端不会出现 Orca 命令。
 2. 输入 `/orca`，列表只显示同项目在线且被 Orca 识别为 Agent 的其他终端。用方向键选中可信终端，核对编号后按 Enter，按 Esc 取消。若对方的 Logox 未被识别，可用 `/orca connect <对方终端编号>` 手动连接，仍会检查双方在线且属于同一项目。本端无需 Agent 标识。首次连接前不会监听消息。
 3. 连接后输入 `/orca` 查看状态。对方从自己的终端发送问题，用实际编号替换占位符。

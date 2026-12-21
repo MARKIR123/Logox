@@ -150,6 +150,30 @@ async function board(extra: Partial<ConstructorParameters<typeof PlanBoard>[0]> 
   return {cwd, notices, make, file: (id: string) => join(cwd, '.logox', 'plans', id + '.md'), async close() {await rm(cwd, {recursive: true, force: true, maxRetries: 50, retryDelay: 50});}};
 }
 
+test('a closed plan points to its actual evidence file only while the disk matches', async () => {
+  const f = await board();
+  try {
+    const plans = f.make();
+    const result = await plans.apply([
+      {op: 'create', title: 'Theme', nodes: [{title: 'Check'}]},
+      {op: 'accept', id: '1', evidence: ['249 checks passed']}, {op: 'close'},
+    ], 'logox', {root: 'R'});
+    assert.ok(result.ok);
+    const body = await readFile(f.file('p1'), 'utf8');
+    const file = f.file('custom-p1');
+    await writeFile(file, body); await rm(f.file('p1'));
+    const resumed = f.make(); await resumed.load();
+    const plan = resumed.peek()!;
+    assert.equal(await resumed.evidencePath(plan), '.logox/plans/custom-p1.md');
+    await writeFile(file, body.replace('249 checks passed', 'unchecked'));
+    assert.equal(await resumed.evidencePath(plan), undefined);
+    await writeFile(file, body.replace('session:s1', 'session:other'));
+    assert.equal(await resumed.evidencePath(plan), undefined);
+    await rm(file);
+    assert.equal(await resumed.evidencePath(plan), undefined);
+  } finally {await f.close();}
+});
+
 test('the board writes the file atomically after every change and a new board of the session loads it back', async () => {
   const f = await board();
   try {

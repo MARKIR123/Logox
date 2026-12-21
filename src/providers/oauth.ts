@@ -15,6 +15,22 @@ export interface OAuthSession {
   cancel(): void;
 }
 
+// Only inspect the token exchange response from the issuer. This fingerprint is a local
+// re-login consistency check, never a source of authorization or a display name.
+export function oauthPrincipal(idToken: unknown, accessToken: string): string | undefined {
+  for (const token of [idToken, accessToken]) {
+    if (typeof token !== 'string') continue;
+    try {
+      const payload = JSON.parse(Buffer.from(token.split('.')[1]!, 'base64url').toString('utf8'));
+      const auth = payload?.['https://api.openai.com/auth'];
+      const user = auth?.chatgpt_user_id ?? payload?.sub;
+      if (typeof user !== 'string' || !user) continue;
+      return createHash('sha256').update(JSON.stringify([user, auth?.chatgpt_account_id])).digest('hex');
+    } catch { /* Opaque token: require a new, separately selected profile. */ }
+  }
+  return undefined;
+}
+
 const DYNAMIC_CLIENT_ID = 'dynamic_agent_client';
 const AGENT_NAME_HINT = 'LOGOX';
 const AUTHORIZE_URL = 'https://auth.openai.com/api/accounts/authorize';
@@ -202,6 +218,7 @@ export async function startOpenAiOAuth(
 
         return {
           access_token: accessToken,
+          principal: oauthPrincipal(data.id_token, accessToken),
           ...(refreshToken ? {refresh_token: refreshToken} : {}),
           expires_at: Date.now() + expiresIn * 1000,
           account_id: clientId,

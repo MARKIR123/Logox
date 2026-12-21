@@ -40,14 +40,21 @@ export interface ItemMarks {readonly tier: 1 | 2 | 3 | 4; readonly vision: boole
 /** An edit of one model's marks made in a picker: set the tier, set the vision mark, or return to the derived values. */
 export type MarkChange = {readonly tier: 1 | 2 | 3 | 4} | {readonly vision: boolean} | {readonly clear: true};
 export interface CommandToggle {readonly id: string; readonly label?: string | undefined; readonly enabled: boolean; readonly value?: string | undefined; readonly options?: readonly string[] | undefined}
+/** Public snapshot: browsing a provider does not change the session binding. */
+export interface ProviderRow {
+  readonly kind: 'provider'; readonly name: string; readonly current: boolean;
+  readonly baseUrl: string; readonly status: string;
+  readonly auth?: string; readonly account?: boolean; readonly checkedAt?: number; readonly lastError?: string;
+  readonly state?: 'idle' | 'busy' | 'ok' | 'error'; readonly currentModel?: string;
+  readonly models: readonly {readonly id?: string; readonly current?: boolean; readonly name: string; readonly window: string; readonly thinking: string; readonly marks: string; readonly offline: boolean}[];
+}
 /** Structured page row. Producers choose the kind; the renderer wraps words with a hanging indent and draws rules to the page width. */
 export type TabRow =
   | {readonly kind: 'heading'; readonly text: string}
   | {readonly kind: 'field'; readonly label: string; readonly value: string; readonly tone?: 'muted' | undefined}
   | {readonly kind: 'text'; readonly text: string; readonly tone?: 'muted' | undefined; readonly indent?: number | undefined}
   | {readonly kind: 'rule'; readonly title?: string | undefined}
-  /** A strip of sibling choices (the providers page): the active one is selected like a tab; keyboard moves it. */
-  | {readonly kind: 'tabs'; readonly labels: readonly string[]; readonly active: number}
+  | ProviderRow
   | {readonly kind: 'blank'};
 export type TabLine = string | TabRow;
 /** One permission rule as the /permissions page shows it. */

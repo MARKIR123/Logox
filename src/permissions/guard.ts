@@ -9,6 +9,7 @@ import type {ModelMessage, ModelTurn, Provider} from '../runtime/messages.js';
 import {PermissionEngine, type PermissionTarget} from './engine.js';
 import {suggestRule} from './suggest.js';
 import {inputKind} from '../runtime/provenance.js';
+import {untilSteer} from '../runtime/steer.js';
 import type {TabRow} from '../runtime/command-surface.js';
 import {row, rowText} from '../commands/tab-rows.js';
 
@@ -154,6 +155,17 @@ export class PermissionGuard {
   }
   /** Like `authorize`, and also returns the note the user gave when denying and, for an automatic denial, what the actor should do instead. */
   async authorizeDetailed(target: PermissionTarget, args: Arguments, context: ActorContext): Promise<{allowed: true; reason?: never; note?: never; advice?: never} | ({allowed: false; advice?: string} & Denial)> {
+    // Only a pending authorization yields. Don't cancel the activity, remember a denial,
+    // or release a stale operation if approval and Steer arrive together.
+    const pending = untilSteer(context);
+    try {
+      return await this.decide(target, args, {...context, signal: pending.signal});
+    } catch (error) {
+      if (context.signal.aborted || !context.steerPending?.()) throw error;
+      return {allowed: false, source: 'failure', reason: 'Approval superseded by Steer.'};
+    } finally {pending.dispose();}
+  }
+  private async decide(target: PermissionTarget, args: Arguments, context: ActorContext) {
     const key = this.fingerprint(context, target, args);
     let counted = false;
     const deny = (source: Denial['source'], reason: string, note?: string, advice?: string) => ({allowed: false as const, source, reason, ...(note ? {note} : {}), ...(advice ? {advice} : {})});
@@ -163,7 +175,7 @@ export class PermissionGuard {
       const evaluation = this.engine.evaluate(target, context.sessionId);
       if (evaluation.decision === 'deny') {this.record(context, target, 'deny', 'rule', evaluation.reason); return deny('rule', evaluation.reason);}
       if (this.denied.has(key)) {this.record(context, target, 'deny', 'user', 'The user already denied this operation and authorization is unchanged.'); return deny('user', 'The user previously denied this action and permissions have not changed.', this.denied.get(key));}
-      if (evaluation.decision === 'allow') {this.record(context, target, 'allow', 'rule', evaluation.reason); return {allowed: true};}
+      if (evaluation.decision === 'allow') {this.record(context, target, 'allow', 'rule', evaluation.reason); return {allowed: true as const};}
       if (!counted) {counted = true; this.approvals++;}
       let reason = evaluation.reason, source: PermissionRecord['source'] = 'rule';
       if (evaluation.decision === 'review') {
@@ -190,7 +202,7 @@ export class PermissionGuard {
         if (policy !== this.policy(context.sessionId)) continue;
         if (verdict?.decision === 'allow') {
           this.settle(context).consecutive = 0;
-          this.record(context, target, 'allow', 'model', verdict.reason); context.autoReviewed?.({decision: 'approved', reason: verdict.reason}); return {allowed: true};
+          this.record(context, target, 'allow', 'model', verdict.reason); context.autoReviewed?.({decision: 'approved', reason: verdict.reason}); return {allowed: true as const};
         }
         // A block, an unreachable service and an unconfirmable verdict all fail closed; the human only hears of it once the actor's denial limits are reached.
         const unconfirmed = /^(invalid verdict|incomplete turn)/.test(failure);
@@ -211,8 +223,8 @@ export class PermissionGuard {
       const prompt = {kind: 'permission' as const, title: (context.via ? context.via.label + ': allow ' : 'Allow ') + target.tool + '?', tool: target.tool, arguments: args, reason,
         mode: this.engine.mode, ...suggestion ? {suggestion} : {}};
       this.asked++;
-      const answer: PermissionAnswer = context.askPermission ? await context.askPermission(prompt)
-        : {decision: await context.permission(prompt) ? 'allow_once' : 'deny'};
+      const answer: PermissionAnswer = context.askPermission ? await context.askPermission(prompt, context.signal)
+        : {decision: await context.permission(prompt, context.signal) ? 'allow_once' : 'deny'};
       context.signal.throwIfAborted();
       let granted = '';
       if (suggestion && (answer.decision === 'allow_session' || (answer.decision === 'allow_project' && !suggestion.sessionOnly))) {
@@ -232,7 +244,7 @@ export class PermissionGuard {
         return deny('user', 'The approval request was denied.', note);
       }
       if (evaluation.decision === 'review') this.settle(context).consecutive = 0;
-      this.record(context, target, 'allow', 'user', (granted ? 'Allowed' : 'Allowed once') + ': ' + reason + granted); return {allowed: true};
+      this.record(context, target, 'allow', 'user', (granted ? 'Allowed' : 'Allowed once') + ': ' + reason + granted); return {allowed: true as const};
     }
   }
 }

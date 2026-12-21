@@ -85,6 +85,12 @@ export class TaskModels {
   idleSelection(ownerId: string): TaskModelSelection {
     return selectionSchema.parse(this.configured(ownerId) ?? this.options.registry.selection());
   }
+  /** Resolve the next binding without replacing a real task scope or writing a checkpoint. */
+  consultation(ownerId: string) {
+    const selection = this.idleSelection(ownerId);
+    const provider = this.options.registry.candidate(selection.provider, selection.model, selection.effort).provider();
+    return {model: selection.provider + '/' + selection.model, provider: this.options.provider?.(selection, provider) ?? provider};
+  }
   private configured(ownerId: string): TaskModelSelection | undefined {
     let configured = isDirector(ownerId) ? undefined : this.options.defaultModel(ownerId);
     // A binding may name a provider or a template that is not set up yet (it keeps its binding); only an unknown name (e.g. a deleted custom provider) falls back.

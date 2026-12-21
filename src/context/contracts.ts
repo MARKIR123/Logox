@@ -16,10 +16,10 @@ export const roundSchema = z.strictObject({
   delivery: taskDeliverySchema.optional(),
 });
 export type RoundRecord = z.infer<typeof roundSchema>;
-/** One file re-attached by a fold: its path, the SHA-256 of the whole file at that moment, how many of its `total` lines `text` shows, and the numbered text itself. */
+/** File evidence frozen at a fold: full disk hash, line counts and rendered text. A location without an excerpt has shown = 0. */
 export const restoredFileSchema = z.strictObject({
   path: z.string().min(1), hash: z.string().regex(/^[a-f0-9]{64}$/),
-  shown: z.number().int().positive(), total: z.number().int().positive(), text: z.string().min(1),
+  shown: z.number().int().nonnegative(), total: z.number().int().positive(), text: z.string().min(1),
 });
 export type RestoredFile = z.infer<typeof restoredFileSchema>;
 export const contextStateSchema = z.strictObject({
@@ -58,6 +58,8 @@ export const pendingFoldSchema = z.strictObject({
   touchedAt: z.number(), stagedAt: z.number(),
   sourceLength: z.number().int().nonnegative(), sourceHash: z.string(),
   previous: contextStateSchema.optional(), appliedAt: z.number().optional(),
+  /** A manual Keep or Restore protects the next round, not all future cold starts. */
+  protectedLength: z.number().int().nonnegative().optional(),
 });
 export type PendingFold = z.infer<typeof pendingFoldSchema>;
 /** What happened to a pending fold; the application keeps the harvest notice in step. */

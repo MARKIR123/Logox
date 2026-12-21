@@ -2,6 +2,7 @@ node_modules/
 .npm-cache/
 dist/
 coverage/
+/assets/promo/
 evals/results/
 *.tsbuildinfo
 .env
@@ -17,6 +18,10 @@ evals/results/
 /docs/development/
 /docs/superpowers/
 /docs/PROJECT-REPORT.md
+# Offline design studies that depend on the local research tree.
+/scripts/atelier/
+/scripts/lighting-studio.html
+/scripts/lighting/
 /.superpowers/
 /.playwright-mcp/
 __pycache__/

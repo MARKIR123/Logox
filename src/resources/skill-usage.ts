@@ -2,16 +2,24 @@ import {mkdir, readFile, realpath} from 'node:fs/promises';
 import {basename, dirname, join, resolve, relative, isAbsolute} from 'node:path';
 import {z} from 'zod';
 import {StateFile} from '../config/model-preferences.js';
+import {skillRevision} from './skill-provenance.js';
 import type {SkillResource} from './manager.js';
 import {forbiddenPath, metadata} from './skill-archive.js';
 
 const entrySchema = z.strictObject({count: z.number().int().nonnegative(), lastUsedAt: z.number().nonnegative(), lastUsedDay: z.string()});
-/** The curator's record of a skill: when it was archived (absent while it is live) and how many times it was restored. */
-const archiveSchema = z.strictObject({archivedAt: z.number().nonnegative().optional(), restores: z.number().int().nonnegative()});
+/**
+ * The curator's record of a skill: when it was archived (absent while it is live), how many times it was restored, and `retiredAt` when the
+ * person retired it in `/skills` (only an explicit `/skills` restore brings such a skill back; cleared by that restore).
+ */
+const archiveSchema = z.strictObject({archivedAt: z.number().nonnegative().optional(), restores: z.number().int().nonnegative(), retiredAt: z.number().nonnegative().optional()});
 /** `seen` is the day a skill's idle clock started (first seen, or last restored); `archive` is the curator's record; `sessions` records distinct session IDs that loaded or patched a skill. Older files without them read as empty. */
+const revisionSchema = z.string().regex(/^[a-f0-9]{64}$/);
 const activation = z.strictObject({sessionId: z.string(), activityId: z.string(), actorId: z.string().min(1).optional(),
-  name: z.string().min(1), time: z.number().nonnegative()});
+  name: z.string().min(1), time: z.number().nonnegative(), source: z.enum(['built-in', 'user', 'project']).optional(),
+  revisions: z.array(z.union([z.literal('unknown'), revisionSchema])).optional(),
+  completeRevisions: z.array(revisionSchema).optional()});
 export const usageSchema = z.strictObject({activations: z.record(z.string(), activation).default({}), version: z.literal(1), activeDays: z.array(z.string()).default([]), skills: z.record(z.string(), entrySchema).default({}),
+  builtIn: z.record(z.string(), entrySchema).optional(),
   seen: z.record(z.string(), z.string()).default({}), archive: z.record(z.string(), archiveSchema).default({}),
   sessions: z.record(z.string(), z.array(z.string())).default({})});
 export type SkillArchiveRecord = z.infer<typeof archiveSchema>;
@@ -29,6 +37,10 @@ export interface SkillUsageOptions {
   readonly now?: () => number;
   /** Receives a failed write; the tool call never sees it. */
   readonly onError?: (error: unknown) => void;
+}
+type Source = NonNullable<SkillResource['source']>;
+function sourceOf(skill: SkillResource, dirs: {user: string; project: string}): Source {
+  return skill.source ?? (!inside(dirs.user, skill.path) && inside(dirs.project, skill.path) ? 'project' : 'user');
 }
 const keepDays = 400;
 const keepSessions = 20;
@@ -88,17 +100,16 @@ export class SkillUsage {
     this.enqueue(this.userFile, current => ({...current, activeDays: withDay(current.activeDays, day)}));
   }
   /** Called with the canonical path of a file a `Read` returned successfully; counts it when it is a skill, once per activity. */
-  read(path: string, context: SkillReadContext): void {
-    const task: Promise<void> = this.count(path, context).catch(error => this.fail(error)).then(() => {this.counting.delete(task);});
+  read(path: string, context: SkillReadContext, evidence: string | Buffer = 'unknown', loaded?: SkillResource,
+    complete = loaded !== undefined && typeof evidence === 'string'): void {
+    // Skill and method loads supply the resolved resource and digest. Read supplies bytes and the actual page extent.
+    const task: Promise<void> = this.count(path, context, evidence, complete, loaded ?? this.options.resources.skillAt(path)).catch(error => this.fail(error)).then(() => {this.counting.delete(task);});
     this.counting.add(task);
   }
-  private async resolveSkill(path: string, dirs: {user: string; project: string}): Promise<{name: string; scope: SkillScope} | undefined> {
-    const at = await realpath(path).catch(() => resolve(path));
-    const loaded = this.options.resources.skillAt(path) ?? this.options.resources.skillAt(at);
-    if (loaded) {
-      const loadedAt = resolve(loaded.path);
-      return {name: loaded.name, scope: !inside(dirs.user, loadedAt) && inside(dirs.project, loadedAt) ? 'project' : 'user'};
-    }
+  private async resolveSkill(path: string, dirs: {user: string; project: string}, evidence: string | Buffer, loaded?: SkillResource): Promise<{name: string; source: Source} | undefined> {
+    if (loaded) return {name: loaded.name, source: sourceOf(loaded, dirs)};
+    // Tools pass the canonical path and actual bytes; never reopen a changed file for those reads.
+    const at = Buffer.isBuffer(evidence) ? path : await realpath(path).catch(() => resolve(path));
     const scope: SkillScope | undefined = !inside(dirs.user, at) && inside(dirs.project, at) ? 'project' : inside(dirs.user, at) ? 'user' : undefined;
     if (!scope) return undefined;
     const segments = relative(dirs[scope], at).split(/[\\/]/);
@@ -106,30 +117,42 @@ export class SkillUsage {
     const file = basename(at);
     if (!file.toLowerCase().endsWith('.md') || file.toLowerCase() === 'agent.md') return undefined;
     let raw: string;
-    try {raw = await readFile(at, 'utf8');} catch {return undefined;}
+    try {raw = Buffer.isBuffer(evidence) ? evidence.toString('utf8') : await readFile(at, 'utf8');} catch {return undefined;}
     const meta = metadata(raw);
     const rawName = meta.fields.name || (file.toLowerCase() === 'skill.md' ? basename(dirname(at)) : file.slice(0, -3));
     const name = rawName.toLowerCase();
-    return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name) ? {name, scope} : undefined;
+    return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name) ? {name, source: scope} : undefined;
   }
-  private async count(path: string, context: SkillReadContext): Promise<void> {
-    const dirs = await this.scopes();
-    const skill = await this.resolveSkill(path, dirs);
+  private async count(path: string, context: SkillReadContext, evidence: string | Buffer, complete: boolean, loaded?: SkillResource): Promise<void> {
+    const skill = await this.resolveSkill(path, await this.scopes(), evidence, loaded);
     if (!skill) return;
-    const id = JSON.stringify([context.sessionId, context.activityId, context.actorId, skill.scope, skill.name]);
-    if (this.counted.has(id)) return;
-    this.counted.add(id);
+    const {name, source} = skill;
+    const revision = typeof evidence === 'string' ? evidence : skillRevision(evidence);
+    const id = JSON.stringify([context.sessionId, context.activityId, context.actorId, source, name]);
+    const delivered = complete && source === 'project' && revision !== 'unknown';
+    const key = id + revision + (delivered ? ':complete' : '');
+    if (this.counted.has(key)) return;
+    this.counted.add(key);
     const time = this.now(), day = dayOf(time);
-    this.enqueue(skill.scope === 'user' ? this.userFile : this.projectFile, current => {
-      if (Object.hasOwn(current.activations, id)) return current;
-      const before = current.skills[skill.name];
-      current.activations[id] = {sessionId: context.sessionId, activityId: context.activityId, name: skill.name, time,
+    this.enqueue(source === 'project' ? this.projectFile : this.userFile, current => {
+      const prior = current.activations[id];
+      if (prior) {
+        // A modified skill read again is evidence for both versions, not another activity.
+        const revisions = prior.revisions ?? ['unknown'];
+        if (!revisions.includes(revision)) prior.revisions = [...revisions, revision];
+        if (delivered && !prior.completeRevisions?.includes(revision)) (prior.completeRevisions ??= []).push(revision);
+        return current;
+      }
+      current.activations[id] = {sessionId: context.sessionId, activityId: context.activityId, name, time, source, revisions: [revision], ...(delivered ? {completeRevisions: [revision]} : {}),
         ...(context.actorId ? {actorId: context.actorId} : {})};
-      return {...current, ...(skill.scope === 'user' ? {activeDays: withDay(current.activeDays, day)} : {}),
-        skills: {...current.skills, [skill.name]: {count: (before?.count ?? 0) + 1, lastUsedAt: time, lastUsedDay: day}},
-        sessions: {...current.sessions, [skill.name]: withSession(current.sessions[skill.name], context.sessionId)}};
+      if (source !== 'project') current.activeDays = withDay(current.activeDays, day);
+      const totals = source === 'built-in' ? (current.builtIn ??= {}) : current.skills;
+      totals[name] = {count: (totals[name]?.count ?? 0) + 1, lastUsedAt: time, lastUsedDay: day};
+      // Only editable skills participate in the curator's reuse history.
+      if (source !== 'built-in') current.sessions[name] = withSession(current.sessions[name], context.sessionId);
+      return current;
     });
-    if (skill.scope === 'project') this.recordDay();
+    if (source === 'project') this.recordDay();
   }
   /** Resolves once every write queued so far has finished. */
   async idle(): Promise<void> {
@@ -140,8 +163,7 @@ export class SkillUsage {
     const [stored, dirs] = await Promise.all([this.usage(), this.scopes()]);
     const result: Record<string, SkillUsageEntry> = {};
     for (const skill of skills) {
-      const at = resolve(skill.path);
-      const entry = (!inside(dirs.user, at) && inside(dirs.project, at) ? stored.project : stored.user)[skill.name];
+      const entry = stored[sourceOf(skill, dirs)][skill.name];
       if (entry) result[skill.name] = entry;
     }
     return result;
@@ -155,13 +177,20 @@ export class SkillUsage {
   async sessionsFor(scope: SkillScope, name: string): Promise<readonly string[]> {
     return (await this.usage()).sessions[scope][name] ?? [];
   }
+  /** A full delivery of these bytes, not evidence that the recipient followed the method. */
+  async projectDeliveries(name: string, revision: string): Promise<readonly string[]> {
+    await this.idle();
+    const rows = Object.values((await this.projectFile.read())?.activations ?? {});
+    return [...new Set(rows.filter(row => row.source === 'project' && row.name === name && row.sessionId &&
+      row.completeRevisions?.includes(revision)).map(row => row.sessionId))];
+  }
   /** Both scopes as stored; only the user file carries the active days. */
-  async usage(): Promise<{activeDays: readonly string[]; user: Readonly<Record<string, SkillUsageEntry>>; project: Readonly<Record<string, SkillUsageEntry>>;
+  async usage(): Promise<{'built-in': Readonly<Record<string, SkillUsageEntry>>; activeDays: readonly string[]; user: Readonly<Record<string, SkillUsageEntry>>; project: Readonly<Record<string, SkillUsageEntry>>;
     seen: Readonly<Record<SkillScope, Readonly<Record<string, string>>>>; archive: Readonly<Record<SkillScope, Readonly<Record<string, SkillArchiveRecord>>>>;
     sessions: Readonly<Record<SkillScope, Readonly<Record<string, readonly string[]>>>>}> {
     await this.idle();
     const [user, project] = await Promise.all([this.userFile.read(), this.projectFile.read()]);
-    return {activeDays: user?.activeDays ?? [], user: user?.skills ?? {}, project: project?.skills ?? {},
+    return {'built-in': user?.builtIn ?? {}, activeDays: user?.activeDays ?? [], user: user?.skills ?? {}, project: project?.skills ?? {},
       seen: {user: user?.seen ?? {}, project: project?.seen ?? {}}, archive: {user: user?.archive ?? {}, project: project?.archive ?? {}},
       sessions: {user: user?.sessions ?? {}, project: project?.sessions ?? {}}};
   }

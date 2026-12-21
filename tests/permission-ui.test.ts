@@ -120,22 +120,40 @@ test('/permissions 页：模式草稿标 unsaved，Enter 才保存；说明随�
   assert.equal(press(page, initialPermissionsUi, '', {return: true}).action, undefined, '没有草稿时 Enter 不保存');
 });
 
+test('permission navigation moves without creating or deleting a rule; letters in a text field remain literal', () => {
+  const page = data();
+  const mixed = {...page, rules: [page.rules[1]!, page.rules[0]!, page.rules[2]!]};
+  assert.equal(selectedRule(mixed, press(mixed, initialPermissionsUi, 's').ui)?.id, 'p2', 'Down follows the next visible row within project');
+  const next = press(page, initialPermissionsUi, 'd');
+  assert.match(flat(permissionsView(page, next.ui, 34).rows), /creative\s+unsaved/);
+  assert.equal(next.ui.draftMode, 'creative');
+  assert.equal(next.ui.confirmDelete, undefined);
+  const previous = press(page, next.ui, 'a');
+  assert.equal(previous.ui.form, undefined);
+  const down = press(page, previous.ui, 's').ui;
+  assert.equal(selectedRule(page, down)?.id, 'p1');
+  const form = press(page, down, 'n').ui;
+  const typed = typeText(page, press(page, form, 's').ui, 'wasd');
+  assert.equal(typed.form?.tool, 'wasd');
+  assert.match(flat(permissionsView(page, press(page, down, 'x').ui, 34).rows), /Delete this rule\? y \/ n/);
+});
+
 test('/permissions 页：删除需要内联确认，y 才执行，其他键取消', () => {
   const page = data();
   const down = press(page, initialPermissionsUi, '', {downArrow: true}).ui;
   assert.equal(selectedRule(page, down)!.id, 'p1');
-  const asked = press(page, down, 'd').ui;
+  const asked = press(page, down, 'x').ui;
   assert.equal(asked.confirmDelete, 'p1');
   assert.match(flat(permissionsView(page, asked, 100).rows), /Delete this rule\? y \/ n/);
   assert.equal(press(page, asked, 'x').action, undefined); assert.equal(press(page, asked, 'x').ui.confirmDelete, undefined);
   assert.equal(press(page, asked, 'y').action, 'delete_rule:p1');
   assert.equal(press(page, down, '', {delete: true}).ui.confirmDelete, 'p1', 'Del 键同样触发');
-  assert.equal(press(data({rules: []}), initialPermissionsUi, 'd').ui.confirmDelete, undefined);
+  assert.equal(press(data({rules: []}), initialPermissionsUi, 'x').ui.confirmDelete, undefined);
 });
 
 test('/permissions 页：新增规则表单校验字段并产出 add_rule 动作', () => {
   const page = data();
-  let ui = press(page, initialPermissionsUi, 'a').ui;
+  let ui = press(page, initialPermissionsUi, 'n').ui;
   assert.ok(ui.form);
   let step = press(page, ui, '', {return: true});
   assert.match(step.ui.form!.error, /Tool is required/); assert.equal(step.action, undefined);
@@ -150,7 +168,7 @@ test('/permissions 页：新增规则表单校验字段并产出 add_rule 动作
   step = press(page, ui, '', {return: true});
   assert.equal(step.action, 'add_rule:' + JSON.stringify({scope: 'user', decision: 'ask', tool: 'shell', pattern: 'npm run build'}));
   assert.equal(step.ui.form, undefined);
-  assert.equal(press(page, press(page, initialPermissionsUi, 'a').ui, '', {escape: true}).ui.form, undefined);
+  assert.equal(press(page, press(page, initialPermissionsUi, 'n').ui, '', {escape: true}).ui.form, undefined);
 });
 
 test('approval purpose: the description argument leads, otherwise Tool · target', () => {

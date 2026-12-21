@@ -1,4 +1,6 @@
 import {AuthStorage} from './auth.js';
+import type {AccountAction, AccountView} from './account-view.js';
+import type {SessionAccount} from './session-account.js';
 import {startOpenAiOAuth, type OAuthSession} from './oauth.js';
 import {createHttpTransport} from './transport.js';
 import {formatDetailedError} from './error-format.js';
@@ -36,7 +38,8 @@ export type CustomProviderKind = 'openai_compat' | 'anthropic';
 export interface LoginState {
   wizard?: LocalWizardView | undefined;
   collapsed?: boolean | undefined;
-  phase: 'wizard' | 'oauth';
+  phase: 'wizard' | 'oauth' | 'accounts';
+  accounts?: AccountView;
   provider: string;
   oauthUrl?: string | undefined;
   userCode?: string | undefined;
@@ -52,6 +55,53 @@ export class LoginFlow {
   private oauthGeneration = 0;
   private oauthAbort: AbortController | undefined;
   private wizardSequence = 0;
+  private accountDone: ((result: 'use' | 'models' | 'delete' | 'back' | 'closed') => void) | undefined;
+  private pendingAction: Promise<void> | undefined;
+  private showAccounts(error = '') {
+    if (this.accountDone && this.accounts) this.publish({phase: 'accounts', provider: 'openai-auth', error, accounts: {...this.accounts.view(), locked: this.tasksRunning()}});
+  }
+  private finishAccounts(result: 'use' | 'models' | 'delete' | 'back' | 'closed') {
+    const done = this.accountDone;
+    this.accountDone = undefined;
+    this.publish(null);
+    done?.(result);
+  }
+  async chooseAccount(): Promise<'use' | 'models' | 'delete' | 'back' | 'closed'> {
+    if (!this.accounts) throw new Error('Account selection unavailable');
+    await this.accounts.refresh();
+    if (this.state || this.accountDone || this.closed) return 'closed';
+    return new Promise(resolve => {this.accountDone = resolve; this.showAccounts();});
+  }
+  private closed = false;
+  accountAction(action: AccountAction): Promise<void> {
+    if (this.state?.phase !== 'accounts' || this.state.accounts?.busy || !this.accounts || this.closed) return Promise.resolve();
+    const accounts = this.accounts;
+    if (this.tasksRunning() && ['models', 'delete', 'logout', 'reauth'].includes(action.kind)) {
+      this.showAccounts('Wait for running tasks before managing sign-ins.'); return Promise.resolve();
+    }
+    if (action.kind === 'models' || action.kind === 'delete') {this.finishAccounts(action.kind); return Promise.resolve();}
+    this.publish({...this.state, accounts: {...accounts.view(), locked: this.tasksRunning(), busy: true}, error: ''});
+    const done = this.accountDone;
+    this.pendingAction = (async () => {
+      let error = '';
+      try {
+        switch (action.kind) {
+          case 'add': case 'reauth': {
+            const succeeded = await this.startOAuth(action.kind === 'add' ? 'add' : 'reauth', action.kind === 'reauth' ? action.id : undefined);
+            if (!succeeded && this.state?.phase === 'oauth') error = this.state.error;
+            break;
+          }
+          case 'use': await accounts.select(action.id); this.finishAccounts('use'); return;
+          case 'default': await this.auth.setDefaultOAuthProfile(action.id); break;
+          case 'rename': await this.auth.renameOAuthProfile(action.id, action.label); break;
+          case 'logout': await this.auth.removeOAuthProfile(action.id); break;
+        }
+      } catch {error = 'Account update failed. Check the account and retry.';}
+      try {await accounts.refresh();} catch {error = 'Unable to reload accounts.';}
+      if (done === this.accountDone && (this.state?.phase !== 'accounts' || this.state.accounts?.busy)) this.showAccounts(error);
+    })();
+    return this.pendingAction;
+  }
   private wizardBatch: {questions: readonly WizardQuestion[]; index: number;
     answers: (WizardDraft | undefined)[]; drafts: (WizardDraft | undefined)[];
     resolve: (answers: readonly WizardAnswer[] | null) => void} | undefined;
@@ -61,6 +111,10 @@ export class LoginFlow {
     (await this.askBatch([question]))?.[0] ?? {status: 'cancelled'};
   /** Esc on the open form: the wizard goes back one page (it closes only when that page was its first). */
   back = (): void => {
+    if (this.accountDone && this.state?.phase === 'accounts') {
+      if (!this.state.accounts?.busy) this.finishAccounts('back');
+      return;
+    }
     const batch = this.wizardBatch;
     if (batch) {this.wizardBatch = undefined; this.publish(null); batch.resolve(null);} else this.cancel();
   };
@@ -103,27 +157,29 @@ export class LoginFlow {
     if (this.state?.phase === 'wizard') this.publish({...this.state, collapsed: !this.state.collapsed});
   };
   /** Starts the browser sign-in of an account provider (`startOAuth`); resolves when it finished or was cancelled. A failure is published as `error` (and surfaced by the host) before the flow closes. */
-  async browserLogin(provider: string): Promise<'done' | 'cancelled'> {
+  async browserLogin(provider: string, preserveModel = false): Promise<'done' | 'cancelled'> {
     if (this.state || this.wizardBatch) throw new Error('Login already in progress. Complete or cancel first.');
     this.publish({phase: 'oauth', provider, error: ''});
     const generation = this.oauthGeneration + 1;
-    const succeeded = await this.startOAuth();
+    const succeeded = await this.startOAuth('initial', undefined, preserveModel);
     if (!succeeded && generation === this.oauthGeneration && this.getSnapshot()?.phase === 'oauth') this.cancel();
     return succeeded ? 'done' : 'cancelled';
   }
 
   constructor(
     private readonly auth: AuthStorage,
-    private readonly onSaved: (provider: string) => unknown,
+    private readonly onSaved: (provider: string, preserveModel: boolean) => unknown,
     private readonly fetcher: typeof fetch = createHttpTransport().fetch,
     private readonly oauthStart: typeof startOpenAiOAuth = startOpenAiOAuth,
+    readonly accounts?: SessionAccount,
+    private readonly tasksRunning: () => boolean = () => false,
   ) {}
 
   getSnapshot = (): LoginState | null => this.state;
   subscribe = (listener: () => void): (() => void) => {this.listeners.add(listener); return () => this.listeners.delete(listener);};
   private publish(state: LoginState | null): void {this.state = state; for (const listener of this.listeners) listener();}
 
-  private async startOAuth(): Promise<boolean> {
+  private async startOAuth(mode: 'initial' | 'add' | 'reauth' = 'initial', id?: string, preserveModel = false): Promise<boolean> {
     const state = this.state;
     if (!state) return false;
     const generation = ++this.oauthGeneration;
@@ -144,14 +200,21 @@ export class LoginFlow {
         });
         const token = await session.waitForToken();
         if (generation !== this.oauthGeneration) return;
-        await this.auth.saveOAuth(state.provider, token, controller.signal);
+        if (mode === 'reauth' && id) await this.auth.reauthorizeOAuthProfile(id, token, controller.signal);
+        else if (this.accounts && state.provider === 'openai-auth') {
+          const added = await this.auth.addOAuthProfile(token, controller.signal);
+          if (mode === 'initial' && generation === this.oauthGeneration) await this.accounts.select(added);
+          if (mode === 'initial') await this.accounts.refresh();
+        } else await this.auth.saveOAuth(state.provider, token, controller.signal);
         if (generation !== this.oauthGeneration) return;
-        await this.onSaved(state.provider);
+        if (mode === 'initial') await this.onSaved(state.provider, preserveModel);
         if (generation !== this.oauthGeneration) return;
-        succeeded = true; this.publish(null);
+        succeeded = true;
+        if (mode === 'initial') this.publish(null);
       } catch (error) {
         if (generation !== this.oauthGeneration) return;
-        this.publish({...state, phase: 'oauth', error: formatDetailedError(error, 'OAuth login failed.')});
+        this.publish({...state, phase: 'oauth', error: mode === 'initial' ? formatDetailedError(error, 'OAuth login failed.')
+          : mode === 'reauth' ? 'Could not verify this login. Use Add account instead.' : 'Could not add account. Try again.'});
       } finally {
         if (generation === this.oauthGeneration) {this.oauthSession = undefined; this.oauthAbort = undefined;}
       }
@@ -167,15 +230,18 @@ export class LoginFlow {
     this.oauthGeneration++; this.oauthAbort?.abort();
     this.oauthSession?.cancel();
     this.oauthSession = undefined;
+    if (this.accountDone && this.state?.phase === 'oauth' && !this.closed) {this.showAccounts(); return;}
+    if (this.accountDone) {this.finishAccounts('closed'); return;}
     this.publish(null);
   }
 
   async close(): Promise<void> {
+    this.closed = true;
     this.cancel();
     this.oauthGeneration++; this.oauthAbort?.abort();
     this.oauthSession?.cancel();
     this.oauthSession = undefined;
-    await this.saving;
+    await Promise.all([this.saving, this.pendingAction]);
     this.publish(null);
   }
 }

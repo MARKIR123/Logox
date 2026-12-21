@@ -1,4 +1,6 @@
+import {createContext, type ReactElement} from 'react';
 import {Box, Text, useInput} from 'ink';
+import {AccountPanel} from './account-panel.js';
 import {LoginWizardPanel} from './login-wizard.js';
 import type {LoginFlow, LoginState} from '../../providers/login.js';
 import {palette} from '../appearance/theme.js';
@@ -10,11 +12,15 @@ const CANCEL_LABEL = 'Esc Cancel';
 /** Row of the browser sign-in view that carries the cancel control (rule, title, instruction, link, then this row) and its left margin. */
 const CANCEL_ROW = 4, MARGIN = 2;
 
+/** Keep the private login channel out of command snapshots, including nested Settings pages. */
+export const EmbeddedLogin = createContext<((height: number, y: number) => ReactElement) | undefined>(undefined);
+
 /**
  * The login surface: the local wizard form (its own mouse handling lives in `QuestionPanel`), or the browser sign-in in progress (link, error, Esc to cancel).
  * Login belongs to no window, so its accent is the theme accent (`palette.accent`); the cancel row is clickable and lights up under the pointer.
  */
-export function LoginDialog({flow, state, width, height, y, onCursor, onClose}: {
+export function LoginDialog({flow, state, width, height, y, onCursor, onClose, embedded}: {
+  embedded?: boolean | undefined;
   flow: LoginFlow; state: LoginState; width: number; height: number; y: number; onCursor(position: {x: number; y: number} | undefined): void; onClose(): void;
   notice?: string;
 }) {
@@ -23,16 +29,17 @@ export function LoginDialog({flow, state, width, height, y, onCursor, onClose}: 
   useInput((input, key) => {
     if (key.eventType === 'release') return;
     if (key.ctrl && input === 'd') {onClose(); return;}
-    if (state.phase === 'wizard') return;
+    if (state.phase !== 'oauth') return;
     if (key.escape) flow.cancel();
   });
-  const cancellable = state.phase !== 'wizard' && !state.error;
+  const cancellable = state.phase === 'oauth' && !state.error;
   useMouse(event => {
     if (!cancellable || event.action !== 'press' || event.button !== 0) return;
     if (pointerOnRow(event, y + CANCEL_ROW, CANCEL_LABEL.length, {x0: MARGIN})) flow.cancel();
   });
 
-  if (state.phase === 'wizard') return <LoginWizardPanel flow={flow} state={state} width={width} height={height} y={y}/>;
+  if (state.phase === 'accounts' && state.accounts) return <AccountPanel flow={flow} state={state} view={state.accounts} width={width} height={height} y={y}/>;
+  if (state.phase === 'wizard') return <LoginWizardPanel embedded={embedded} flow={flow} state={state} width={width} height={height} y={y}/>;
 
   const hovered = cancellable && pointerOnRow(pointer, y + CANCEL_ROW, CANCEL_LABEL.length, {x0: MARGIN});
   const look = hoverStyle(hovered, palette.accent, {color: palette.muted});

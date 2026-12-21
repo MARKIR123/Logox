@@ -99,64 +99,46 @@ export interface GroupCardRow {
   readonly hovered?: boolean;
 }
 
+/** Widest a label/value section grows: values stay within reading distance of their labels on wide screens. */
+export const GROUP_SECTION_MAX = 72;
+
 /**
- * Draws one rounded-corner summary card (`╭─ Title ───╮` ... `╰───╯`) with muted left labels and right-aligned values.
- * Every row is exactly `width` display cells wide; interactive rows highlight instantly on hover or selection.
+ * Draws one unboxed summary section: a bold `Title` row, one row per entry (muted label at the left, value right-aligned within
+ * `GROUP_SECTION_MAX` cells) and a blank closing row, so a group is `rows.length + 2` rows tall. Every row is exactly `width` display
+ * cells wide. Interactive rows carry the `❯` cursor and highlight instantly on hover or selection; zeros and empty values stay muted.
  */
-export function roundedGroupCard(input: {
+export function groupSection(input: {
   readonly width: number;
   readonly title: string;
   readonly rows: readonly GroupCardRow[];
   readonly hoverColor?: string;
 }): Seg[][] {
-  const width = Math.max(8, input.width);
+  const width = Math.max(4, input.width);
   const hoverColor = accentFor(input.hoverColor);
-  const hasSelected = input.rows.some(row => row.selected);
-  const borderColor = hasSelected ? hoverColor : palette.borderMuted;
-  const titleText = ' ' + safeText(input.title) + ' ';
-  const maxTitle = Math.max(2, width - 4);
-  const clippedTitle = clipLine(titleText, maxTitle);
-  const tailDashes = Math.max(0, width - 3 - stringWidth(clippedTitle));
-  const topRow: Seg[] = [
-    {text: '╭─', color: borderColor},
-    {text: clippedTitle, color: hoverColor, bold: true},
-    {text: '─'.repeat(tailDashes) + '╮', color: borderColor},
-  ];
-
-  const inner = Math.max(1, width - 4);
-  const prefixWidth = inner >= 4 ? 2 : 0;
+  const pad = (row: Seg[]): Seg[] => {
+    const used = row.reduce((sum, seg) => sum + stringWidth(seg.text), 0);
+    return used < width ? [...row, {text: ' '.repeat(width - used), color: palette.fg}] : row;
+  };
+  const heading = pad([{text: clipLine(safeText(input.title), width), color: palette.strong, bold: true}]);
+  const inner = Math.min(width, GROUP_SECTION_MAX);
+  const prefixWidth = inner >= 8 ? 2 : 0;
   const contentRoom = Math.max(1, inner - prefixWidth);
-
   const bodyRows: Seg[][] = input.rows.map(item => {
-    const selected = Boolean(item.selected);
-    const hovered = Boolean(item.hovered);
-
+    const selected = Boolean(item.selected), hovered = Boolean(item.hovered);
     const valText = clipLine(safeText(item.value), Math.max(1, Math.floor(contentRoom * 0.72)));
     const valWidth = stringWidth(valText);
-    const labelRoom = Math.max(1, contentRoom - valWidth - 1);
-    const labelText = clipLine(safeText(item.label), labelRoom);
+    const labelText = clipLine(safeText(item.label), Math.max(1, contentRoom - valWidth - 1));
     const gap = Math.max(1, contentRoom - stringWidth(labelText) - valWidth);
-
     const select = selectionLook({selected, hovered, windowColor: hoverColor, rest: {color: item.interactive ? palette.fg : palette.muted}});
-    const valueColor = selected ? hoverColor : hovered
-      ? hoverColor
-      : item.tone === 'accent' ? hoverColor
-        : item.tone === 'warning' ? palette.warning
-          : item.tone === 'muted' ? palette.muted
-            : selected ? palette.strong : palette.fg;
-
-    return [
-      {text: '│', color: borderColor},
-      {text: ' ', color: palette.fg},
+    const valueColor = selected || hovered || item.tone === 'accent' ? hoverColor
+      : item.tone === 'warning' ? palette.warning
+        : item.tone === 'muted' ? palette.muted : palette.strong;
+    return pad([
       ...(prefixWidth ? [{text: select.lead, color: select.leadColor, bold: selected}] : []),
       {text: labelText, color: select.color, ...(select.bold ? {bold: true} : {})},
       {text: ' '.repeat(gap), color: palette.fg},
-      {text: valText, color: valueColor, ...(selected || hovered || item.tone === 'accent' ? {bold: true} : {})},
-      {text: ' ', color: palette.fg},
-      {text: '│', color: borderColor},
-    ];
+      {text: valText, color: valueColor, ...(item.tone === 'muted' && !selected && !hovered ? {} : {bold: true})},
+    ]);
   });
-
-  const bottomRow: Seg[] = [{text: '╰' + '─'.repeat(Math.max(0, width - 2)) + '╯', color: borderColor}];
-  return [topRow, ...bodyRows, bottomRow];
+  return [heading, ...bodyRows, pad([])];
 }

@@ -130,7 +130,7 @@ test('recovery budgets count per plan node, a human lift clears every node of th
 });
 
 // ------------------------------------------------------------------------------------------------------------------------------ abandon
-test('abandoning the whole plan cancels the live companion work of its root and nothing else', async () => {
+test('abandoning the whole plan cancels linked work, including a paused dependency, not direct work on the same root', async () => {
   const holder: {store?: RuntimeStore; cancel?: (id: string, reason: string) => void} = {};
   const cwd = await mkdtemp(join(tmpdir(), 'logox-plan-root-'));
   const cancelled: {id: string; reason: string}[] = [];
@@ -140,7 +140,9 @@ test('abandoning the whole plan cancels the live companion work of its root and 
   const gate = barrier();
   const f = await delegationFixture(async (prompt, context, services) => {
     if (prompt === 'dispatch') {
-      const result = await services.execute(actorCall([{ownerId: 'techne', title: 'Plan work', prompt: 'plan work'}, {ownerId: 'kalon', title: 'Plan work 2', prompt: 'plan work two'}], {briefCheck: 'skip'}), context);
+      const result = await services.execute(actorCall([{id: 'first', ownerId: 'techne', title: 'Plan work', prompt: 'plan work'},
+        {ownerId: 'kalon', title: 'Plan work 2', prompt: 'plan work two'},
+        {ownerId: 'aletheia', title: 'Plan work 3', prompt: 'plan work three', after: ['first']}], {briefCheck: 'skip'}), context);
       assert.equal(result.isError, false, result.text);
     } else if (prompt.startsWith('plan work')) await new Promise<void>(resolve => {context.signal.addEventListener('abort', () => resolve(), {once: true}); void gate.promise.then(resolve);});
     else if (prompt === 'other') await gate.promise;
@@ -150,16 +152,25 @@ test('abandoning the whole plan cancels the live companion work of its root and 
     await f.ensemble.dispatch('logox', 'dispatch', 'direct').done;
     await waitFor(() => f.store.getSnapshot().activities.filter(item => item.status === 'running' && item.ownerId !== 'logox').length, count => count === 2, {label: 'two companions running'});
     const root = plans.openPlanRoot()!;
-    // Unrelated work on another root keeps running.
-    const aletheia = f.ensemble.dispatch('aletheia', 'other', 'direct');
-    await waitFor(() => f.store.getSnapshot().activities.some(item => item.ownerId === 'aletheia' && item.status === 'running'), ok => ok, {label: 'other work running'});
+    const pending = f.store.getSnapshot().activities.find(item => item.ownerId === 'aletheia')!;
+    f.ensemble.pauseBatch(pending.batchId!);
+    assert.equal(f.store.activities.get('s', pending.activityId)?.status, 'paused');
+    // Same root, owner and title as the paused assignment, but the human did not dispatch it through the plan.
+    const aletheia = f.ensemble.dispatch('aletheia', 'other', 'direct', {rootActivityId: root, taskTitle: pending.taskTitle!});
+    await waitFor(() => f.store.activities.get('s', aletheia.activityId)?.status, status => status === 'running', {label: 'direct work running'});
+    // A numeric node id can occur in another plan. It cannot substitute for the exact assignment link.
+    const unrelated = f.ensemble.dispatch('techne', 'other', 'logox', {rootActivityId: root, inputKind: 'director', planNode: '1'});
+    const links = plans.active()!.nodes.flatMap(node => node.links.map(link => link.activityId));
+    assert.equal(links.length, 3);
+    assert.equal(f.store.activities.get('s', unrelated.activityId)?.status, 'queued');
     const result = await plans.apply([{op: 'abandon'}], 'logox');
     assert.ok(result.ok);
-    await waitFor(() => f.store.getSnapshot().activities.filter(item => item.rootActivityId === root && item.ownerId !== 'logox').every(item => item.status === 'cancelled'), ok => ok, {label: 'companions cancelled'});
-    assert.equal(cancelled.length, 2);
+    assert.deepEqual(cancelled.map(item => item.id).sort(), links.sort());
+    await waitFor(() => links.every(id => f.store.activities.get('s', id!)?.status === 'cancelled'), Boolean, {label: 'linked assignments cancelled'});
     assert.ok(cancelled.every(item => item.reason === PLAN_ABANDONED_STOP));
-    assert.equal(f.store.getSnapshot().activities.find(item => item.ownerId === 'aletheia')!.status, 'running');
-    gate.resolve(); await aletheia.done;
+    assert.equal(f.store.activities.get('s', aletheia.activityId)?.status, 'running');
+    gate.resolve(); await Promise.all([aletheia.done, unrelated.done]);
+    assert.equal(f.store.activities.get('s', unrelated.activityId)?.status, 'completed');
   } finally {gate.resolve(); await f.close(); await rm(cwd, {recursive: true, force: true, maxRetries: 20, retryDelay: 50});}
 });
 

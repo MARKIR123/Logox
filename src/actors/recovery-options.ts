@@ -4,7 +4,7 @@ import {isUnfinished, isUnsuccessful} from '../runtime/activity-status.js';
 import type {TaskCheckpoint} from '../store/journal.js';
 import {recoveryOptionsBlock, type RecoveryOption} from '../prompts/runtime/director.js';
 
-/** A failed or cancelled task the human or Director stopped on purpose: it resumes only after a later human instruction. */
+/** A failed or cancelled task the human or Director stopped on purpose: later human input allows proposing a resume, not granting it. */
 export const deliberateResume = (task: Pick<TaskCheckpoint, 'status' | 'stopReason'>): boolean => isUnsuccessful(task.status) &&
   (task.stopReason === 'cancelled_by_user' || task.stopReason === 'cancelled_by_director');
 
@@ -56,6 +56,12 @@ export interface RecoveryOptionsInput {
   takeOver?: boolean;
 }
 
+/** A single call preserves the original dispatch even when several members were interrupted together. */
+export function resumeOption(targets: readonly {ownerId: string; activityId: string}[]): RecoveryOption {
+  const tasks = targets.map(target => ({ownerId: target.ownerId, resumeTask: target.activityId, prompt: '<what remains>'}));
+  return {verb: 'resume', call: 'Actor(' + JSON.stringify({tasks}) + ')'};
+}
+
 /** The options valid right now, in menu order. */
 export function recoveryOptions(input: RecoveryOptionsInput): RecoveryOption[] {
   const {target} = input, options: RecoveryOption[] = [];
@@ -66,7 +72,7 @@ export function recoveryOptions(input: RecoveryOptionsInput): RecoveryOption[] {
     options.push({verb: 'stop', call: 'CancelActor(' + JSON.stringify({actor: target.ownerId, scope: 'activity', activity_id: target.activityId, reason: '<why>'}) + ')'});
   } else {
     if (input.resume === true) {
-      options.push({verb: 'resume', call: 'Actor(' + JSON.stringify({tasks: [{ownerId: target.ownerId, resumeTask: target.activityId, prompt: '<what remains>'}]}) + ')'});
+      options.push(resumeOption([target]));
     }
     if (input.idle.length) {
       options.push({verb: 'reassign', call: 'Actor(' + JSON.stringify({tasks: [{ownerId: input.idle.join('|'), title: target.title, prompt: '<self-contained brief>'}]}) + ')'});

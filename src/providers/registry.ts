@@ -96,6 +96,14 @@ const UNLIMITED_REQUESTS = 128;
 /** Unifies provider selection and request-time authentication; owns no agent history or task state. */
 export class ProviderRegistry {
   private config: Config;
+  private account?: () => string | null;
+  /** A session view shares the live project registry (including model selection), not another session's login. */
+  forSession(account: () => string | null): ProviderRegistry {
+    const view = Object.create(this) as ProviderRegistry;
+    Object.defineProperty(view, 'config', {get: () => this.config, set: (config: Config) => {this.config = config;}});
+    view.account = account;
+    return view;
+  }
   private transport: ReturnType<typeof createHttpTransport> | undefined;
   readonly fetcher: typeof fetch;
   private closed = false;
@@ -203,6 +211,10 @@ export class ProviderRegistry {
   candidate(name: string, model?: string, effort?: ThinkingEffort): ProviderRegistry {
     const next = new ProviderRegistry(this.configFor(name, model), this.env, this.fetcher, this.auth, this.customStorage);
     next.gates = this.gates;
+    if (this.account) {
+      const id = this.account();
+      next.account = () => id;
+    }
     for (const provider of this.oauthProviders) next.oauthProviders.add(provider);
     next.gateOptions = this.gateOptions;
     for (const [k, v] of this.customProviders) next.customProviders.set(k, v);
@@ -272,26 +284,37 @@ export class ProviderRegistry {
   async settings(requireAuth = true): Promise<ModelSettings> {return this.settingsFor(this.config.provider.name, requireAuth);}
   private async settingsFor(name: string, requireAuth: boolean): Promise<ModelSettings> {
     const config = this.configFor(name), settings = modelSettings(config, this.env), provider = config.provider;
-    const cred = await this.auth.credential(name);
+    const pinned = name === 'openai-auth' && this.account ? this.account() : undefined;
+    const cred = pinned === null ? undefined : await this.auth.credential(name, pinned);
     if (cred?.type === 'oauth') this.oauthProviders.add(name); else this.oauthProviders.delete(name);
     const profile = this.profile(config, settings);
     settings.maxTokens = profile.maxTokens;
     settings.maxOutput = profile.output.effective;
-    // The stored credential type decides; the only OAuth login Logox ships is the ChatGPT account (`oauth.ts`), so no provider name is consulted.
+    if (pinned !== undefined && cred?.type !== 'oauth') {
+      settings.key = '';
+      if (requireAuth) throw new ProviderError('ChatGPT account unavailable. Select an account with /login openai-auth.', false, 'authentication');
+      return settings;
+    }
     if (cred?.type === 'oauth') {
       const expires = cred.expires_at ?? cred.expires ?? 0;
       if (expires && Date.now() >= expires - 180_000) {
         try {
-          const refreshed = await this.auth.refreshOAuth(name, current => refreshOpenAIToken(current, this.fetcher));
+          const refreshed = await this.auth.refreshOAuth(name, current => refreshOpenAIToken(current, this.fetcher), pinned ?? undefined);
           settings.key = typeof refreshed.access_token === 'string' ? refreshed.access_token : '';
         } catch {
-          settings.key = cred.access_token ?? cred.access ?? settings.key;
+          const latest = await this.auth.credential(name, pinned ?? undefined);
+          settings.key = latest?.type === 'oauth' && (latest.expires_at ?? latest.expires ?? 0) > Date.now()
+            ? latest.access_token ?? latest.access ?? '' : '';
         }
       } else {
-        settings.key = cred.access_token ?? cred.access ?? settings.key;
+        settings.key = cred.access_token ?? cred.access ?? '';
       }
     } else {
-      settings.key = await this.auth.key(name) || settings.key;
+      settings.key = cred?.key || settings.key;
+    }
+    if (pinned !== undefined && !settings.key) {
+      if (requireAuth) throw new ProviderError('Sign in again with /login openai-auth.', false, 'authentication');
+      return settings;
     }
     const selected = config.providers[name] ?? presets[name];
     const file = provider.auth_file ?? config.providers[name]?.auth_file;
@@ -439,7 +462,7 @@ export class ProviderRegistry {
   async check(signal: AbortSignal = new AbortController().signal): Promise<{text: string; elapsedMs: number}> {
     const started = Date.now();
     const settings = await this.settings();
-    const isOAuth = (await this.auth.credential(this.config.provider.name))?.type === 'oauth';
+    const isOAuth = this.oauthProviders.has(this.config.provider.name);
     let checkModel = settings.model;
     if (isOAuth) {
       if (!checkModel || checkModel.includes('gpt-4') || checkModel.includes('o3-mini')) {

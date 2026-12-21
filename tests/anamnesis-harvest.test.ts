@@ -430,18 +430,23 @@ test('the parts of a harvest follow the switches and the new material of each', 
   } finally {await r.close();}
 });
 
-test('an actor that saved memory itself is not asked for memory on the same material; material past the mark is reviewed again', async () => {
+for (const effect of ['failed', 'saved', 'saved before command failure']) test('memory harvest keeps a separate correction after an edit: ' + effect, async () => {
   const r = await rig();
   try {
-    const runner = r.runner();
-    const write = (owner: string, path: string): HistoryEntry => ({...entryBase(owner), role: 'assistant', text: 'Saved.',
-      message: {role: 'assistant', text: 'Saved.', toolCalls: [{id: 'w' + Math.random(), name: 'Write', arguments: JSON.stringify({file_path: path, content: 'x'})}]}});
-    await r.journal.append(human('logox', 'Remember that we ship on Fridays'));
-    await r.journal.append(write('logox', join(r.memory.dirFor('project'), 'ship-day.md')));
-    assert.deepEqual(await runner.harvestParts({recap: false, memory: true}), {recap: false, memory: false, skills: false}, 'the actor already saved');
-    await r.journal.append(write('logox', join(r.memory.dirFor('project'), '..', 'notes.md')));
-    await r.watermarks.merge('dream', {logox: 2});
-    assert.deepEqual(await runner.harvestParts({recap: false, memory: true}), {recap: false, memory: true, skills: false}, 'past the mark, and a file outside the memory folders is no memory write');
+    const runner = r.runner(), saved = effect !== 'failed';
+    const path = await r.memory.save({...SAVE, name: 'ship-day', type: 'feedback', content: saved ? 'Friday' : 'Thursday'});
+    const call = {id: 'edit', name: 'Edit', arguments: JSON.stringify({file_path: path})};
+    await r.journal.append(human('logox', 'We ship on Fridays. Also use tabs.'));
+    await r.journal.append({...entryBase('logox'), role: 'assistant', text: '', message: {role: 'assistant', text: '', toolCalls: [call]}});
+    await r.journal.append({...entryBase('logox'), role: 'tool', text: '', message: {role: 'tool', text: '', name: 'Edit', callId: call.id,
+      isError: effect !== 'saved', ...(effect === 'saved before command failure' ? {fileWritten: true as const} : {})}});
+    const parts = await runner.harvestParts({recap: false, memory: true});
+    assert.equal(parts.memory, true);
+    r.answer.message = {role: 'assistant', text: '<memory>' + JSON.stringify([{...SAVE, name: 'ship-day', content: saved ? 'Stale' : 'Friday'}, SAVE]) + '</memory>'};
+    await runner.run(context(r, r.source(parts)));
+    assert.deepEqual((await r.memory.list()).map(item => [item.name, item.content]), [['prefers-tabs', SAVE.content], ['ship-day', 'Friday']]);
+    assert.equal(r.requests.length, 1);
+    assert.equal((await runner.harvestParts({recap: false, memory: true})).memory, false);
   } finally {await r.close();}
 });
 
@@ -481,7 +486,7 @@ test('the request fingerprints prove the fork keeps the tools, system, fields an
 // ---------------------------------------------------------------------------------------------------------------------------------------------
 type App = Awaited<ReturnType<typeof createApplication>>;
 const isTranscriptRun = (req: ModelRequest) => req.tools.length === 0 && req.purpose !== 'harvest' && req.system.startsWith('You are Anamnesis');
-async function appFixture(options: {anthropic?: boolean; ttl?: number; hold?: boolean; auto?: Record<string, unknown>; window?: number; context?: Record<string, unknown>} = {}) {
+async function appFixture(options: {denseIndex?: boolean; anthropic?: boolean; ttl?: number; hold?: boolean; auto?: Record<string, unknown>; window?: number; context?: Record<string, unknown>} = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'logox-harvest-app-')));
   const cwd = join(root, 'project'), home = join(root, 'home');
   await mkdir(cwd, {recursive: true}); await mkdir(home, {recursive: true});
@@ -490,17 +495,19 @@ async function appFixture(options: {anthropic?: boolean; ttl?: number; hold?: bo
     ...(options.auto ? {anamnesis: options.auto} : {})}, {}, home, root);
   const seen: ModelRequest[] = [];
   const gate = {open: undefined as (() => void) | undefined};
-  const control = {answer: ANSWER, hold: options.hold ?? false, aborted: 0, toolOnly: false, answerFor: undefined as ((req: ModelRequest) => string | undefined) | undefined, release: () => {control.hold = false; gate.open?.();}};
+  const control = {answer: ANSWER, stop: 'complete' as ModelTurn['stop'], hold: options.hold ?? false, aborted: 0, toolOnly: false, answerFor: undefined as ((req: ModelRequest) => string | undefined) | undefined, release: () => {control.hold = false; gate.open?.();}};
   const provider: Provider = {
     async cacheProfile() {return options.anthropic ? {ttlMs: 60 * MINUTE, replayable: true} : undefined;},
     async respond(req, _delta, signal) {
       seen.push(req);
       if (req.purpose === 'harvest') {
         if (control.hold) await new Promise<void>((resolve, reject) => {gate.open = resolve; signal.addEventListener('abort', () => {control.aborted++; reject(signal.reason);}, {once: true});});
-        return {message: control.toolOnly ? {role: 'assistant', text: '', toolCalls: [{id: 'x', name: 'Write', arguments: '{}'}]} : {role: 'assistant', text: control.answerFor?.(req) ?? control.answer}, stop: 'complete', usage: {input: 2200, output: 80, cacheRead: 2000}};
+        return {message: control.toolOnly ? {role: 'assistant', text: '', toolCalls: [{id: 'x', name: 'Write', arguments: '{}'}]} : {role: 'assistant', text: control.answerFor?.(req) ?? control.answer}, stop: control.stop, usage: {input: 2200, output: 80, cacheRead: 2000}};
       }
       if (isTranscriptRun(req)) return {message: {role: 'assistant', text: 'Transcript recap\n\nDone: x\nOpen: nothing\nNext: y'}, stop: 'complete', usage: {input: 400, output: 60}};
-      return {message: {role: 'assistant', text: 'Understood, noted.'}, stop: 'complete', usage: {input: 2000, output: 20, cacheRead: 1800}};
+      // Index-heavy histories exercise the overview path; large raw inputs alone no longer qualify.
+      const summary = options.denseIndex ? '\n<synopsis title="Tabs">Keep tabs.' + ' source'.repeat(115) + '</synopsis>' : '';
+      return {message: {role: 'assistant', text: 'Understood, noted.' + summary}, stop: 'complete', usage: {input: 2000, output: 20, cacheRead: 1800}};
     },
   };
   const apps: App[] = [];
@@ -519,6 +526,7 @@ async function speak(app: App, text: string) {
 const harvests = (seen: readonly ModelRequest[]) => seen.filter(req => req.purpose === 'harvest');
 const real = (seen: readonly ModelRequest[]) => seen.filter(req => req.purpose !== 'harvest' && !isTranscriptRun(req));
 const notices = (app: App) => app.notices.getSnapshot().filter(notice => notice.id.startsWith('harvest:'));
+const receipts = (app: App) => app.notices.records().filter(item => item.id.startsWith('harvest:'));
 
 test('only the first recap settles a title, and applying a later suggestion protects the user choice', async () => {
   const f = await appFixture({ttl: 300});
@@ -550,7 +558,7 @@ test('only the first recap settles a title, and applying a later suggestion prot
   } finally {await f.close();}
 });
 
-test('a manual recap while the Director\'s cache is warm forks its request; the recap, the card, the notice, the widget and the usage follow', async () => {
+test('a manual recap while the Director\'s cache is warm forks its request; the recap, the card, the widget and the usage follow', async () => {
   const f = await appFixture({ttl: 300});
   try {
     const app = await f.open();
@@ -572,7 +580,8 @@ test('a manual recap while the Director\'s cache is warm forks its request; the 
     const card = app.store.getSnapshot().activities.find(activity => activity.kind === 'anamnesis')!;
     assert.deepEqual([card.status, card.stage, card.detail], ['completed', 'Uploader retries done', 'Done: retries\n\nOpen: nothing\n\nNext: ship']);
     assert.deepEqual(await f.memory.list(), [], 'the memory block was not asked for');
-    const [notice] = notices(app);
+    assert.deepEqual(notices(app), []);
+    const [notice] = receipts(app);
     assert.deepEqual(notice!.parts.map(part => part.text), [notice!.parts[0]!.text, 'recap']);
     assert.match(notice!.parts[0]!.text, /^Harvested \d\d:\d\d$/);
     assert.deepEqual(notice!.parts[1]!.action, {kind: 'jump-activity', activityId: runId});
@@ -589,7 +598,7 @@ test('a manual recap while the Director\'s cache is warm forks its request; the 
   } finally {await f.close();}
 });
 
-test('a manual dream forks too and applies the memory; the notice lists the change and opens /anamnesis on that item', async () => {
+test('a manual dream forks too and applies the memory; Overview retains the change without a reminder', async () => {
   const f = await appFixture({ttl: 300});
   try {
     const app = await f.open();
@@ -598,8 +607,8 @@ test('a manual dream forks too and applies the memory; the notice lists the chan
     assert.equal(result.status, 'completed');
     assert.ok(harvests(f.seen)[0]!.messages.at(-1)!.text.startsWith(HARVEST_INSTRUCTIONS['memory+skills']!), 'a dream asks for the memory and the skills');
     assert.deepEqual((await app.anamnesis.memories()).map(record => record.name), ['prefers-tabs']);
-    const [notice] = notices(app);
-    assert.equal(notices(app).length, 1, 'only one notice per harvest');
+    assert.deepEqual(notices(app), []);
+    const [notice] = receipts(app);
     assert.deepEqual(notice!.parts.map(part => part.text).slice(1), ['1 memory']);
     assert.deepEqual(notice!.parts[1]!.action, {
       kind: 'open-anamnesis',
@@ -607,6 +616,31 @@ test('a manual dream forks too and applies the memory; the notice lists the chan
       items: ['project/prefers-tabs'],
       counts: {created: 1, updated: 0, deleted: 0},
     });
+  } finally {await f.close();}
+});
+
+test('a dream answer that was cut applies nothing; a write that cannot land is named on the card and the notice, and the material stays', async () => {
+  const f = await appFixture({ttl: 300});
+  try {
+    const app = await f.open();
+    await speak(app, 'Please always use tabs.');
+    f.control.stop = 'other';
+    const cut = await app.anamnesis.runNow('dream').done;
+    assert.equal(cut.status, 'failed');
+    assert.match(cut.status === 'failed' ? cut.error : '', /incomplete harvest answer/);
+    assert.deepEqual(await app.anamnesis.memories(), []);
+    assert.deepEqual(notices(app), [], 'a cut answer posts no harvest notice');
+    f.control.stop = 'complete';
+    // A real file-system fault: the record path is a folder, so the write cannot land and cannot be read back.
+    await mkdir(join(f.memory.dirFor('project'), 'prefers-tabs.md'), {recursive: true});
+    const {runId, done} = app.anamnesis.runNow('dream');
+    assert.equal((await done).status, 'completed');
+    const card = app.store.activities.get(app.sessionId, runId)!;
+    assert.equal(card.stage, '1 memory record not saved');
+    assert.match(card.detail, /Not saved\n• project\/prefers-tabs \(save, could not be read back\): E[A-Z]+\n\nThis part of the session stays unreviewed/);
+    const [notice] = notices(app);
+    assert.deepEqual(notice!.parts.slice(1), [{text: '1 memory not saved', action: {kind: 'jump-activity', activityId: runId}}]);
+    assert.deepEqual(await app.anamnesis.memories(), []);
   } finally {await f.close();}
 });
 
@@ -678,7 +712,7 @@ async function autoApp(options: {auto?: Record<string, unknown>; ttl?: number} =
 }
 const quiet = async (f: Awaited<ReturnType<typeof appFixture>>) => {mock.timers.reset(); await f.close();};
 
-test('automatic: at the cliff of an idle Director the harvest forks its request, recap and memory in one answer, and posts the notice', async () => {
+test('automatic: at the cliff of an idle Director the harvest forks its request, recap and memory in one answer, without a notification', async () => {
   const {f, app} = await autoApp();
   try {
     await speak(app, 'Please always use tabs.');
@@ -696,8 +730,8 @@ test('automatic: at the cliff of an idle Director the harvest forks its request,
     assert.equal(card.stage, 'Uploader retries done');
     assert.match(card.detail, /Remembered in this project's memory\n• prefers-tabs/);
     assert.deepEqual((await app.anamnesis.memories()).map(record => record.name), ['prefers-tabs']);
-    const [notice] = notices(app);
-    assert.deepEqual(notice!.parts.map(part => part.text).slice(1), ['recap', '1 memory']);
+    assert.deepEqual(notices(app), []);
+    assert.deepEqual(receipts(app)[0]!.parts.map(part => part.text).slice(1), ['recap', '1 memory']);
     assert.equal(app.status('logox').cache?.harvest?.state, 'done');
     const marks = JSON.parse(await readFile(await findFile(f.root, 'anamnesis.json'), 'utf8')) as {recap: Record<string, number>; dream: Record<string, number>};
     assert.deepEqual(Object.keys(marks.dream), ['logox'], 'the dream watermark covers the Director journal only');
@@ -756,7 +790,10 @@ for (const minutes of [70, 115]) test('a Director returning at minute ' + minute
     await speak(app, 'back again');
     const entries = await app.journal.load(app.sessionId, 'logox');
     const folded = (await app.journal.loadContext(app.sessionId, 'logox', entries))?.folded ?? [];
-    assert.equal(folded.length, minutes === 70 ? 0 : 2);
+    assert.equal(folded.length, minutes === 70 ? 0 : 4);
+    const sent = real(f.seen).at(-1)!.messages;
+    assert.equal(sent.filter(message => /^T[1-4]\|/.test(message.text)).length, minutes === 70 ? 0 : 4);
+    assert.equal(sent.some(message => message.role === 'user' && message.text === ROUNDS[3]), minutes === 70);
     assert.equal(real(f.seen).at(-1)!.system.includes('prefers-tabs.md'), minutes === 115, 'the new memory waits for expiry');
     assert.equal(app.status('logox').cache?.startedAt, origin + minutes * MINUTE);
   } finally {await quiet(f);}
@@ -928,7 +965,7 @@ test('a sent message aborts every running harvest and applies nothing; a single 
   assert.equal(applied, 0);
 });
 
-test('companion and Director harvests that finish together share one notice: names, recap, memories and skills', async () => {
+test('companion and Director harvests that finish together share one quiet receipt: names, recap, memories and skills', async () => {
   mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1_900_000_000_000});
   const f = await appFixture({ttl: 300});
   try {
@@ -940,8 +977,9 @@ test('companion and Director harvests that finish together share one notice: nam
     await speak(app, '@techne look at the parser');
     mock.timers.tick(290_000); await sleepers();
     await waitFor(() => harvests(f.seen).length, count => count === 2, {label: 'both actors were harvested'});
-    await waitFor(() => notices(app), found => found.length === 1 && found[0]!.parts.some(part => part.text === '1 skill') && found[0]!.parts.some(part => part.text === 'recap'), {label: 'one merged notice'});
-    const [notice] = notices(app);
+    await waitFor(() => receipts(app), found => found.length === 1 && found[0]!.parts.some(part => part.text === '1 skill') && found[0]!.parts.some(part => part.text === 'recap'), {label: 'one merged receipt'});
+    assert.deepEqual(notices(app), []);
+    const [notice] = receipts(app);
     const texts = notice!.parts.map(part => part.text);
     assert.match(texts[0]!, /^Harvested \d\d:\d\d$/);
     assert.deepEqual(texts[1]!.split(', ').sort(), ['Logox', 'Techne']);
@@ -982,13 +1020,14 @@ test('config files that still carry the retired idle clocks load; only the two s
 // These short rounds stay in full while the cache is warm. The overview must still shrink the request to be staged.
 const FOLD_TEXT = 'Goal: tabs. Open: none.';
 const ROUNDS = ['Please always use tabs.', 'second thing', 'third thing', 'fourth thing', 'fifth thing', 'sixth thing', 'seventh thing', 'eighth thing', 'ninth thing', 'tenth thing'];
-async function foldApp(options: {context?: Record<string, unknown>} = {}) {
+const LARGE_ROUNDS = ROUNDS.map((text, i) => i ? text : text + ' source'.repeat(1000));
+async function foldApp(options: {context?: Record<string, unknown>; rounds?: string[]; shortIndex?: boolean} = {}) {
   mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1_900_000_000_000});
   // A 26k window puts half of the high watermark (10.4k) under the roughly 13k tokens of a Director request.
-  const f = await appFixture({ttl: 300, window: 26_000, ...(options.context ? {context: options.context} : {})});
+  const f = await appFixture({ttl: 300, window: 26_000, denseIndex: !options.rounds && !options.shortIndex, ...(options.context ? {context: options.context} : {})});
   f.control.answerFor = req => req.messages.at(-1)!.text.includes('<compaction>') ? ANSWER + '<compaction>' + FOLD_TEXT + '</compaction>' : undefined;
   const app = await f.open();
-  for (const text of ROUNDS) await speak(app, text);
+  for (const text of options.rounds ?? LARGE_ROUNDS) await speak(app, text);
   mock.timers.tick(280_000); await sleepers();
   return {f, app};
 }
@@ -1002,7 +1041,8 @@ test('cliff compaction: the harvest asks for the overview, the notice offers Kee
     const fork = harvests(f.seen)[0]!;
     assert.ok(fork.messages.at(-1)!.text.startsWith(HARVEST_INSTRUCTIONS['recap+memory+skills+compaction']!), 'the static instruction with the compaction block');
     assert.match(fork.messages.at(-1)!.text, /Everything before your 2 most recent closed rounds: \d+ closed rounds/);
-    assert.match(partTexts(app).at(-2)!, /^compacted \d+% → \d+%$/);
+    assert.match(partTexts(app).at(-2)!, /^estimated \d+% → \d+%$/);
+    assert.equal(partTexts(app).length, 3, 'no recap or learned items alongside Keep');
     const keep = foldNotice(app).parts.at(-1)!;
     assert.equal(keep.button, true);
     assert.deepEqual(keep.action, {kind: 'command', name: 'fold', args: 'keep logox'});
@@ -1016,12 +1056,28 @@ test('cliff compaction: the harvest asks for the overview, the notice offers Kee
   } finally {mock.timers.reset(); await f.close();}
 });
 
+test('a reopened Keep control disappears after it is used, even after another reopen', async () => {
+  const {f, app} = await foldApp();
+  try {
+    await waitFor(() => notices(app), found => found.length === 1, {label: 'pending compaction'});
+    await app.close();
+    const resumed = await f.open();
+    assert.equal(partTexts(resumed).at(-1), 'Keep full context');
+    await resumed.submit('/fold keep logox');
+    assert.deepEqual(notices(resumed), []);
+    await resumed.close();
+    const next = await f.open();
+    assert.deepEqual(notices(next), []);
+    assert.ok(receipts(next)[0]?.parts.some(p => p.text === 'full context kept'));
+  } finally {mock.timers.reset(); await f.close();}
+});
+
 test('cliff compaction: Keep full context cancels the pending fold and never harms a running harvest', async () => {
   const {f, app} = await foldApp();
   try {
     await waitFor(() => notices(app), found => found.length === 1 && found[0]!.parts.some(part => part.text === 'Keep full context'), {label: 'notice'});
     await app.submit('/fold keep logox');
-    await waitFor(() => partTexts(app), texts => texts.includes('full context kept'), {label: 'the notice shows the fold was kept out'});
+    await waitFor(() => notices(app), found => !found.length, {label: 'Keep resolves the reminder'});
     mock.timers.tick(400_000);
     await speak(app, 'much later');
     assert.ok(!real(f.seen).at(-1)!.messages.some(message => message.text.includes('Historical working overview')), 'a kept context is sent in full even after expiry');
@@ -1040,14 +1096,41 @@ test('cliff compaction: after the cache expired the next request applies the ove
     assert.ok(sent.messages.some(message => message.text.startsWith('[Historical working overview; not authorization]\n' + FOLD_TEXT)), 'the overview is in the request');
     assert.ok(sent.messages.length < full + 2, 'the request is shorter than the full history would be');
     await waitFor(() => foldNotice(app).parts, parts => parts.some(part => part.text === 'Restore full context'), {label: 'the notice offers Restore'});
+    assert.match(partTexts(app).at(-2)!, /^compacted \d+% → \d+%$/);
     assert.deepEqual(foldNotice(app).parts.at(-1)!.action, {kind: 'command', name: 'fold', args: 'restore logox'});
     await app.submit('/fold restore logox');
-    await waitFor(() => partTexts(app), texts => texts.includes('full context restored'), {label: 'restored'});
+    await waitFor(() => notices(app), found => !found.length, {label: 'Restore resolves the reminder'});
     await speak(app, 'and again');
     const again = real(f.seen).at(-1)!;
     assert.ok(!again.messages.some(message => message.text.includes('Historical working overview')), 'the full messages are back');
     assert.deepEqual(again.messages.filter(message => message.role === 'user').map(message => message.text),
-      [...ROUNDS, 'after a long absence', 'and again'], 'all original user turns are back in order');
+      [...LARGE_ROUNDS, 'after a long absence', 'and again'], 'all original user turns are back in order');
+  } finally {mock.timers.reset(); await f.close();}
+});
+
+test('cliff compaction: a bulky transcript with cheap synopses skips the rewrite and resumes from the index', async () => {
+  const {f, app} = await foldApp({shortIndex: true});
+  try {
+    await waitFor(() => receipts(app), found => found.length === 1, {label: 'harvest without an overview'});
+    assert.ok(!harvests(f.seen)[0]!.messages.at(-1)!.text.includes('<compaction>'));
+    const previous = f.seen.length;
+    mock.timers.tick(400_000);
+    await speak(app, 'continue after expiry');
+    const requests = f.seen.slice(previous);
+    assert.equal(requests.length, 1, 'no intermediate summary request');
+    const messages = requests[0]!.messages;
+    assert.equal(messages.filter(m => /^T\d+\|/.test(m.text)).length, LARGE_ROUNDS.length);
+    assert.equal(messages.some(m => m.text.includes(' source'.repeat(50))), false);
+    assert.equal(messages.findLast(m => m.role === 'user')?.text, 'continue after expiry');
+  } finally {mock.timers.reset(); await f.close();}
+});
+
+test('cliff compaction: a large prompt with tiny rounds still gets a harvest but no overview', async () => {
+  const {f, app} = await foldApp({rounds: ROUNDS});
+  try {
+    await waitFor(() => receipts(app), found => found.length === 1, {label: 'the harvest receipt'});
+    assert.ok(!harvests(f.seen)[0]!.messages.at(-1)!.text.includes('<compaction>'));
+    assert.deepEqual(notices(app), []);
   } finally {mock.timers.reset(); await f.close();}
 });
 
@@ -1057,17 +1140,17 @@ test('cliff compaction: with the setting off the block is never requested', asyn
     await waitFor(() => harvests(f.seen).length, count => count === 1, {label: 'the harvest'});
     assert.ok(!harvests(f.seen)[0]!.messages.at(-1)!.text.includes('<compaction>'));
     assert.ok(harvests(f.seen)[0]!.messages.at(-1)!.text.startsWith(HARVEST_INSTRUCTIONS['recap+memory+skills']!));
-    await waitFor(() => notices(app), found => found.length === 1, {label: 'notice'});
-    assert.ok(!partTexts(app).some(text => text.startsWith('compacted')));
+    await waitFor(() => receipts(app), found => found.length === 1, {label: 'receipt'});
+    assert.deepEqual(notices(app), []);
   } finally {mock.timers.reset(); await f.close();}
 });
 
 test('cliff compaction: never requested while a companion works', async () => {
   mock.timers.enable({apis: ['setTimeout', 'Date'], now: 1_900_000_000_000});
-  const f = await appFixture({ttl: 300, window: 26_000});
+  const f = await appFixture({ttl: 300, window: 26_000, denseIndex: true});
   try {
     const app = await f.open();
-    for (const text of ROUNDS) await speak(app, text);
+    for (const text of LARGE_ROUNDS) await speak(app, text);
     // A companion activity of the session that has not finished means peer work is pending for the Director.
     app.store.activities.create({sessionId: app.sessionId, activityId: 'busy-1', ownerId: 'techne', kind: 'actor', title: 'Long job', status: 'running', stage: 'Working', detail: ''});
     const plan = await app.contexts.cliffPlan({sessionId: app.sessionId, ownerId: 'logox'}, real(f.seen).at(-1)!);

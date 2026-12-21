@@ -97,7 +97,7 @@ if (process.argv[2] === '--child') {
           assert.equal(page?.kind, 'page');
           assert.equal(page.workbench.snapshot.programs.length, 128);
           assert.equal(page.workbench.snapshot.actors.find(a => a.actorId === 'techne').runs.length, 256);
-          if (command === '/workbench') assert.ok(page.tabs[1].lines.length > 128 + 256 * 2);
+          if (command === '/workbench me') assert.ok(page.tabs[1].lines.length > 128 + 256 * 2);
           app.surfaces.cancel();
         }
         delay.disable();
@@ -106,7 +106,7 @@ if (process.argv[2] === '--child') {
           opens, eventLoopP99ms: delay.percentile(99) / 1e6}));
         return opens.p50;
       }
-      const commands = ['/workbench', '/workbench team'], baseline = [];
+      const commands = ['/workbench me', '/workbench'], baseline = [];
       for (const command of commands) baseline.push(await measure(command));
       app.store.batch(() => {
         for (let i = 0; i < 100000; i++) app.store.message(app.sessionId, 'techne', 'assistant', 'Synthetic history ' + i);

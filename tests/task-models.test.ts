@@ -62,6 +62,19 @@ function switchModel(f: Awaited<ReturnType<typeof fixture>>, request: Awaited<Re
   f.store.interactions.respond(answerEnvelope(request, {kind: 'question', answers: {task_model: {type: 'option', optionId: 'switch'}}}));
 }
 
+test('a consultation uses the configured colleague model over HTTP without beginning a task', async () => {
+  const f = await fixture((_body, response) => complete(response, 'Review'));
+  try {
+    const {provider, model} = f.models.consultation('kalon');
+    assert.equal(model, 'actor/same');
+    const reply = await provider.respond({system: 'Review', messages: [{role:'user',text:'Palette?'}], tools: []}, () => {}, new AbortController().signal);
+    assert.match(reply.message.text, /Review/);
+    assert.equal(f.routes.length, 1); assert.match(f.routes[0]!, /^\/actor\//);
+    assert.equal(f.registry.selection().provider, 'main');
+    assert.equal(f.store.getSnapshot().activities.length, 0);
+  } finally {await f.cleanup();}
+});
+
 test('真实HTTP+Agent确认转用重做预算，完整工具结果保留且文件操作仅一次', async () => {
   let calls = 0;
   const f = await fixture((_body, response) => {

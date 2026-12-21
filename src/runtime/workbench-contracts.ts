@@ -55,12 +55,41 @@ export interface ActorTelemetryV1 {
   readonly userInterrupts?: number;
   readonly prosocheInterventions?: number;
   readonly reworkCount?: number;               // 仅来自运行时显式标记；无证据时 undefined
+  /** Windowed actor-only projections. No cross-actor outcomes or averages. */
+  readonly daily?: readonly TelemetryDailyPointV1[];
+  readonly tools?: Readonly<Record<string, ToolTelemetryV1>>;
   readonly topTools: readonly AssetRefCountV1[];
   readonly topPrograms: readonly AssetRefCountV1[];
   readonly topSkills: readonly AssetRefCountV1[];
 }
 
+export interface ToolDayV1 {
+  readonly day: number;
+  readonly calls: number;
+  readonly samples: number; // succeeded + failed + timeout
+  readonly failed: number;
+  readonly timeout: number;
+}
+
+export interface ToolTraceV1 {
+  readonly time: number;
+  readonly sessionId: string;
+  readonly actorId: string;
+  readonly child: boolean;
+  readonly worker?: boolean | undefined;
+  readonly outcome: keyof ToolTelemetryV1['outcomes'];
+  readonly elapsedMs?: number | undefined;
+  readonly resultTokens?: number | undefined;
+  /** The outer Script call for child rows. Worker calls have no timeline target. */
+  readonly callId?: string | undefined;
+  readonly activityId?: string | undefined;
+}
+
 export interface ToolTelemetryV1 {
+  readonly daily?: readonly ToolDayV1[];
+  readonly recent?: readonly ToolTraceV1[];
+  /** Estimated text in settled, executed, non-Script top-level receipts. Not billed tokens. */
+  readonly resultTokens?: {readonly samples: number; readonly total: number; readonly mean?: number};
   readonly assetId: string;                    // "tool:<name>" 或 "tool:mcp:<server>:<tool>"
   readonly name: string;
   readonly topLevelNonScriptCalls: number;     // 与 scriptSubCalls 分列，不混加
@@ -111,9 +140,17 @@ export interface ProgramTelemetryV1 {
 }
 
 export interface SkillTelemetryV1 {
-  readonly assetId: string;                    // "skill:<user|project>:<name>"
+  readonly assetId: string;                    // "skill:<built-in|user|project>:<name>"
   readonly name: string;
-  readonly scope: 'user' | 'project';          // 对齐 src/resources/skill-usage.ts
+  readonly scope: 'built-in' | 'user' | 'project';
+  /** Distinct activities per known revision; one activity may load several versions. */
+  readonly byRevision?: Readonly<Record<string, number>>;
+  /** Activities with an unversioned read; may overlap known versions. */
+  readonly unknownRevision?: number;
+  /** Only directly observed pairs. The key 'unknown' has the same meaning as unknownRevision. */
+  readonly byActorRevision?: Readonly<Record<string, Readonly<Record<string, number>>>>;
+  /** Most distinct sessions with a single known revision per actor, never the sum of revisions. */
+  readonly repeatSessions?: Readonly<Record<string, number>>;
   readonly visibleActors: readonly string[];   // 可见角色另列
   readonly triggerScope?: string;              // 如 src/tui/**
   readonly activations?: number;               // 来源：SkillUsage + Skill 工具加载 + skill 文件 Read 去重
@@ -141,7 +178,19 @@ export interface TelemetryDailyPointV1 {
   readonly sessions: number;                  // 当天有记录的不同会话数
 }
 
+/** UTC activity in the last 98 days, independent of the seven-day KPI window. */
+export interface CapabilityDayV1 {
+  readonly day: number;
+  readonly assetId: string;
+  readonly actorId?: string;
+  readonly count: number;
+  readonly errors: number;
+  /** One skill activation may observe multiple revisions. Never sum this to get count. */
+  readonly revisions?: Readonly<Record<string, number>>;
+}
+
 export interface TelemetrySummaryV1 {
+  readonly capabilityDays?: readonly CapabilityDayV1[];
   readonly schemaVersion: 1;
   readonly generatedAt: string;
   readonly window: TelemetryWindowV1;
@@ -287,4 +336,4 @@ export function toolAssetId(name: string, server?: string, tool?: string): strin
 }
 
 export const programAssetId = (name: string): string => 'program:' + name;
-export const skillAssetId = (scope: 'user' | 'project', name: string): string => 'skill:' + scope + ':' + name;
+export const skillAssetId = (scope: SkillTelemetryV1['scope'], name: string): string => 'skill:' + scope + ':' + name;

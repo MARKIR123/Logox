@@ -4,7 +4,7 @@
  * back. Nothing here deletes or overwrites anything: a move whose target exists is refused.
  */
 import {existsSync} from 'node:fs';
-import {mkdir, readdir, rename} from 'node:fs/promises';
+import {lstat, mkdir, readdir, readFile, realpath, rename} from 'node:fs/promises';
 import {basename, dirname, join, relative, sep, isAbsolute} from 'node:path';
 import {parseDocument} from 'yaml';
 import {actorIdSchema} from '../actors/definitions.js';
@@ -57,7 +57,8 @@ export function describeSkill(root: string, filePath: string, resource: TextReso
   else if (first === 'public') actors = Object.freeze(['logox', 'techne', 'kalon', 'aletheia']);
   const level: 'core' | 'domain' = segments.length <= 2 ? 'core' : 'domain';
   const category = level === 'domain' ? segments[1]?.toLowerCase() : undefined;
-  let publicSkill = first === 'public', pinned = false;
+  let publicSkill = first === 'public', pinned = false, declaredActors = false;
+  let description = meta.description, learnedBy: string | undefined, learnedAt: string | undefined;
   const header = headerPattern.exec(resource.text);
   if (header) {
     const document = parseDocument(header[1]!, {uniqueKeys: true});
@@ -65,8 +66,16 @@ export function describeSkill(root: string, filePath: string, resource: TextReso
     const fields: unknown = document.toJS({maxAliasCount: 0});
     if (fields && typeof fields === 'object') {
       const record = fields as Record<string, unknown>;
+      // The line scanner cannot join YAML continuations or decode folded and literal blocks.
+      if (typeof record.description === 'string') description = record.description.replace(/\s+/g, ' ').trim().slice(0, 500);
+      if (record.origin === 'learned') {
+        learnedBy = actorIdSchema.safeParse(record.learned_by).data;
+        const date = record.learned_at;
+        if (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(date)) &&
+          new Date(date).toISOString().startsWith(date)) learnedAt = date;
+      }
       if (Object.hasOwn(record, 'actors')) {
-        publicSkill = false;
+        publicSkill = false; declaredActors = true;
         const raw = record.actors;
         if (!Array.isArray(raw) || raw.length > 256) throw new Error('actors must be a list of actor IDs');
         actors = Object.freeze([...new Set(raw.map(value => actorIdSchema.parse(String(value))))]);
@@ -74,8 +83,9 @@ export function describeSkill(root: string, filePath: string, resource: TextReso
       pinned = record.pinned === true || record.pinned === 'true';
     }
   }
-  return Object.freeze({name, description: meta.description || name, path: resource.path, level, ...(category ? {category} : {}),
-    ...(publicSkill ? {public: true as const} : {}), ...(actors ? {actors} : {}), ...(pinned ? {pinned: true as const} : {})});
+  return Object.freeze({name, description: description || name, path: resource.path, level,
+    ...(learnedBy ? {learnedBy} : {}), ...(learnedAt ? {learnedAt} : {}), ...(category ? {category} : {}),
+    ...(publicSkill ? {public: true as const} : {}), ...(actors ? {actors} : {}), ...(declaredActors ? {declaredActors: true as const} : {}), ...(pinned ? {pinned: true as const} : {})});
 }
 
 /** What gets moved for a skill file: the file itself, or its folder when the file is a `SKILL.md`. */
@@ -90,7 +100,8 @@ export function splitArchived(file: string): {root: string; rel: string} | undef
 }
 
 async function move(from: string, to: string): Promise<void> {
-  if (existsSync(to)) throw new Error('Cannot move ' + from + ': ' + to + ' already exists');
+  // `lstat`, not `existsSync`: a dangling link at the target is something standing there too.
+  if (existsSync(to) || await lstat(to).then(() => true, () => false)) throw new Error('Cannot move ' + from + ': ' + to + ' already exists');
   await mkdir(dirname(to), {recursive: true});
   await rename(from, to);
 }
@@ -109,4 +120,70 @@ export async function restoreSkillFile(file: string): Promise<string> {
   const archive = join(parts.root, ARCHIVE_DIR);
   await move(unitOf(file), join(parts.root, relative(archive, unitOf(file))));
   return join(parts.root, relative(archive, file));
+}
+
+/** The folders whose name decides who sees a skill (`describeSkill`): one actor's own folder, or `public/` for every actor. */
+export const PERSONAL_FOLDERS: readonly string[] = Object.freeze(['logox', 'kalon', 'techne', 'aletheia']);
+export const SHARED_FOLDER = 'public';
+
+/** True when the frontmatter names `actors:`: then the file, not its folder, decides who sees the skill. */
+export function declaresActors(text: string): boolean {
+  const header = headerPattern.exec(text);
+  if (!header) return false;
+  const document = parseDocument(header[1]!, {uniqueKeys: true});
+  if (document.errors.length) throw new Error('Invalid skill frontmatter');
+  const fields: unknown = document.toJS({maxAliasCount: 0});
+  return Boolean(fields && typeof fields === 'object' && Object.hasOwn(fields, 'actors'));
+}
+
+/** Refuses a link anywhere in `unit` (the file, or every entry of a `SKILL.md` folder), so a move can never carry something from outside the root. */
+async function assertNoLinks(unit: string): Promise<void> {
+  const stat = await lstat(unit);
+  if (stat.isSymbolicLink()) throw new Error('Skill is a link: ' + unit);
+  if (!stat.isDirectory()) {if (!stat.isFile()) throw new Error('Not a regular skill file: ' + unit); return;}
+  for (const entry of await readdir(unit, {withFileTypes: true})) {
+    const full = join(unit, entry.name);
+    if (entry.isSymbolicLink()) throw new Error('Skill folder contains a link: ' + full);
+    if (entry.isDirectory()) await assertNoLinks(full);
+    else if (!entry.isFile()) throw new Error('Skill folder contains a special file: ' + full);
+  }
+}
+
+/**
+ * Moves a live skill of `root` between one actor's folder and `public/`, keeping the rest of its relative path (`kalon/design/x.md` <->
+ * `public/design/x.md`); returns the new skill file path. The skill must sit directly under a personal folder or `public/`, must not name
+ * `actors:` in its frontmatter, and neither it nor any folder on its way may be a link or resolve outside the root. A target that exists is
+ * refused; nothing is ever overwritten or deleted.
+ */
+export async function moveSkillScope(root: string, file: string, to: string): Promise<string> {
+  if (to !== SHARED_FOLDER && !PERSONAL_FOLDERS.includes(to)) throw new Error('Not a skill folder: ' + to);
+  if (!within(root, file)) throw new Error('Not a live skill of ' + root + ': ' + file);
+  const unit = unitOf(file), segments = relative(root, unit).split(/[\\/]/);
+  const from = segments[0]!;
+  if (segments.some(part => part.startsWith('.') || part.toLowerCase() === 'legacy')) throw new Error('Not a live skill of ' + root + ': ' + file);
+  if (segments.length < 2) throw new Error('Only skills in an actor folder or public/ can move: ' + file);
+  if (from === to) throw new Error('The skill is already in ' + to + '/');
+  if (from !== SHARED_FOLDER && !PERSONAL_FOLDERS.includes(from)) throw new Error('Only skills in an actor folder or public/ can move: ' + file);
+  if ((from === SHARED_FOLDER) === (to === SHARED_FOLDER)) throw new Error('A skill moves only between an actor folder and public/');
+  // Every folder from the root down to the skill, and the skill itself, must be real and stay inside the real root.
+  const realRoot = await realpath(root);
+  let walk = root;
+  for (const part of segments.slice(0, -1)) {
+    walk = join(walk, part);
+    if ((await lstat(walk)).isSymbolicLink()) throw new Error('Skill path goes through a link: ' + walk);
+  }
+  await assertNoLinks(unit);
+  if (!within(realRoot, await realpath(unit))) throw new Error('Skill resolves outside ' + root);
+  if (declaresActors(await readFile(file, 'utf8'))) throw new Error('Its frontmatter names actors:, so the file decides who sees it; edit that list instead');
+  const target = join(root, to, ...segments.slice(1));
+  // Folders that already exist on the way to the target must be real too, or the move could land outside the root.
+  walk = root;
+  for (const part of [to, ...segments.slice(1, -1)]) {
+    walk = join(walk, part);
+    const stat = await lstat(walk).catch(() => undefined);
+    if (!stat) break;
+    if (stat.isSymbolicLink() || !stat.isDirectory()) throw new Error('Cannot move into ' + walk + ': not a real folder');
+  }
+  await move(unit, target);
+  return join(target, relative(unit, file));
 }

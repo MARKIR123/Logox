@@ -3,7 +3,7 @@ import type {PermissionRuleItem, PermissionsPageData} from '../../runtime/comman
 import {ageLabel, validateRuleInput} from '../../permissions/rule-input.js';
 import {palette} from '../appearance/theme.js';
 import {SELECT_BLANK, SELECT_LEAD, selectionLook} from '../appearance/selection.js';
-import {safeText, clipLine} from '../terminal/text.js';
+import {safeText, clipLine, wrapCells} from '../terminal/text.js';
 
 /** One styled cell of a page row; the page draws rows and never interprets them. */
 export interface EditorCell {readonly text: string; readonly color: string; readonly bold?: boolean; readonly bg?: string; /** The `❯` cursor slot of a selectable row: hover never lights it. */ readonly lead?: true; /** What a click does; cells sharing one object hover together. */ readonly hit?: EditorClick}
@@ -35,6 +35,15 @@ export interface EditorKey {readonly return?: boolean; readonly escape?: boolean
   readonly leftArrow?: boolean; readonly rightArrow?: boolean; readonly delete?: boolean; readonly backspace?: boolean; readonly ctrl?: boolean; readonly meta?: boolean}
 export interface EditorStep {readonly ui: PermissionsUi; /** Action for `onAction` (`set_mode:`, `delete_rule:`, `add_rule:`). */ readonly action?: string; /** The key was consumed (Esc is not when nothing is open). */ readonly handled: boolean}
 const cycle = (value: number, length: number, delta: number) => (value + delta + length) % length;
+/** Preserve the provider's first scope and keep keyboard neighbours in the same order as the displayed groups. */
+function ruleGroups(data: PermissionsPageData) {
+  const groups = new Map<PermissionRuleItem['scope'], number[]>();
+  data.rules.forEach((rule, index) => {
+    const group = groups.get(rule.scope);
+    if (group) group.push(index); else groups.set(rule.scope, [index]);
+  });
+  return groups;
+}
 const scopesFor = (data: PermissionsPageData) => SCOPES.filter(scope => scope !== 'user' || data.userScope);
 const newForm = (): RuleForm => ({field: 0, decision: 0, tool: '', pattern: '', scope: 0, error: ''});
 /** The rule currently selected, clamped to the list. */
@@ -44,6 +53,12 @@ const FIELD_COUNT = 4;
 /** Keyboard model of the /permissions page; pure so that every behaviour is testable without a terminal. */
 export function reducePermissions(data: PermissionsPageData, ui: PermissionsUi, input: string, key: EditorKey): EditorStep {
   const form = ui.form;
+  // Tool and pattern are literal text; never translate their letters into movement.
+  if (!key.ctrl && !key.meta && !ui.confirmDelete && (!form || form.field === 0 || form.field === 3)) {
+    const letter = input.toLowerCase();
+    key = {...key, upArrow: !!key.upArrow || letter === 'w', downArrow: !!key.downArrow || letter === 's',
+      leftArrow: !!key.leftArrow || letter === 'a', rightArrow: !!key.rightArrow || letter === 'd'};
+  }
   if (form) {
     const scopes = scopesFor(data);
     if (key.escape) return {ui: {...ui, form: undefined}, handled: true};
@@ -52,7 +67,7 @@ export function reducePermissions(data: PermissionsPageData, ui: PermissionsUi, 
       if (!checked.ok) return {ui: {...ui, form: {...form, error: checked.error}}, handled: true};
       return {ui: {...ui, form: undefined, error: ''}, action: 'add_rule:' + JSON.stringify(checked.rule), handled: true};
     }
-    const move = (delta: number): EditorStep => ({ui: {...ui, form: {...form, field: cycle(form.field, FIELD_COUNT, delta), error: ''}}, handled: true});
+    const move = (delta: number): EditorStep => ({ui: {...ui, form: {...form, field: key.tab ? cycle(form.field, FIELD_COUNT, delta) : Math.max(0, Math.min(FIELD_COUNT - 1, form.field + delta)), error: ''}}, handled: true});
     if (key.tab) return move(key.shift ? -1 : 1);
     if (key.downArrow) return move(1);
     if (key.upArrow) return move(-1);
@@ -78,16 +93,19 @@ export function reducePermissions(data: PermissionsPageData, ui: PermissionsUi, 
   const ids = data.mode.options.map(option => option.id), shown = ui.draftMode ?? data.mode.current;
   const step = key.leftArrow ? -1 : key.rightArrow || input === ' ' || input === 'm' || input === 'M' ? 1 : 0;
   if (step && ids.length) {
-    const next = ids[cycle(Math.max(0, ids.indexOf(shown)), ids.length, step)]!;
+    const at = Math.max(0, ids.indexOf(shown));
+    const next = ids[key.leftArrow || key.rightArrow ? Math.max(0, Math.min(ids.length - 1, at + step)) : cycle(at, ids.length, step)]!;
     return {ui: {...ui, draftMode: next === data.mode.current ? undefined : next, error: ''}, handled: true};
   }
   if (key.return) return ui.draftMode && ui.draftMode !== data.mode.current ? {ui, action: 'set_mode:' + ui.draftMode, handled: true} : {ui, handled: true};
   if (key.upArrow || key.downArrow) {
-    const last = Math.max(0, data.rules.length - 1);
-    return {ui: {...ui, selected: Math.max(0, Math.min(last, Math.min(ui.selected, last) + (key.upArrow ? -1 : 1)))}, handled: true};
+    const order = [...ruleGroups(data).values()].flat();
+    const at = order.indexOf(Math.min(ui.selected, order.length - 1));
+    const next = Math.max(0, Math.min(order.length - 1, at + (key.upArrow ? -1 : 1)));
+    return {ui: {...ui, selected: order[next] ?? 0}, handled: true};
   }
-  if (input === 'a' || input === 'A') return {ui: {...ui, form: newForm(), error: ''}, handled: true};
-  if ((input === 'd' || input === 'D' || key.delete) && data.rules.length) {
+  if (input === 'n' || input === 'N') return {ui: {...ui, form: newForm(), error: ''}, handled: true};
+  if ((input === 'x' || input === 'X' || key.delete) && data.rules.length) {
     const rule = selectedRule(data, ui)!;
     return {ui: {...ui, confirmDelete: rule.id, error: ''}, handled: true};
   }
@@ -133,42 +151,54 @@ export function permissionsView(data: PermissionsPageData, ui: PermissionsUi, co
   const selectedColor = selectionLook({selected: true, windowColor}).color;
   const rows: EditorRow[] = [];
   const shown = ui.draftMode ?? data.mode.current, dirty = ui.draftMode !== undefined && ui.draftMode !== data.mode.current;
-  rows.push([{text: 'Mode  ', color: palette.panelLabel}, ...data.mode.options.flatMap((option, index): EditorCell[] => [
-    ...(index ? [{text: '   ', color: palette.fg}] : []),
+  const compact = columns < 46;
+  const modeRow: EditorCell[] = [{text: compact ? 'Mode ' : 'Mode  ', color: palette.panelLabel}, ...data.mode.options.flatMap((option, index): EditorCell[] => [
+    ...(index && !compact ? [{text: '   ', color: palette.fg}] : []),
     ...(() => {
       const hit: EditorClick = {kind: 'mode', id: option.id};
       return option.id === shown ? [{text: SELECT_LEAD, color: selectedColor, bold: true, lead: true as const, hit}, {text: option.id, color: selectedColor, bold: true, hit}]
         : [{text: SELECT_BLANK, color: palette.muted, lead: true as const, hit}, {text: option.id, color: palette.muted, hit}];
     })(),
-  ]), ...(dirty ? [{text: '  unsaved', color: palette.warning, bold: true, hit: {kind: 'save-mode'} as const}] : [])]);
+  ])];
+  rows.push(modeRow);
+  if (dirty) {
+    const badge: EditorCell = {text: '  unsaved', color: palette.warning, bold: true, hit: {kind: 'save-mode'}};
+    if (modeRow.reduce((n, cell) => n + stringWidth(cell.text), 0) + stringWidth(badge.text) <= columns) modeRow.push(badge);
+    else rows.push([badge]);
+  }
   const consequence = data.mode.options.find(option => option.id === shown)?.description ?? '';
-  rows.push([{text: '      ' + clipLine(consequence, Math.max(1, columns - 6)), color: palette.muted}]);
+  for (const line of wrapCells(consequence, Math.min(76, columns - 6))) rows.push([{text: '      ' + line, color: palette.muted}]);
   rows.push([]);
   rows.push([{text: 'Rules', color: palette.fg, bold: true}, {text: '  ·  ' + data.rules.length, color: palette.muted}]);
   let focusRow = 0;
-  rows.push([{text: '  + Add rule', color: selectedColor, hit: {kind: 'add'}}, {text: '  (a)', color: faint()}]);
-  if (!data.rules.length) rows.push([{text: '  No rules yet. Press a to add one, or choose "Always allow" on an approval card.', color: palette.muted}]);
+  rows.push([{text: '  + Add rule', color: selectedColor, hit: {kind: 'add'}}, {text: '  (n)', color: faint()}]);
+  if (!data.rules.length) for (const line of wrapCells('No rules yet. Press n to add one, or choose "Always allow" on an approval card.', columns - 2)) {
+    rows.push([{text: '  ' + line, color: palette.muted}]);
+  }
   const selectedIndex = Math.min(ui.selected, data.rules.length - 1);
-  for (const scope of SCOPES) {
-    const group = data.rules.filter(rule => rule.scope === scope);
-    if (!group.length) continue;
+  for (const [scope, group] of ruleGroups(data)) {
     rows.push([{text: '  ' + scope, color: palette.panelLabel}]);
-    for (const rule of group) {
-      const at = data.rules.indexOf(rule), active = at === selectedIndex, stats = rule.hits ? rule.hits + ' hit' + (rule.hits === 1 ? '' : 's') + ' · ' + ageLabel(rule.lastHit, now) : 'no hits';
+    for (const at of group) {
+      const rule = data.rules[at]!, active = at === selectedIndex, stats = rule.hits ? rule.hits + ' hit' + (rule.hits === 1 ? '' : 's') + ' · ' + ageLabel(rule.lastHit, now) : 'no hits';
       const confirming = ui.confirmDelete === rule.id;
       const pattern = safeText(rule.pattern), room = Math.max(8, columns - 4 - 6 - stringWidth(rule.tool) - 2 - stringWidth(stats) - 2);
       if (active) focusRow = rows.length;
       const hit: EditorClick = {kind: 'rule', index: at};
-      rows.push([
+      const indentAction = active && 4 + 5 + stringWidth(rule.tool) + 2 + Math.min(room, stringWidth(pattern)) + 2 + stringWidth(stats) + (confirming ? 26 : 10) > columns;
+      const line: EditorCell[] = [
         {text: '  ' + (active ? SELECT_LEAD : SELECT_BLANK), color: active ? selectedColor : palette.muted, lead: true, ...(active ? {bold: true} : {}), hit},
         {text: rule.decision.padEnd(5), color: decisionColor(rule.decision), bold: true, hit},
         {text: rule.tool + '  ', color: palette.fg, bold: active, hit},
         {text: clipLine(pattern, room), color: active ? palette.fg : palette.muted, hit},
         {text: '  ' + stats, color: faint(), hit},
-        ...(confirming ? [{text: '  Delete this rule? ', color: palette.warning, bold: true}, {text: 'y', color: palette.warning, bold: true, hit: {kind: 'confirm', yes: true} as const},
+      ];
+      rows.push(line);
+      if (!active) continue;
+      const buttons: EditorCell[] = confirming ? [{text: '  Delete this rule? ', color: palette.warning, bold: true}, {text: 'y', color: palette.warning, bold: true, hit: {kind: 'confirm', yes: true} as const},
           {text: ' / ', color: palette.warning, bold: true}, {text: 'n', color: palette.warning, bold: true, hit: {kind: 'confirm', yes: false} as const}]
-          : active ? [{text: '  [Delete]', color: palette.muted, hit: {kind: 'delete', index: at} as const}] : []),
-      ]);
+          : [{text: '  [Delete]', color: palette.muted, hit: {kind: 'delete', index: at} as const}];
+      if (indentAction) {if (confirming) focusRow = rows.length; rows.push(buttons);}
+      else line.push(...buttons);
     }
   }
   if (data.rules.length) rows.push([{text: '  Deny wins over ask, ask over allow; shell patterns match static token prefixes, paths use * ** ?.', color: faint()}]);
@@ -199,9 +229,9 @@ export function permissionsView(data: PermissionsPageData, ui: PermissionsUi, co
   const s = data.stats;
   rows.push([{text: 'This run', color: palette.fg, bold: true}, {text: '  ·  ' + s.approvals + ' approval' + (s.approvals === 1 ? '' : 's') + '  ·  ' + s.asked + ' asked you  ·  ' + s.reviewed + ' by review model  ·  ' + compactTokens(s.tokens) + ' tokens', color: palette.muted}]);
   if (ui.error) rows.push([{text: '▲ ' + ui.error, color: palette.error}]);
-  const footer = form ? 'Tab / ↑↓ Field · ←→ Choose · type to edit · Enter Add · Esc Cancel'
+  const footer = form ? columns < 66 ? '↑↓ Field · Enter Add · Esc Cancel' : 'Tab / ↑↓ Field · ←→ Choose · type to edit · Enter Add · Esc Cancel'
     : ui.confirmDelete ? 'y Delete · any other key Cancel'
-    : dirty ? 'Enter Save mode · ←→ Change · Esc Discard'
-    : '←→ Mode · ↑↓ Rule · a Add · d / Del Delete · Esc Back';
+    : dirty ? compact ? 'Enter Save mode · Esc Discard' : 'Enter Save mode · ←→ Change · Esc Discard'
+    : columns < 55 ? 'n Add · x / Del Delete · Esc Back' : '←→ Mode · ↑↓ Rule · n Add · x / Del Delete · Esc Back';
   return {rows, focusRow, footer};
 }

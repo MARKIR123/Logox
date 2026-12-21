@@ -45,7 +45,7 @@ export function overlayPage(ctx: ShellContext): ReactElement | null {
       onDismiss={id => {noticeBoard?.dismiss(id);}} onDismissAll={() => {noticeBoard?.dismissAll();}}/>
   </MouseHost>;
   if (surface?.kind === 'settings' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}><SettingsPage key={surface.id} items={surface.items} pages={surface.pages}
-    width={width} height={screenRows} saving={surface.saving ?? false} error={surface.error ?? ''} notice={notice} sub={surface.sub} theme={surface.theme}
+    width={width} height={screenRows} motion={motion} saving={surface.saving ?? false} error={surface.error ?? ''} notice={notice} sub={surface.sub} theme={surface.theme}
     onPreviewTheme={name => surfaces.previewTheme(surface.id, name)} onToggleThemeBackground={name => surfaces.toggleThemeBackground(surface.id, name)} onChooseTheme={name => {void surfaces.chooseTheme(surface.id, name);}} onCloseTheme={() => surfaces.cancel()}
     onSave={changes => {void surfaces.saveSettings(surface.id, changes);}} onPreview={(key, value) => surfaces.previewSetting(surface.id, key, value)}
     onDiscard={() => surfaces.cancel()} onOpenPage={id => surfaces.openSettingsPage(surface.id, id)} onCloseSub={() => surfaces.closeSettingsPage(surface.id)}
@@ -58,6 +58,7 @@ export function overlayPage(ctx: ShellContext): ReactElement | null {
     onClose={() => surfaces.cancel()} onModel={actorId => {void surfaces.ensembleModel(surface.id, actorId).catch(error => flash(error instanceof Error ? error.message : String(error), 3500, 'error'));}}
     onNotice={text => flash(text, 3500, 'info')}
     onRestore={name => {void surfaces.ensembleRestore(surface.id, name).then(result => flash(result.message, 3500, result.ok ? 'success' : 'error'));}}
+    onSkill={action => {void surfaces.ensembleSkill(surface.id, action).then(result => flash(result.message, 4000, result.ok ? 'success' : 'error'));}}
     onEdit={path => {void surfaces.ensembleEdit(surface.id, path).then(result => flash(result.message, 5000, result.ok ? 'success' : 'error'));}}/></MouseHost>;
   if (surface?.kind === 'anamnesis' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}><AnamnesisPage key={surface.id} data={surface.data} width={width} height={screenRows} motion={motion} error={surface.error ?? ''} notice={notice}
     onClose={() => surfaces.cancel()}

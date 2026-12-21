@@ -8,6 +8,7 @@ import {runNoticeAction} from '../input/notice-actions.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
 import type {SceneAction, SceneRow} from './scene.js';
 import {stageFoldOpen} from './stage.js';
+import {scriptChildAt} from './fold-id.js';
 import {previewState, retryImage} from '../terminal/image-source.js';
 import {pastedImageFile} from '../../context/images.js';
 import {copyToClipboard} from '../terminal/clipboard.js';
@@ -22,6 +23,14 @@ export function activateImage(ctx: Pick<ShellContext, 'surfaces'>, path: string)
 
 export function applyTitle(ctx: Pick<ShellContext, 'surfaces' | 'flash'>, runId: string) {
   void ctx.surfaces?.applyTitle?.(runId).catch(error => ctx.flash(error instanceof Error ? error.message : 'Could not rename session', 3500, 'error'));
+}
+
+export function inspectTool(ctx: Pick<ShellContext, 'surfaces' | 'flash'>, id?: string): void {
+  const child = id && scriptChildAt(id);
+  const unavailable = () => ctx.flash('Select an individual tool call to see growth', 2500, 'warning');
+  if (!id || !ctx.surfaces?.inspectTool) {unavailable(); return;}
+  void ctx.surfaces.inspectTool(child ? child.messageId : id, child ? child.index : undefined)
+    .then(opened => {if (!opened) unavailable();}, () => ctx.flash('Could not open tool statistics', 2500, 'error'));
 }
 
 export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: SceneRow | undefined, event: SgrMouseEvent): void {
@@ -96,6 +105,7 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
     const id = act.foldId;
     const cardApproval = stage ? pending.find(item => item.kind === 'permission' && (item.requestId === id || item.activityId === id)) : undefined;
     if (cardApproval) {ctx.focusRequest(cardApproval); return;}
+    if (stage && event.ctrl) {inspectTool(ctx, id); return;}
     setScene(prev => ({...prev, folds: {...prev.folds, [id]: !(stage ? stageFoldOpen(snapshot, id, prev.folds, act.expanded) : isFoldOpen(prev, id, false))}}));
     return;
   }

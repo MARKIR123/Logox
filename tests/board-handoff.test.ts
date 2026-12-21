@@ -24,7 +24,7 @@ const messages = (request: ModelRequest) => request.messages.map(m => m.text).jo
 const occurrences = (text: string, part: string) => text.split(part).length - 1;
 
 type Submit = (text: string) => Promise<ModelRequest[]>;
-type Session = (id: string, task: (submit: Submit, ledger: () => Promise<string>, app: Awaited<ReturnType<typeof createTestApplication>>) => Promise<void>, first?: ModelTurn | (() => Promise<never>)) => Promise<void>;
+type Session = (id: string, task: (submit: Submit, ledger: () => Promise<string>, app: Awaited<ReturnType<typeof createTestApplication>>) => Promise<void>, response?: ModelTurn | ((request: ModelRequest) => Promise<ModelTurn>)) => Promise<void>;
 
 async function project(run: (session: Session, revise: (body: string) => Promise<void>) => Promise<void>) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'logox-test-board-')));
@@ -41,7 +41,7 @@ async function project(run: (session: Session, revise: (body: string) => Promise
       const provider: Provider = {async respond(request) {
         requests.push(request);
         if (requests.length !== 1 || !first) return reply;
-        return typeof first === 'function' ? first() : first;
+        return typeof first === 'function' ? first(request) : first;
       }};
       const app = await createTestApplication({cwd, config, sessionId, provider, resourceOptions: {home, boundary: root}, env: {}, authPath: join(root, 'auth.json')});
       try {
@@ -109,6 +109,58 @@ test('a folded card is restored once to the actual provider projection without r
     delivered(next, original);
     delivered((await submit(question))[0]!, original);
     assert.equal(occurrences(await ledger(), original), 2);
+  });
+}));
+
+test('a late dream cannot replace the correction handed to a fresh teammate', () => project(async (session, revise) => {
+  await session('source', async submit => {await submit('Discuss team practices.');});
+  const stale = '迟到的旧稿：两者合并评估。';
+  await session('source', async (_submit, _ledger, app) => {
+    const result = await app.anamnesis.runNow('dream').done;
+    assert.equal(result.status, 'completed');
+  }, async request => {
+    assert.ok(messages(request).includes(original), 'dream sampled the earlier record');
+    await revise(correction);
+    const change = {op: 'save', scope: 'project', name: 'team-learning', description: 'How the team learns', type: 'project', content: stale};
+    return {stop: 'complete', message: {role: 'assistant', text: JSON.stringify({operations: [change]})}};
+  });
+  await session('successor', async submit => {
+    const requests = await submit('@techne ' + question);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0]!.fingerprint?.ownerId, 'techne');
+    assert.ok(!messages(requests[0]!).includes(stale), 'late draft reached the successor');
+    delivered(requests[0]!, correction);
+  });
+}));
+
+test('a dream cut short never reaches a fresh teammate; a late one keeps the correction yet lands its independent record across a restart', () => project(async (session, revise) => {
+  await session('source', async submit => {await submit('Discuss team practices.');});
+  const stale = '迟到的旧稿：两者合并评估。';
+  const change = {op: 'save', scope: 'project', name: 'team-learning', description: 'How the team learns', type: 'project', content: stale};
+  const cadence = {op: 'save', scope: 'project', name: 'review-cadence', description: 'Weekly skill review cadence', type: 'project', content: 'Review learned skills every Friday.'};
+  await session('source', async (_submit, _ledger, app) => {
+    const result = await app.anamnesis.runNow('dream').done;
+    assert.equal(result.status, 'failed');
+    assert.match(result.status === 'failed' ? result.error : '', /incomplete dream answer/);
+  }, async () => ({stop: 'other', message: {role: 'assistant', text: JSON.stringify({operations: [change, cadence]})}}));
+  await session('cut', async submit => {
+    const [request] = await submit('@techne ' + question);
+    assert.ok(!messages(request!).includes(stale) && !request!.system.includes('review-cadence'), 'nothing of the cut answer was applied');
+    delivered(request!, original);
+  });
+  await session('source', async (_submit, _ledger, app) => {
+    const {runId, done} = app.anamnesis.runNow('dream');
+    assert.equal((await done).status, 'completed');
+    assert.equal(app.store.activities.get('source', runId)?.stage, 'Saved 1 memory record, kept 1 newer edit');
+  }, async () => {
+    await revise(correction);
+    return {stop: 'complete', message: {role: 'assistant', text: JSON.stringify({operations: [change, cadence]})}};
+  });
+  await session('successor', async submit => {
+    const [request] = await submit('@techne ' + question);
+    assert.ok(!messages(request!).includes(stale), 'late draft reached the successor');
+    assert.ok(request!.system.includes('review-cadence.md (project): Weekly skill review cadence'), 'the independent record reached the successor');
+    delivered(request!, correction);
   });
 }));
 

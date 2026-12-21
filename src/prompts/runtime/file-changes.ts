@@ -30,6 +30,10 @@ export function fileHunkHeader(from: number, to: number, deleted: boolean): stri
   return deleted ? '@@ removed after line ' + (from === to ? from : from) + ' @@' : '@@ lines ' + (from === to ? from : from + '-' + to) + ' @@';
 }
 
+export function editOmittedError(file: string, ranges: string): string {
+  return 'Not edited: lines ' + ranges + ' of ' + file + ' were not shown after folding. Read those lines, then retry the edit.';
+}
+
 /** Edit refused: the match lies in lines that changed after the actor saw them and were not shown to it. */
 export function editUnseenError(file: string, ranges: string): string {
   return 'Not edited: lines ' + ranges + ' of ' + file + ' changed since you last saw them and were not shown to you. Read just those lines, then repeat the edit.';

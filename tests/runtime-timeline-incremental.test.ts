@@ -73,7 +73,7 @@ function concurrentSession(id: string) {
       title: 'SendMessage', state: 'completed', elapsedMs: 1,
       call: {id: message, name: 'SendMessage', arguments: JSON.stringify({to, type, message})}}});
   };
-  const delivery = (activityId: string, text: string) => store.message(id, ownerId, 'user', '[Message from techne]\n' + text,
+  const delivery = (activityId: string, text: string) => store.message(id, ownerId, 'user', '[Reply from techne]\n' + text,
     {activityId, source: 'techne', inputKind: 'collaboration'});
   const check = (activityId: string, event: string) => store.message(id, ownerId, 'user',
     '[Event ' + event + '; collaboration; source prosoche]\nCheck progress', {activityId, inputKind: 'collaboration',

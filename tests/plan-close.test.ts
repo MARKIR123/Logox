@@ -74,10 +74,10 @@ test('the board: the settling accept gets the close hint, close ends the plan, a
     const call = (args: Parameters<typeof executePlan>[0], caller = 'logox') => executePlan(args, {caller, board: f.plans});
     assert.equal((await call({op: 'create', title: 'Theme', nodes: [{title: 'Design', owner: 'techne'}, {title: 'Ship', owner: 'kalon'}]})).isError, false);
     const first = await call({op: 'accept', id: '1', evidence: ['x']});
-    assert.doesNotMatch(first.text, /Close the plan/);
+    assert.equal(first.text, 'Accepted 1; p1 active · 1/2 top-level accepted.');
     const second = await call({op: 'accept', id: '2', evidence: ['y']});
     assert.ok(second.text.endsWith('\n' + PLAN_DONE_HINT), second.text);
-    assert.match(second.text, /Plan p1 is done: 2\/2/);
+    assert.match(second.text, /^Accepted 2; p1 done · 2\/2 top-level accepted\./);
     assert.equal(f.plans.active()!.status, 'done', 'a done plan is still the open one');
     assert.match((await call({op: 'create', title: 'Next'})).text, /already open/);
     // A companion gets no hint and cannot close.
@@ -85,7 +85,8 @@ test('the board: the settling accept gets the close hint, close ends the plan, a
     const closed = await call({op: 'close'});
     assert.equal(closed.isError, false);
     assert.doesNotMatch(closed.text, /Close the plan/);
-    assert.match(closed.text, /Closed plan p1 "Theme"\.\nPlan p1 is closed/);
+    assert.equal(closed.text, 'p1 closed · 2/2 top-level accepted.');
+    assert.equal(closed.planOutline, (await call({})).text);
     assert.equal(f.plans.active(), undefined, 'a closed plan is not the open one');
     assert.equal(f.plans.peek()!.status, 'closed', 'but it stays readable as the latest plan');
     assert.match(f.plans.describe(), /^Plan p1 "Theme" \[closed\]/);
@@ -103,7 +104,7 @@ test('the board: the settling accept gets the close hint, close ends the plan, a
     // Closing while a plan batch also adds nothing unsettled is atomic: [accept, close] closes in one call without the hint.
     const both = await call({ops: [{op: 'accept', id: '1', evidence: ['done']}, {op: 'close'}]});
     assert.equal(both.isError, false, both.text);
-    assert.doesNotMatch(both.text, /Close the plan/);
+    assert.equal(both.text, 'Accepted 1; p2 closed · 1/1 top-level accepted.');
     assert.equal(f.plans.peek()!.status, 'closed');
   } finally {await f.close();}
 });

@@ -1,4 +1,5 @@
 import {defineTool} from '../metadata.js';
+import {skillRevision} from '../../resources/skill-provenance.js';
 import {readFile} from 'node:fs/promises';
 import {z} from 'zod';
 import type {ToolResult} from '../types.js';
@@ -43,7 +44,7 @@ async function search(query: string, actorId: string, library: SkillLibrary): Pr
   const nameHits = (skill: SkillResource) => words.filter(word => skill.name.includes(word)).length;
   const used = (skill: SkillResource) => uses[skill.name]?.count ?? 0;
   const ranked = [...matches].sort((a, b) => nameHits(b) - nameHits(a) || Number(archived.has(a)) - Number(archived.has(b)) || used(b) - used(a) || a.name.localeCompare(b.name)).slice(0, limit);
-  const lines = ranked.map(skill => [skill.name, skill.category ?? 'core', ...(archived.has(skill) ? ['archived'] : []), `uses ${used(skill)}`, oneLine(skill.description, 120), skill.path].join(' · '));
+  const lines = ranked.map(skill => [skill.name, skill.category ?? 'core', ...(archived.has(skill) ? ['archived'] : []), `uses ${used(skill)}`, oneLine(skill.description, 256), skill.path].join(' · '));
   return {text: lines.join('\n') + (matches.length > limit ? `\n(${matches.length - limit} more; narrow the query)` : ''), isError: false};
 }
 
@@ -60,7 +61,9 @@ function closest(name: string, skills: readonly SkillResource[]): string[] {
 
 const stripFrontmatter = (text: string) => text.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').trim();
 
-async function load(name: string, actorId: string, library: SkillLibrary, used: (path: string) => void): Promise<ToolResult> {
+type Used = (path: string, revision: string, skill: SkillResource) => void;
+
+async function load(name: string, actorId: string, library: SkillLibrary, used: Used): Promise<ToolResult> {
   const visible = library.visible(actorId), wanted = name.trim().toLowerCase();
   let skill = visible.find(item => item.name === wanted), restored = false;
   if (!skill && library.restore && library.archived?.(actorId).some(item => item.name === wanted)) {
@@ -68,15 +71,22 @@ async function load(name: string, actorId: string, library: SkillLibrary, used: 
     catch (error) {return {text: `Could not restore archived skill ${wanted}: ${error instanceof Error ? error.message : 'restore failed'}. Use Skill search to find an active alternative, or tell the user the named skill could not be restored.`, isError: true};}
   }
   if (!skill) return {text: skillLoadUnknown(name, closest(name.trim(), visible)), isError: true};
-  let text: string;
-  try {text = await readFile(skill.path, 'utf8');}
+  return readSkill(skill, used, restored);
+}
+
+/** Read an already resolved, visible skill. A command never implicitly restores an archive. */
+export async function readSkill(skill: SkillResource, used: Used, restored = false, expectedRevision?: string) {
+  let bytes: Buffer;
+  try {bytes = await readFile(skill.path);}
   catch (error) {return {text: `Could not read skill ${skill.name} (${skill.path}): ${error instanceof Error ? error.message : 'read failed'}. Use Skill search to check its current path, or ask the user to restore access.`, isError: true};}
-  try {used(skill.path);} catch {}
-  return {text: `Skill ${skill.name} (${skill.path})${restored ? '\n' + 'Restored from the archive.' : ''}\n\n${stripFrontmatter(text)}`, isError: false};
+  const revision = skillRevision(bytes);
+  if (expectedRevision && expectedRevision !== revision) return {text: 'Command skill changed. Run /reload and review it before submitting again.', isError: true};
+  try {used(skill.path, revision, skill);} catch {}
+  return {text: `Skill ${skill.name} (${skill.path}) [${skill.source ?? 'unknown'}@${revision.slice(0, 12)}]${restored ? '\n' + 'Restored from the archive.' : ''}\n\n${stripFrontmatter(bytes.toString('utf8'))}`, isError: false};
 }
 
 /** `used` counts the load as a use of the skill file, the same way a successful `Read` of it does. */
-export async function executeSkill(args: SkillArgs, actorId: string, library: SkillLibrary | undefined, used: (path: string) => void): Promise<ToolResult> {
+export async function executeSkill(args: SkillArgs, actorId: string, library: SkillLibrary | undefined, used: Used): Promise<ToolResult> {
   if (!library) return {text: SKILL_NO_LIBRARY, isError: true};
   if (args.action === 'search') return search(args.query ?? '', actorId, library);
   if (!args.name?.trim()) return {text: SKILL_LOAD_NEEDS_NAME, isError: true};

@@ -63,6 +63,44 @@ test('lineDiff finds separate hunks and remapRanges follows them', () => {
   assert.deepEqual(remapRanges([{from: 6, to: 6}], hunks, after.length), [{from: 8, to: 8}]);
 });
 
+test('restored pages from one canonical file allow only shown spans; Read opens just its page', async t => {
+  const f = await fixture(t, 'head\nfirst\ngap\nsecond\ntail');
+  const tools = new Tools(f.root, undefined, new PermissionEngine(f.root, 'creative'), {home: f.root, snapshots: f.snapshots});
+  const bytes = await readFile(f.file);
+  tools.noteRestoredReads('s', 'techne', [2, 4].map(line => ({path: f.file, bytes, ranges: [{from: line, to: line}]})));
+  assert.equal(await f.snapshots.views.collect('techne', 's'), null);
+  await assert.rejects(f.edit('techne', 'head', 'x'), /lines 1 .*not shown.*Read/);
+  await assert.rejects(f.edit('techne', 'first\ngap', 'x'), /lines 3 .*not shown.*Read/);
+  await f.edit('techne', 'first', 'first\nadded');
+  await f.edit('techne', 'second', 'SECOND');
+  await assert.rejects(f.edit('techne', 'gap', 'x'), /lines 4 .*not shown.*Read/);
+  await f.read('techne', 4, 1);
+  await f.edit('techne', 'gap', 'x');
+  await assert.rejects(f.edit('techne', 'tail', 'y'), /lines 6 .*not shown.*Read/);
+  await writeFile(f.file, 'head\nfirst\nadded\nx\nSECOND external\ntail');
+  await assert.rejects(f.edit('techne', 'SECOND', 'blind'), /lines 5 .*changed since you last saw/);
+  await f.edit('kalon', 'head', 'new head');
+  assert.match(await f.snapshots.views.collect('techne', 's') ?? '', /new head/);
+  await f.edit('techne', 'new head', 'final head');
+  await assert.rejects(f.edit('techne', 'tail', 'blind'), /lines 6 .*not shown.*Read/);
+});
+
+for (const pointer of [true, false]) test(`restored ${pointer ? 'pointer' : 'page'} never acknowledges a peer write`, async t => {
+  const f = await fixture(t, 'head\ntail');
+  const tools = new Tools(f.root, undefined, new PermissionEngine(f.root, 'creative'), {home: f.root, snapshots: f.snapshots});
+  await f.read('techne');
+  await f.edit('kalon', 'head', 'changed');
+  tools.forgetFileViews('s', 'techne');
+  tools.noteRestoredReads('s', 'techne', [{path: f.file, bytes: await readFile(f.file), ranges: pointer ? [] : [{from: 2, to: 2}]}]);
+  const write = () => executeWrite({file_path: f.file, content: 'new'}, f.file, f.snapshots, 'a', signal, 'techne', undefined, 's');
+  await assert.rejects(write(), /kalon/);
+  if (pointer) await assert.rejects(f.edit('techne', 'tail', 'x'), /not shown.*Read/);
+  await f.read('techne', 2, 1);
+  await assert.rejects(f.edit('techne', 'changed', 'x'), /not shown.*Read/);
+  await f.read('techne');
+  await write();
+});
+
 test('a peer edit reaches the other actor as one note with its hunks, and the shown lines count as seen', async t => {
   const f = await fixture(t, numbered(200));
   await f.read('techne');

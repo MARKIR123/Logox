@@ -41,7 +41,7 @@ test('settings: an overflowing list shows the thumb in the last cell of the righ
   const marks = long.rows.slice(0, long.listRows).map(row => [...cell(row)].pop());
   assert.equal(marks[0], THUMB_GLYPH, 'the thumb starts on the first row at the top');
   assert.ok(marks.filter(mark => mark === THUMB_GLYPH).length < long.listRows);
-  assert.ok(long.rows.slice(0, long.listRows).every(row => [...cell(row)].length === 80), 'every list row ends at the right edge');
+  assert.ok(long.rows.slice(0, long.listRows).every(row => [...cell(row)].length === 76), 'every list row ends at the centered list margin (x + listWidth + 2 = 4 + 70 + 2)');
   const bottom = settingsLayout({items: many, pages: [], view: {...view, selected: 29, scroll: 999}, width: 80, height: 16, y: 0, pointer: null, hoverColor: '#ffffff'});
   assert.equal([...cell(bottom.rows[bottom.listRows - 1]!)].pop(), THUMB_GLYPH, 'scrolled to the end the thumb is on the last row');
   const short = settingsLayout({items: many.slice(0, 2), pages: [], view, width: 80, height: 30, y: 0, pointer: null, hoverColor: '#ffffff'});

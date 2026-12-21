@@ -1,6 +1,23 @@
 import {closeSync, fstatSync, mkdirSync, openSync, readSync, watch} from 'node:fs';
 import {dirname} from 'node:path';
-import type {ChildProcess, SpawnOptions} from 'node:child_process';
+import {spawn, type ChildProcess, type SpawnOptions} from 'node:child_process';
+
+// Windows PowerShell can exit before its first statement when its launching CLI exits.
+// A detached Node parent keeps the shell attached until it exits. Arguments are passed
+// verbatim after --, never interpolated into the relay. taskkill /T still owns the tree.
+const windowsFileRelay = [
+  "const {spawn} = require('node:child_process');",
+  "const child = spawn(process.argv[1], process.argv.slice(2), {stdio:'inherit', windowsHide:true});",
+  "child.once('error', e => { console.error(e.message); process.exitCode = 1; });",
+  "child.once('exit', code => { process.exitCode = code ?? 1; });",
+].join('\n');
+
+export function spawnJob(command: string, args: readonly string[], options: SpawnOptions, files?: FileProcessOutput): ChildProcess {
+  if (!files) return spawn(command, [...args], {...options, stdio: ['ignore', 'pipe', 'pipe']});
+  return files.spawn(stdio => process.platform === 'win32'
+    ? spawn(process.execPath, ['-e', windowsFileRelay, '--', command, ...args], {...options, detached: true, stdio})
+    : spawn(command, [...args], {...options, stdio}));
+}
 
 type Receive = (chunk: Buffer, stream: 'stdout' | 'stderr') => void;
 

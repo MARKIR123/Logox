@@ -189,6 +189,12 @@ const named = (value: string, prefix = ''): Variant[] => unique([prefix + clean(
 /** Module IDs, data projection and semantic accents stay together; styles only arrange plans. */
 const registry: Readonly<Record<StatusbarId, Descriptor>> = {
   role: {icon: '', token: 'accent', build: status => named(status.name)},
+  account: {icon: '', token: 'question', build: ({account}) => {
+    if (!account) return [];
+    const label = clean(account.label);
+    return account.next ? [plain(label + ' → ' + clean(account.next) + ' · Next turn'), plain('Next: ' + clean(account.next)), plain('Next turn')]
+      : unique([label, 'Account']).map(plain);
+  }},
   model: {icon: '', token: 'question', build: status => {
     if (!status.model) return [plain('No model')];
     const model = clean(displayModelName(status.model.model));
@@ -228,7 +234,7 @@ const registry: Readonly<Record<StatusbarId, Descriptor>> = {
   git: {icon: '', token: 'success', build: gitVariants},
 };
 /** Narrow-width priority: role first, then permission, the gauge, model, effort, cache, state, git, session, project and finally tokens and cost. */
-export const statusbarPriority: readonly StatusbarId[] = ['role', 'permission', 'context', 'model', 'effort', 'cache', 'state', 'git', 'session', 'project', 'tokens', 'cost'];
+export const statusbarPriority: readonly StatusbarId[] = ['role', 'permission', 'context', 'model', 'account', 'effort', 'cache', 'state', 'git', 'session', 'project', 'tokens', 'cost'];
 
 /** `hovered` tints one widget; `now` (epoch milliseconds, default the wall clock) is the instant countdowns are drawn at. */
 export interface StatusbarOptions {readonly hovered?: StatusbarId | null; readonly now?: number}

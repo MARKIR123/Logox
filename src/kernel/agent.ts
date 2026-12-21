@@ -159,7 +159,7 @@ export function createAgent(options: AgentOptions): ActorExecutor<string> {
         signal: context.signal, hasPendingInbox: () => run.context.hasPendingInbox?.() ?? false, background: options.tools.background});
       const pacing = new ToolPacing(context.history.some(entry => entry.activityId === context.activityId && entry.step?.automaContextSignal));
       const run: AgentRun = {
-        options, messages, steps, state, asks, wait, taskModel, approvalHandled, concurrency, pacing, repeat: new RepeatGuard(options.cwd),
+        options, messages, steps, state, asks, wait, taskModel, approvalHandled, concurrency, pacing, repeat: new RepeatGuard(options.cwd, !!options.onRepeatLimit),
         context: {...context, ...(options.onRepeatLimit ? {onRepeatLimit: options.onRepeatLimit} : {}),
           reviewMessages: () => [...userRequests, ...messages.filter(message => message.role === 'assistant')]},
         persist: async (message, step, includeExcludedUsage) => {

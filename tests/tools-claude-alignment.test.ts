@@ -188,21 +188,14 @@ test('大驼峰 Read/Write/Edit/Shell 工具端到端执行', async () => {
 });
 
 import {Collaboration} from '../src/actors/collaboration.js';
-import {Journal} from '../src/store/journal.js';
 
 test('SendMessage：Subagent 向 Logox 或同伴发送中途即时反馈与阻碍消息', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'logox-sendmessage-'));
   try {
-    const journal = new Journal(directory);
-    const dispatched: Array<{owner: string; prompt: string}> = [];
-    const collaboration = new Collaboration({
-      sessionId: 's',
-      journal,
+    const delivered: Array<{owner: string; prompt: string}> = [];
+    const collaboration = new Collaboration({sessionId: 's', members: () => ['logox', 'techne', 'kalon', 'aletheia'],
       member: id => ['logox', 'techne', 'kalon', 'aletheia'].includes(id),
-      enqueue: (ownerId, prompt) => {
-        dispatched.push({owner: ownerId, prompt});
-        return {activityId: 'a-1', done: Promise.resolve(), cancel: () => {}};
-      },
+      post: async (owner, prompt) => {delivered.push({owner, prompt});},
     });
 
     const context = mockContext(directory, 's');
@@ -218,11 +211,11 @@ test('SendMessage：Subagent 向 Logox 或同伴发送中途即时反馈与阻�
     }, context);
 
     assert.equal(feedback.isError, false);
-    assert.match(feedback.text, /Delivered message to logox/);
-    assert.equal(dispatched.length, 1);
-    assert.equal(dispatched[0]!.owner, 'logox');
-    assert.match(dispatched[0]!.prompt, /Message from techne · 约束冲突汇报/);
-    assert.match(dispatched[0]!.prompt, /发现约束冲突：曲柄下死点超出 viewBox 底部 25px/);
+    assert.match(feedback.text, /without waking/);
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0]!.owner, 'logox');
+    assert.match(delivered[0]!.prompt, /Message from techne · 约束冲突汇报/);
+    assert.match(delivered[0]!.prompt, /发现约束冲突：曲柄下死点超出 viewBox 底部 25px/);
   } finally {
     await rm(directory, {recursive: true, force: true});
   }

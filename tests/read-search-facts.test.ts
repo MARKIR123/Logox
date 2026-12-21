@@ -7,6 +7,7 @@ import {executeRead} from '../src/tools/ReadTool/ReadTool.js';
 import {executeGlob} from '../src/tools/GlobTool/GlobTool.js';
 import {executeGrep, type GrepArgs} from '../src/tools/GrepTool/GrepTool.js';
 import {toolFactsSchema} from '../src/tools/facts.js';
+import {contentRow, grepResult} from '../src/tools/GrepTool/results.js';
 
 async function setup(t: TestContext, body: string) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'logox-search-')));
@@ -87,4 +88,22 @@ test('head_limit can stop on a context row; this is not an empty search', async 
   const result = await grep({pattern: 'needle', output_mode: 'content', '-B': 1, head_limit: 1});
   assert.equal(result.text, 'item.txt-1- intro\n(Search stopped at 1 record.)');
   assert.deepEqual(result.facts?.search, {mode: 'content', files: 1, matches: 0, context: 1, clipped: 0, limited: true, limit: 1});
+});
+
+test('Grep: repeat paths disappear only for unambiguous numbered inline content', async t => {
+  const {grep} = await setup(t, 'hit\n\nhit   \n');
+  const args = {pattern: 'hit', output_mode: 'content'} as const;
+  const result = await grep({...args, '-C': 1});
+  assert.equal(result.inline?.text, 'item.txt\n1: hit\n2- \n3: hit   ');
+  assert.equal(result.text, 'item.txt:1: hit\nitem.txt-2- \nitem.txt:3: hit   ');
+  for (const extra of [{'-n': false}, {multiline: true}, {head_limit: 1}]) {
+    assert.equal((await grep({...args, ...extra})).inline?.text, undefined);
+  }
+  const hits = [contentRow('a', 1, 'hit'), contentRow('b', 2, 'hit')];
+  assert.equal(grepResult(hits, false, args).inline?.text, undefined);
+  for (const path of ['5: filename', '2- name', 'a\nb']) {
+    assert.equal(grepResult([contentRow(path, 1, 'hit'), contentRow(path, 2, 'hit')], false, args).inline?.text, undefined);
+  }
+  const clipped = contentRow('a', 3, 'hit'.repeat(900));
+  assert.equal(grepResult([...hits, clipped, clipped], false, args).inline?.text?.endsWith(' … [clipped]'), true);
 });

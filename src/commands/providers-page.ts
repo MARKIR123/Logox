@@ -1,121 +1,114 @@
-/**
- * The `/providers` page of one session: which provider is being viewed (`viewingProviderIndex`), the last test or sync
- * status of each provider, the page rows, and the page actions (next/previous, test, refresh models, logout with its
- * confirmation). It owns both pieces of state; it reads the registry and model pool and deletes through the injected
- * provider-management functions.
- */
+/** Provider actions target a named connection; only the terminal owns browsing focus. */
+import {ProviderError} from '../providers/http.js';
+import {presets} from '../config/config.js';
+import type {LoginWizardOutcome} from '../providers/login-wizard.js';
 import type {ProviderRegistry} from '../providers/registry.js';
 import type {ModelPool} from '../providers/model-pool.js';
 import {displayModelNames, formatContextWindow} from '../config/model-preferences.js';
 import {marksText} from '../providers/model-marks.js';
 import type {ProviderManagement} from '../providers/management.js';
-import type {CommandResult, TabLine} from '../runtime/command-surface.js';
-import {row} from './tab-rows.js';
+import type {CommandResult, ProviderRow} from '../runtime/command-surface.js';
 
 export interface ProvidersPageDeps {
   registry: ProviderRegistry; modelPool: ModelPool; management: Pick<ProviderManagement, 'providerUsers' | 'usersLabel' | 'removeProvider'>;
   signal: AbortSignal;
   /** The session selection, used to pick the first viewed provider. */
-  selection(): {provider: string};
+  selection(): {provider: string; model: string};
+  login(provider: string | undefined, directKey: boolean): Promise<LoginWizardOutcome>;
+  saveSelection(next: ProviderRegistry): Promise<void>;
   isEnsembleBusy(): boolean;
   /** The window a logout is attributed to. */
   commandOwner(): string;
   refreshPage(): void;
 }
 
+/** Never echo raw endpoints, keys, or provider response bodies in a page snapshot. */
+function failureReason(error: unknown): string {
+  if (error instanceof Error && error.name === 'TimeoutError') return 'Request timed out';
+  if (!(error instanceof ProviderError)) return 'Request failed';
+  const status = error.diagnostic?.status;
+  const reason = {authentication: 'Check credentials', quota: 'Quota reached', temporary: 'Service or network unavailable',
+    capacity: 'Context limit reached', model_missing: 'Model unavailable', protocol: 'Invalid request or response'}[error.category];
+  return status && status >= 400 ? reason + ' (HTTP ' + status + ')' : reason;
+}
+
 export function createProvidersPage(deps: ProvidersPageDeps) {
   const {registry, modelPool, management, signal, selection, isEnsembleBusy, commandOwner, refreshPage} = deps;
-  let viewingProviderIndex = -1;
-  const providerStatuses = new Map<string, string>();
-  const rows = (): TabLine[] => {
-    const names = registry.names();
-    if (names.length === 0) {
-      return [row.heading('Connected Providers'), row.rule(), row.text('No providers currently configured.'), row.blank(),
-        row.text('Run /login to add an official provider or custom reverse proxy.')];
-    }
-    if (viewingProviderIndex < 0 || viewingProviderIndex >= names.length) {
-      const activeIdx = names.indexOf(selection().provider);
-      viewingProviderIndex = activeIdx >= 0 ? activeIdx : 0;
-    }
-    const current = names[viewingProviderIndex]!;
-    const poolModels = modelPool.snapshot();
-    const currentModels = poolModels.filter(m => m.provider === current);
-
-    // Horizontal Provider Navigation
-    const navItems = names.map(name => name + ' (' + poolModels.filter(m => m.provider === name).length + ')');
-
-    const candSettings = registry.candidate(current).selection();
-    const statusText = providerStatuses.get(current) ?? '● Ready (press [t] to test)';
-
-    const lines: TabLine[] = [
-      row.tabs(navItems, viewingProviderIndex),
-      row.rule(),
-      row.field('Provider', current),
-      row.field('Base URL', candSettings.baseUrl),
-      row.field('Status', statusText),
-      row.field('Models count', currentModels.length),
-      row.blank(),
-      row.rule('Models (' + currentModels.length + ')'),
-    ];
-
-    if (currentModels.length === 0) {
-      lines.push(row.text('  No models cached. Press [r] to fetch models from provider.'));
-    } else {
-      const labels = displayModelNames(currentModels.map(m => m.id));
-      for (const m of currentModels) {
-        const win = formatContextWindow(m.window);
-        const eff = m.thinkingLevels && m.thinkingLevels.length > 0
-          ? '✦ ' + m.thinkingLevels.filter((l: string) => l !== 'auto').join(' / ')
-          : '-';
-        const offlineTag = m.isOffline ? ' [offline]' : '';
-        lines.push(row.bullet((labels.get(m.id) ?? m.id) + offlineTag + ' · ' + win + ' · Thinking: ' + eff + ' · ' + marksText(modelPool.marks.marks(current, m.id))));
-      }
-    }
-    return lines;
+  const providerStatuses = new Map<string, Pick<ProviderRow, 'status' | 'state' | 'checkedAt' | 'lastError'>>();
+  let editing = false;
+  const rows = (): ProviderRow[] => {
+    const pool = modelPool.snapshot(), active = selection();
+    return registry.names().map(name => {
+      const models = pool.filter(m => m.provider === name);
+      const labels = displayModelNames(models.map(m => m.id));
+      const url = new URL(registry.candidate(name).selection().baseUrl);
+      const current = active.provider === name && !!active.model;
+      const account = !!presets[name]?.account;
+      return {kind: 'provider', name, current, baseUrl: url.origin + url.pathname, account,
+        auth: account ? 'Account' : 'API key / endpoint', ...(current ? {currentModel: active.model} : {}),
+        ...(providerStatuses.get(name) ?? {state: 'idle', status: 'Not tested'}),
+        models: models.map(m => ({id: m.id, current: current && active.model === m.id, name: labels.get(m.id) ?? m.id, window: formatContextWindow(m.window),
+          thinking: m.thinkingLevels?.filter(l => l !== 'auto').join(' / ') || '—', offline: !!m.isOffline,
+          marks: marksText(modelPool.marks.marks(name, m.id))}))};
+    });
   };
-  /** Runs one action of the providers tab; unknown actions do nothing. */
-  const action = async (name: string): Promise<CommandResult> => {
-    const names = registry.names();
-    if (name === 'next_provider' && names.length > 0) {
-      viewingProviderIndex = (viewingProviderIndex + 1) % names.length;
-      refreshPage();
-      return {};
+  const action = async (target: string): Promise<CommandResult> => {
+    if (editing) return {};
+    const [name, current, ...rest] = target.split(':');
+    if (target !== 'connect' && (!current || !registry.names().includes(current))) return {};
+    if (target === 'connect' || name === 'login' || name === 'key') {
+      editing = true;
+      try {
+        const result = await deps.login(current, name === 'key');
+        if (result === 'cancelled') return {};
+        if (result === 'failed') return {message: 'Provider operation failed.', kind: 'command_error', presentation: 'status'};
+        if (current) providerStatuses.delete(current);
+        else providerStatuses.clear();
+        refreshPage();
+        return {message: result === 'selected' ? 'Account selected for the next turn.' : 'Providers updated.', presentation: 'status'};
+      } finally {editing = false;}
     }
-    if (name === 'prev_provider' && names.length > 0) {
-      viewingProviderIndex = (viewingProviderIndex - 1 + names.length) % names.length;
-      refreshPage();
-      return {};
-    }
-    const current = names[viewingProviderIndex];
     if (!current) return {};
+    if (name === 'use') {
+      const model = rest.join(':');
+      if (!model || !modelPool.snapshot().some(m => m.provider === current && m.id === model)) {
+        return {message: 'Model unavailable. Refresh the list.', kind: 'command_error', presentation: 'status'};
+      }
+      await deps.saveSelection(registry.candidate(current, model));
+      refreshPage();
+      return {message: 'Current model: ' + current + ' / ' + model, presentation: 'status'};
+    }
+    if (providerStatuses.get(current)?.state === 'busy') return {};
     if (name === 'test') {
-      providerStatuses.set(current, 'Testing connection...');
+      providerStatuses.set(current, {state: 'busy', status: 'Testing connection...'});
       refreshPage();
       const start = Date.now();
       try {
         const candidate = registry.candidate(current);
         await candidate.check(signal);
         const elapsed = Date.now() - start;
-        providerStatuses.set(current, '● Connected (' + elapsed + 'ms)');
+        providerStatuses.set(current, {state: 'ok', checkedAt: Date.now(), status: 'Connected · ' + elapsed + ' ms'});
         refreshPage();
         return {message: "Provider '" + current + "' connected (" + elapsed + "ms)", presentation: 'status'};
       } catch (error) {
-        providerStatuses.set(current, '○ Offline (' + (error instanceof Error ? error.message : 'failed') + ')');
+        providerStatuses.set(current, {state: 'error', checkedAt: Date.now(), status: 'Connection failed', lastError: failureReason(error)});
         refreshPage();
         return {message: "Provider '" + current + "' connection failed", kind: 'command_error', presentation: 'status'};
       }
     }
     if (name === 'refresh') {
-      providerStatuses.set(current, 'Refreshing models...');
+      const previous = providerStatuses.get(current);
+      providerStatuses.set(current, {state: 'busy', status: 'Refreshing models...'});
       refreshPage();
       try {
         const pool = await modelPool.syncProvider(current, signal);
         const count = pool.filter(m => m.provider === current).length;
-        providerStatuses.set(current, '● Connected (' + count + ' models synced)');
+        // An enabled model list can be local. Only Test verifies the connection.
+        providerStatuses.set(current, previous?.checkedAt ? previous : {state: 'idle', status: count + ' models synced · Not tested'});
         refreshPage();
         return {message: "Refreshed " + count + " models from '" + current + "'", presentation: 'status'};
       } catch (error) {
-        providerStatuses.set(current, '○ Sync failed');
+        providerStatuses.set(current, {state: 'error', status: 'Sync failed · List unchanged', lastError: failureReason(error)});
         refreshPage();
         return {message: "Failed to refresh models from '" + current + "'", kind: 'command_error', presentation: 'status'};
       }
@@ -123,14 +116,14 @@ export function createProvidersPage(deps: ProvidersPageDeps) {
     if (name === 'logout') {
       if (isEnsembleBusy()) return {message: 'Tasks are running. Wait or cancel before unregistering provider.', kind: 'command_error', presentation: 'status'};
       const using = management.usersLabel(management.providerUsers(current));
-      return {confirm: {action: 'confirm_logout', prompt: "Log out of provider '" + current + "' and remove its credentials?" + (using.length ? ' In use by: ' + using.join(', ') + '.' : '')}};
+      const prompt = current === 'openai-auth' ? 'Remove openai-auth and ALL saved ChatGPT logins across sessions?'
+        : "Log out of provider '" + current + "' and remove its credentials?";
+      return {confirm: {action: 'confirm_logout:' + current, prompt: prompt + (using.length ? ' In use by: ' + using.join(', ') + '.' : '')}};
     }
     if (name === 'confirm_logout') {
       if (isEnsembleBusy()) return {message: 'Tasks are running. Wait or cancel before unregistering provider.', kind: 'command_error', presentation: 'status'};
       await management.removeProvider(current, commandOwner());
-      if (viewingProviderIndex >= registry.names().length) {
-        viewingProviderIndex = Math.max(0, registry.names().length - 1);
-      }
+      providerStatuses.delete(current);
       refreshPage();
       return {message: "Logged out provider '" + current + "'", presentation: 'status'};
     }

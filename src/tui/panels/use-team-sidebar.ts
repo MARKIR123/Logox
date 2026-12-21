@@ -22,7 +22,8 @@ import type {Delegation} from '../../runtime/delegations.js';
 import {AUTOMA_OWNER, type DerivedPlan} from '../../runtime/plan.js';
 import {taskGraph, type TaskGraph} from '../../runtime/task-graph.js';
 import type {PlanBoard} from '../../store/plans.js';
-import {actModel, programme, type ActModel} from '../../runtime/team-acts.js';
+import {actModel, type ActModel} from '../../runtime/team-acts.js';
+import {goalProgress, planAct} from './plan-goals.js';
 import {teamMembers, type TeamEvent} from '../../runtime/team-events.js';
 import type {CommandSurfaces, SidebarMode} from '../../commands/surfaces.js';
 import {basename} from 'node:path';
@@ -37,7 +38,7 @@ import {HEADER_ROWS, TOGGLE_GUTTER, TOGGLE_ICON, activateTab, buildTabMenu, clos
 import {FADE_TICK_MS, FadeSet, lerpColor} from './hover-fade.js';
 import {changeDetail, type FileChange} from './changes-model.js';
 import {SCROLL_BAR_COLS} from '../components/scroll-thumb.js';
-import {MARKER, PLAN_ACT_PREFIX, PLAN_PROGRAMME_ID, PLAN_TASK_PREFIX, changesModel, clampView, emptyListView, listOverflows, paintList, planModel, stepListKey, stepListMouse, usageModel, type ListModel, type ListStep, type ListView, type UsageEntry} from './sidebar-pages.js';
+import {MARKER, PLAN_EXECUTION, PLAN_WORK_PREFIX, PLAN_ACT_PREFIX, PLAN_PROGRAMME_ID, PLAN_TASK_PREFIX, changesModel, clampView, emptyListView, listOverflows, paintList, planModel, stepListKey, stepListMouse, usageModel, type ListModel, type ListStep, type ListView, type UsageEntry} from './sidebar-pages.js';
 import {actorDetail} from '../../runtime/team-stage.js';
 import {PLAY_STEP_MS, arrived, buildTeamLayout, currentAct, emptyTeamView, jumpToAct, paintTeam, selectedId, stepPlay, stepTeamKey, stepTeamMouse, teamGeometryFor, teamLabeler, teamWidth, type TeamEffect,
   type TeamLayout, type TeamStep, type TeamView} from './team-sidebar.js';
@@ -46,7 +47,7 @@ import {PULSE_MS} from './team-stage.js';
 export interface TeamSidebarInput {
   /** The viewed window's colour (`windowAccent` of the current view): what a hovered header control, list row or stage control takes. Default the theme accent. */
   windowColor?: string | undefined;
-  board: Pick<PlanBoard, 'peek' | 'subscribe' | 'refresh'> & {readonly revision: number} | undefined;
+  board: Pick<PlanBoard, 'peek' | 'forRoot' | 'subscribe' | 'refresh'> & {readonly revision: number} | undefined;
   surfaces: CommandSurfaces | undefined;
   /** The store revision: the sidebar looks at the plan and the delegations again when it moves. */
   revision: number;
@@ -150,12 +151,9 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   const activeTab = tabs.active;
   // Progress of the active plan (`done/total` over live non-synthetic leaves): shown muted left of the toggle while the Plan tab is closed.
   const planHint = useMemo((): PlanHint | undefined => {
-    if (boardPlan?.status !== 'active' || !graph?.planned) return undefined;
-    const byId = new Map(graph.plan.nodes.map(node => [node.id, node] as const));
-    const leaves = graph.plan.nodes.filter(node => !graph.synthetic.has(node.id) && node.status !== 'abandoned'
-      && !node.children.some(child => !graph.synthetic.has(child) && byId.get(child)?.status !== 'abandoned'));
-    return {done: leaves.filter(node => node.status === 'done' || node.status === 'accepted').length, total: leaves.length};
-  }, [boardPlan?.status, graph]);
+    if (boardPlan?.status !== 'active') return undefined;
+    return goalProgress(boardPlan.nodes);
+  }, [boardPlan]);
   const planHintRef = useRef(planHint); planHintRef.current = planHint;
   useEffect(() => {if (!panelVisible || !overlay && focus !== 'plan') setTabMenu(undefined);}, [panelVisible, overlay, focus]);
   useEffect(() => {setTabMenu(undefined);}, [sessionId]);
@@ -332,21 +330,25 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   // The list page of the active tab (Plan, Changes or Usage): rebuilt when its data, the width or the actors change (items lose two cells to the selection marker).
   const content = panelWidth - CONTENT_X;
   const nameOf = (id: string) => rolesRef.current[id]?.name ?? id;
-  const planActs = useMemo(() => panelVisible && tabs.active === 'plan' ? programme(acts) : [], [panelVisible, tabs.active, acts]);
+  const [expandedAct, setExpandedAct] = useState<string>();
   const planStageAct = useMemo(() => panelVisible && tabs.active === 'plan' ? currentAct(layoutNow(), teamView) : -1, [panelVisible, tabs.active, teamView, ...teamLayoutKey(events, acts, teamWidth(panelWidth), teamView.filter, teamOwnersKey)]);
+  const selectedPlan = useMemo(() => panelVisible && tabs.active === 'plan'
+    ? planAct(acts, planStageAct, delegations(), boardPlan, root => board?.forRoot(root)) : undefined,
+    [panelVisible, tabs.active, acts, planStageAct, boardPlan, board]);
+  const actKey = sessionId + ':' + selectedPlan?.index;
   const changesData = useMemo(() => panelVisible && tabs.active === 'changes' ? input.changes() : [], [panelVisible, tabs.active, revision, sessionId]);
   const usageData = useMemo(() => panelVisible && tabs.active === 'usage' ? input.usage() : [], [panelVisible, tabs.active, revision, sessionId, roles]);
   // The page is built at the full width, and again one column narrower for the scroll thumb of a list taller than the sidebar (hit-testing needs only the item counts, which are equal).
   const [page, narrowPage] = useMemo((): [ListModel | undefined, ListModel | undefined] => {
     if (!panelVisible) return [undefined, undefined];
     const build = (width: number): ListModel | undefined => {
-      if (tabs.active === 'plan') return planModel({acts: planActs, stageAct: planStageAct, name: nameOf}, width);
+      if (tabs.active === 'plan') return planModel({act: selectedPlan, count: acts.acts.length, expanded: expandedAct === actKey, name: nameOf}, width);
       if (tabs.active === 'changes') return changesModel(changesData, width, {name: nameOf});
       if (tabs.active === 'usage') return usageModel(usageData, width);
       return undefined;
     };
     return [build(content - MARKER), build(content - MARKER - SCROLL_BAR_COLS)];
-  }, [panelVisible, tabs.active, planActs, planStageAct, graph, changesData, usageData, content, roles]);
+  }, [panelVisible, tabs.active, selectedPlan, acts, expandedAct, actKey, changesData, usageData, content, roles]);
   const pageRef = useRef(page); pageRef.current = page;
   const fullHeightRef = useRef(0);
   const bodyHeight = () => Math.max(0, fullHeightRef.current - HEADER_ROWS);
@@ -379,9 +381,18 @@ export function useTeamSidebar(input: TeamSidebarInput) {
         setTabs(openTab(tabsRef.current, 'team'));
         return;
       }
+      if (id === PLAN_EXECUTION) {
+        setExpandedAct(previous => previous === actKey ? undefined : actKey);
+        return;
+      }
+      if (id.startsWith(PLAN_WORK_PREFIX)) {
+        if (overlay) setOverlay(false);
+        surfaces?.openDelegation(id.slice(PLAN_WORK_PREFIX.length));
+        return;
+      }
       if (id.startsWith(PLAN_TASK_PREFIX)) {
         if (overlay) setOverlay(false);
-        surfaces?.openPlanTask(id.slice(PLAN_TASK_PREFIX.length));
+        surfaces?.openPlanTask(id.slice(PLAN_TASK_PREFIX.length), selectedPlan?.planId);
         return;
       }
       return;

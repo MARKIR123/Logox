@@ -63,7 +63,7 @@ test('/settings and its legacy alias open the data-driven page, the old two-tab 
     for (const command of ['/settings', '/animations']) {
       await f.open(command);
       const surface = f.app.surfaces.getSnapshot(); assert.equal(surface?.kind, 'settings');
-      assert.ok(surface?.kind === 'settings' && surface.items.length === 25 && surface.pages.map(page => page.id).join() === 'theme,statusbar,permissions,models,shortcuts');
+      assert.ok(surface?.kind === 'settings' && surface.items.length === 25 && surface.pages.map(page => page.id).join() === 'theme,providers,statusbar,permissions,models,shortcuts');
       assert.deepEqual(surface.items.filter(item => item.key.startsWith('theater'))
         .map(({key, group, value, options}) => [key, group, value, options]), [
         ['theater', 'appearance', 'always', ['auto', 'always', 'off']], ['theaterGraphics', 'appearance', 'auto', ['auto', 'sixel', 'halfblock']],
@@ -98,7 +98,7 @@ test('Default mode and Your name save through the same stores as /permissions an
     assert.equal(JSON.parse(await readFile(join(f.root, '.logox', 'user-profile.json'), 'utf8')).name, 'Ada');
     const receipts = f.app.store.getSnapshot().messages.filter(message => message.systemPresentation === 'status' && message.text === 'Settings saved');
     assert.equal(receipts.length, 1);
-    await f.open(); await f.key(down(modeRow)); assert.match(f.text(), /❯ Default mode +•‹ auto ›/, 'reopening reads the saved mode');
+    await f.open(); await f.key(down(modeRow)); assert.match(f.text(), /❯ Default mode +‹ auto › •/, 'reopening reads the saved mode');
     assert.equal(f.calls, 0);
   } finally {await f.close();}
 });
@@ -141,7 +141,7 @@ test('the Theme row opens /theme over the settings: it previews live, Esc restor
     assert.equal(saved?.kind, 'settings');
     assert.deepEqual({...palette}, previewed);
     const name = JSON.parse(await readFile(f.uiPath, 'utf8')).theme as string;
-    assert.notEqual(name, 'logox-dark'); assert.match(f.text(), new RegExp('Theme +•' + name + ' ›'), 'the Theme row shows the new theme');
+    assert.notEqual(name, 'logox-dark'); assert.match(f.text(), new RegExp('Theme +' + name + ' › •'), 'the Theme row shows the new theme');
     await f.key('\x1b'); assert.equal(f.app.surfaces.getSnapshot(), null); assert.deepEqual({...palette}, previewed, 'discarding the settings keeps a saved theme');
   } finally {await f.close();}
 });
@@ -151,15 +151,17 @@ test('Theme Back restores the preview and leaves parent drafts intact', async ()
   try {
     const original = {...palette};
     await f.open();
-    await f.key(down(2)); await f.key(' '); await f.key('\x1b[H'); await f.key('\x1b[C');
+    await f.key(down(2)); await f.key(' '); await f.key('\x1b[H'); await f.key('\r');
     await f.key(down(1));
+    await f.key('\x1b[D');
+    assert.match(f.text(), /Theme · previewing /);
     assert.notDeepEqual({...palette}, original);
     const header = f.lines().findIndex(line => line.includes('◀ Settings'));
     assert.ok(header >= 0);
     await f.click(f.lines()[header]!.indexOf('Settings'), header);
     assert.deepEqual({...palette}, original);
     assert.match(f.text(), /Settings · 1 unsaved/);
-    assert.match(f.text(), /Animations +•\[ \]/);
+    assert.match(f.text(), /Animations +\[ \] Off \*/);
     await f.key('\r'); await f.key(down(1));
     assert.notDeepEqual({...palette}, original);
     await f.click(f.lines()[header]!.indexOf('×'), header);
@@ -186,7 +188,7 @@ test('every Pages row opens its sub-page and Esc returns to the settings', async
       await openPage(f, index);
       const surface = f.app.surfaces.getSnapshot(); assert.ok(surface?.kind === 'settings' && surface.sub, label + ' opened a sub-page');
       assert.match(f.text(), /◀ Settings.*×/);
-      assert.match(f.text(), pattern, label); assert.doesNotMatch(f.text(), /APPEARANCE/);
+      assert.match(f.text(), pattern, label); assert.doesNotMatch(f.text(), /Appearance · /);
       await f.key('\x1b');
       const back = f.app.surfaces.getSnapshot(); assert.ok(back?.kind === 'settings' && !back.sub, label + ' returned');
       assert.match(f.text(), /Settings/); assert.match(f.text(), new RegExp('❯ ' + label.replace('&', "&") + ''));
@@ -214,7 +216,7 @@ test('the permissions sub-page edits the same mode as /permissions and returns a
   } finally {await f.close();}
 });
 
-test('a failed save keeps the page, the drafts and shows the error; fixing the cause lets Enter retry', async () => {
+test('a failed save keeps the page, the drafts and shows the error; fixing the cause lets Ctrl+S retry', async () => {
   const f = await fixture();
   try {
     await writeFile(join(f.root, 'blocker'), 'x');
@@ -222,13 +224,13 @@ test('a failed save keeps the page, the drafts and shows the error; fixing the c
     await f.key(down(1) + '\x1b[C');
     await act(async () => {await import('node:fs/promises').then(fs => fs.mkdir(join(f.root, '.logox'), {recursive: true}));});
     await writeFile(f.uiPath, '{broken');
-    await f.key('\r');
+    await f.key('\x13');
     const failed = f.app.surfaces.getSnapshot(); assert.ok(failed?.kind === 'settings' && failed.error, 'the surface carries the error');
     assert.match(f.text(), /Cursor was not saved/); assert.match(f.text(), /1 unsaved/);
     assert.ok(f.app.store.getSnapshot().messages.some(message => message.systemEventKind === 'command_error' && /Cursor was not saved/.test(message.text)), 'the notification line gets the error');
     assert.equal(await readFile(f.uiPath, 'utf8'), '{broken', 'the original file is preserved');
     await writeFile(f.uiPath, JSON.stringify({version: 1, theme: 'logox-dark', cursor: 'Block █'}));
-    await f.key('\r');
+    await f.key('\x13');
     assert.equal(f.app.surfaces.getSnapshot(), null);
     assert.equal(JSON.parse(await readFile(f.uiPath, 'utf8')).cursor, 'Underline _');
   } finally {await f.close();}
@@ -263,7 +265,8 @@ test('Enter key: newline mode keeps Enter in the composer and Ctrl+S sends the w
     assert.deepEqual(sent(), [], 'Enter only added a line');
     assert.match(f.text(), /Enter newline · Ctrl\+S send/);
     await f.key('\x13');
-    await act(async () => {await delay(20);}); await f.flush();
+    await act(async () => {await waitFor(sent, entries => entries.length > 0, {label: 'submitted draft reaches the conversation'});});
+    await f.flush();
     assert.deepEqual(sent(), ['hi\nyo'], 'Ctrl+S sent the two-line draft');
   } finally {await f.close();}
 });
@@ -273,7 +276,8 @@ test('Enter key: the default still sends with Enter and breaks a line with Ctrl+
   try {
     const sent = () => f.app.store.getSnapshot().messages.filter(message => message.role === 'user').map(message => message.text);
     await f.key('a'); await f.key('\n'); await f.key('b'); await f.key('\r');
-    await act(async () => {await delay(20);}); await f.flush();
+    await act(async () => {await waitFor(sent, entries => entries.length > 0, {label: 'submitted draft reaches the conversation'});});
+    await f.flush();
     assert.deepEqual(sent(), ['a\nb']);
   } finally {await f.close();}
 });

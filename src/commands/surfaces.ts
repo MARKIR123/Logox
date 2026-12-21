@@ -31,6 +31,8 @@ export interface EnsembleActions {
   edit(path: string): Promise<{readonly ok: boolean; readonly message: string}>;
   /** Moves an archived skill back and returns the page data rebuilt after the move (absent on failure). */
   restore(name: string): Promise<{readonly ok: boolean; readonly message: string; readonly data?: import('../runtime/ensemble-view.js').EnsembleData}>;
+  /** Retires, shares or unshares one skill and returns the page data rebuilt after the move (absent on failure). */
+  skill(action: import('../runtime/ensemble-view.js').EnsembleSkillAction): Promise<{readonly ok: boolean; readonly message: string; readonly data?: import('../runtime/ensemble-view.js').EnsembleData}>;
 }
 /** Result of one action on the `/anamnesis` page: optional refreshed snapshot, status message, or close request. */
 export interface AnamnesisActionResult {
@@ -130,8 +132,10 @@ export class CommandSurfaces {
   programmeOpener: ((current?: number) => Promise<void>) | undefined;
   openProgramme(current?: number): void {void this.programmeOpener?.(current).catch(() => {});}
   /** Opens a plan task's detail page (plan node page or delegation page; set by `src/commands/plan-page.ts` for the sidebar's Plan tab). */
-  planTaskOpener: ((nodeId: string) => Promise<boolean>) | undefined;
-  openPlanTask(nodeId: string): void {void this.planTaskOpener?.(nodeId).catch(() => {});}
+  planTaskOpener: ((nodeId: string, planId?: string) => Promise<boolean>) | undefined;
+  openPlanTask(nodeId: string, planId?: string): void {void this.planTaskOpener?.(nodeId, planId).catch(() => {});}
+  delegationOpener: ((id: string) => Promise<boolean>) | undefined;
+  openDelegation(id: string): void {void this.delegationOpener?.(id).catch(() => {});}
   private stageListeners = new Set<(act: number) => void>();
   /** The terminal subscribes here to move the stage to an act (the Programme page's act headings). */
   subscribeStageAct = (listener: (act: number) => void): (() => void) => {this.stageListeners.add(listener); return () => this.stageListeners.delete(listener);};
@@ -162,13 +166,16 @@ export class CommandSurfaces {
   }
   private readTelemetry: WorkbenchProviders['telemetry'];
   workbenchEvals?: WorkbenchEvalActions;
+  inspectTool?: (messageId: string, child?: number) => Promise<boolean>;
   openWorkbench(frame: QueryPage, read: WorkbenchProviders['telemetry']): void {
     this.assertIdle();
     this.readTelemetry = read;
     this.publish({id: randomUUID(), kind: 'page', ...frame, ...this.origin?.()});
   }
   updateWorkbench(page: QueryPage): void {
-    if (this.state?.kind === 'page' && this.state.workbench) this.publish({...this.state, ...page});
+    if (this.state?.kind !== 'page' || !this.state.workbench || !page.workbench) return;
+    // The entry point belongs to the surface, not to an asynchronously replaced snapshot.
+    this.publish({...this.state, ...page, workbench: {...this.state.workbench, ...page.workbench}});
   }
   get workbenchTelemetry() {return this.readTelemetry;}
   /** Read-only output has no save callback or model execution semantics. */
@@ -365,6 +372,17 @@ export class CommandSurfaces {
     let result: Awaited<ReturnType<EnsembleActions['restore']>>;
     try {result = await actions.restore(name);}
     catch (error) {return {ok: false, message: 'Could not restore ' + name + ': ' + (error instanceof Error ? error.message : 'failed')};}
+    const current = this.state;
+    if (result.data && current?.kind === 'ensemble' && current.id === surfaceId) this.publish({...current, data: result.data});
+    return {ok: result.ok, message: result.message};
+  }
+  /** Retires, shares or unshares one skill; on success the open page gets the rebuilt data. */
+  async ensembleSkill(surfaceId: string, action: import('../runtime/ensemble-view.js').EnsembleSkillAction): Promise<{readonly ok: boolean; readonly message: string}> {
+    const state = this.state, actions = this.ensembleActions;
+    if (state?.kind !== 'ensemble' || state.id !== surfaceId || !actions) return {ok: false, message: 'The page is closed.'};
+    let result: Awaited<ReturnType<EnsembleActions['skill']>>;
+    try {result = await actions.skill(action);}
+    catch (error) {return {ok: false, message: 'Could not change ' + action.name + ': ' + (error instanceof Error ? error.message : 'failed')};}
     const current = this.state;
     if (result.data && current?.kind === 'ensemble' && current.id === surfaceId) this.publish({...current, data: result.data});
     return {ok: result.ok, message: result.message};

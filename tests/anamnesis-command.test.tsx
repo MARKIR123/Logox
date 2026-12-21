@@ -382,7 +382,7 @@ test('Controls tab keeps recap/dream/model/switches working and /model anamnesis
   } finally {await f.close();}
 });
 
-test('one harvest notice per harvest: single-item link opens item, multi-item link filters tab, clears on reading all, handles deleted items, and timeline card uses the same action', async () => {
+test('quiet harvest: single-item and multi-item actions still work, including on the timeline and after deletion', async () => {
   mock.timers.enable({apis: ['Date'], now: 1_900_000_000_000});
   const f = await fixture({
     ttl: 300,
@@ -402,19 +402,14 @@ test('one harvest notice per harvest: single-item link opens item, multi-item li
     const app = await f.open();
     await speak(app, 'Please always use tabs and run one test file.');
 
-    // 1. Recap-only harvest posts one harvest notice (and zero separate anamnesis-learned notices).
     await app.anamnesis.runNow('recap').done;
-    assert.equal(app.notices.getSnapshot().length, 1, 'only one notice after recap harvest');
-    const recapNoticeId = harvestNotices(app)[0]!.id;
-    assert.ok(!app.notices.getSnapshot().some(n => n.id.startsWith('anamnesis-learned:')), 'no separate learned-review notice');
-
-    // Advance past NOTICE_COALESCE_MS so the dream harvest gets its own harvest notice.
+    assert.deepEqual(app.notices.getSnapshot(), []);
+    // Advance past the coalescing window so Overview sees two receipts.
     mock.timers.tick(10_000);
     await speak(app, 'Remember tabs and build command too.');
     await app.anamnesis.runNow('dream').done;
-    await waitFor(() => harvestNotices(app).length, n => n === 2, {label: 'dream harvest notice'});
-    assert.equal(app.notices.getSnapshot().length, 2, 'exactly one notice per harvest (no separate learned-review notice)');
-    const dreamNotice = harvestNotices(app).find(n => n.id !== recapNoticeId)!;
+    assert.deepEqual(app.notices.getSnapshot(), []);
+    const dreamNotice = app.notices.records()[0]!;
     assert.deepEqual(dreamNotice.parts.map(part => part.text).slice(1), ['2 memories', '1 skill']);
     const memPart = dreamNotice.parts.find(part => part.text === '2 memories')!;
     const skillPart = dreamNotice.parts.find(part => part.text === '1 skill')!;
@@ -452,7 +447,7 @@ test('one harvest notice per harvest: single-item link opens item, multi-item li
     const skillState = initialAnamnesisState(skillSurf.data);
     assert.equal(skillState.open?.id, 'single-test');
     assert.equal(skillState.selected.skills, 0);
-    assert.ok(harvestNotices(app).some(n => n.id === dreamNotice.id), 'notice stays while 2 memories are still unread');
+    assert.deepEqual(harvestNotices(app), []);
 
     // 4. Multi-item link (`2 memories`) opens Memory tab filtered to this harvest, cursor on first, excluding older-note; Esc clears filter.
     assert.equal(memPart.action?.kind, 'open-anamnesis');
@@ -475,12 +470,10 @@ test('one harvest notice per harvest: single-item link opens item, multi-item li
     assert.equal(cleared.effect, undefined, 'Esc clears harvest filter without closing page');
     assert.equal(cleared.state.memoryFilter, 'all');
 
-    // 5. Reading the remaining two memories clears the dream harvest notice automatically (recap-only notice remains!).
+    // Reading the memories changes their unread state without dropping the Overview receipt.
     await app.surfaces.anamnesisMarkRead(memSurf.id, 'memory', 'project/prefer-tabs');
-    assert.ok(harvestNotices(app).some(n => n.id === dreamNotice.id), 'still 1 unread memory left');
     await app.surfaces.anamnesisMarkRead(memSurf.id, 'memory', 'project/build-cmd');
-    assert.ok(!harvestNotices(app).some(n => n.id === dreamNotice.id), 'harvest notice clears once all its items are read');
-    assert.ok(harvestNotices(app).some(n => n.id === recapNoticeId), 'recap-only harvest notice is untouched');
+    assert.ok(app.notices.records().some(n => n.id === dreamNotice.id));
 
     // 6. Deleted-item case: deleting a memory then clicking its link opens the tab with a status line saying it no longer exists.
     await app.surfaces.anamnesisRemove(memSurf.id, 'memory', 'project/prefer-tabs');
@@ -500,18 +493,15 @@ test('one harvest notice per harvest: single-item link opens item, multi-item li
     assert.equal(partialSurf.data.initialNotice, 'project/prefer-tabs no longer exists.');
     app.surfaces.cancel();
 
-    // 7. A second harvest that patches a learned skill marks it unread again and posts one harvest notice that can also be dismissed manually.
+    // A second harvest patches the skill quietly and marks it unread again.
     mock.timers.tick(10_000);
     f.control.harvestAnswer = '<memory>[]</memory><skills>' + JSON.stringify([
       {op: 'patch', name: 'single-test', old: 'Run node --test on the file.', new: 'Run node --test dist/tests/<file>.test.js directly.'},
     ]) + '</skills>';
     await speak(app, 'Another lesson to harvest.');
     await app.anamnesis.runNow('dream').done;
-    await waitFor(() => harvestNotices(app).length, n => n === 2, {label: 'second dream harvest notice'});
-    const secondNotice = harvestNotices(app).find(n => n.id !== recapNoticeId)!;
-    assert.deepEqual(secondNotice.parts.map(p => p.text).slice(1), ['1 skill']);
-    assert.equal(app.notices.dismiss(secondNotice.id), true);
-    assert.ok(!harvestNotices(app).some(n => n.id === secondNotice.id), 'dismissing clears the harvest notice');
+    assert.deepEqual(harvestNotices(app), []);
+    assert.deepEqual(app.notices.records()[0]!.parts.map(p => p.text).slice(1), ['1 skill']);
   } finally {mock.timers.reset(); await f.close();}
 });
 
@@ -537,7 +527,7 @@ test('with the real screen: rounded cards, NEW! badge, mouse click opens & marks
     await act(async () => {await app.submit('/anamnesis');}); await instance.waitUntilRenderFlush();
     assert.match(screen(), /Overview +Memory/);
     assert.doesNotMatch(screen(), /❯ Overview/);
-    assert.match(screen(), /╭─ Library/);
+    assert.match(screen(), /^ *Library *$/m);
     assert.match(screen(), /Memory \(2 · 2 new\)/);
     assert.match(screen(), /Skills \(1 · 1 new\)/);
 

@@ -4,7 +4,8 @@ import {randomUUID} from 'node:crypto';
 import {parseMemoryFile, serializeMemoryFile} from '../src/anamnesis/memory.js';
 import type {UsageRecord} from '../src/context/budget.js';
 import {DIRECTOR_ID} from '../src/runtime/director-id.js';
-import {aggregateTelemetry, eventShard, journalShard, mergeLatency, summarizeDailyActivity, taskShard, usageShard, verificationFor,
+import {usageSchema} from '../src/resources/skill-usage.js';
+import {aggregateTelemetry, skillShards, eventShard, journalShard, mergeLatency, summarizeDailyActivity, taskShard, usageShard, verificationFor,
   workerShard, type TelemetryShard} from '../src/runtime/telemetry.js';
 import {programAssetId, skillAssetId, toolAssetId} from '../src/runtime/workbench-contracts.js';
 import type {HistoryEntry} from '../src/store/journal.js';
@@ -12,6 +13,76 @@ import {programDigest, programRunSchema} from '../src/store/program-usage.js';
 
 const now = Date.parse('2026-06-10T00:00:00Z'), sessionId = 'one', ownerId = 'techne';
 const query = {sessionId, now};
+
+test('shared tools keep actor outcomes, Script children, evidence and estimates separate', () => {
+  const direct = {...result(37), activityId: 'activity'};
+  const script = {name: 'Script', id: 'parent', arguments: '{}'};
+  const parent: HistoryEntry = {...entry, role: 'tool', text: 'outer',
+    message: {role: 'tool', name: 'Script', callId: 'parent', text: 'outer', isError: false},
+    step: {title: 'Script', state: 'completed', call: script, elapsedMs: 50, script: [
+      {call, text: 'only a preview', elapsedMs: 17, state: 'failed', disposition: 'timeout'},
+    ]}};
+  const team = summarize(journalShard([direct, parent]), workerShard([
+    {principal: 'kalon', time: now - 1, event: 'tool', call, text: 'abcd', isError: true},
+    {principal: 'kalon', time: now, event: 'tool', call, text: 'abcdefgh', isError: false},
+    {principal: 'kalon', time: now, event: 'script-child', call, disposition: 'denied'},
+  ]));
+  const a = team.actors.techne!, b = team.actors.kalon!;
+  const mine = a.tools?.['tool:Read']!, theirs = b.tools?.['tool:Read']!, all = team.assets.tools['tool:Read']!;
+  assert.deepEqual([mine.outcomes.failed, mine.outcomes.timeout, theirs.outcomes.failed, theirs.outcomes.timeout], [0, 1, 1, 0]);
+  assert.deepEqual([mine.scriptSubCalls, mine.topLevelNonScriptCalls, a.scriptBlocks, all.byActor], [1, 1, 1, {techne: 2, kalon: 3}]);
+  assert.deepEqual(mine.resultTokens, {samples: 1, total: 0, mean: 0});
+  assert.equal(theirs.resultTokens?.samples, 2);
+  assert.equal(all.resultTokens?.mean, theirs.resultTokens!.total / 3);
+  assert.equal(mine.recent?.find(t => t.child)?.callId, 'parent');
+  assert.equal(mine.recent?.find(t => !t.child)?.activityId, 'activity');
+  assert.equal(theirs.recent?.every(t => t.worker && !t.callId), true);
+  assert.equal(theirs.daily?.at(-1)?.samples, 1);
+  assert.equal(all.daily?.at(-1)?.samples, 3);
+  assert.equal(a.daily?.at(-1)?.calls, 2);
+  assert.equal(b.daily?.at(-1)?.calls, 2);
+  assert.equal(all.latency.sampleCount, 2);
+  assert.doesNotMatch(JSON.stringify(team), /preview|outer|abcd|file_path/);
+});
+
+test('skill activity stays with its source; revisions overlap without inflating totals', () => {
+  const current = 'a'.repeat(64), previous = 'b'.repeat(64);
+  const row = {name: 'shared', sessionId, time: now, actorId: ownerId};
+  const user = skillShards('user', usageSchema.parse({version: 1, activations: {
+    a: {...row, activityId: 'a', source: 'built-in', revisions: [previous, current]},
+    b: {...row, activityId: 'b', source: 'built-in', revisions: [previous]},
+    c: {...row, activityId: 'c'},
+  }})).get(sessionId)!;
+  const project = skillShards('project', usageSchema.parse({version: 1, activations: {
+    d: {...row, activityId: 'd', source: 'project', revisions: [current, 'unknown', 'unknown']},
+  }})).get(sessionId)!;
+  const summary = aggregateTelemetry([{sessionId, sources: [user, project]}], query);
+  const assets = summary.assets.skills;
+  assert.equal(assets['skill:user:shared']?.activations, 1);
+  assert.equal(assets['skill:project:shared']?.activations, 1);
+  assert.deepEqual(assets['skill:project:shared']?.byActorRevision, {[ownerId]: {unknown: 1, [current]: 1}});
+  assert.equal(assets['skill:built-in:shared']?.activations, 2);
+  assert.deepEqual(assets['skill:built-in:shared']?.byRevision, {[previous]: 2, [current]: 1});
+  assert.equal(assets['skill:user:shared']?.byRevision, undefined);
+  assert.equal(assets['skill:user:shared']?.unknownRevision, 1);
+  assert.deepEqual(assets['skill:user:shared']?.byActorRevision, {[ownerId]: {unknown: 1}});
+  assert.equal(summary.actors[ownerId]?.topSkills.length, 3);
+  assert.equal(assets['skill:built-in:shared']?.repeatSessions, undefined);
+  const extra = skillShards('user', usageSchema.parse({version: 1, activations: {
+    e: {...row, sessionId: 'two', activityId: 'e', source: 'built-in', actorId: 'kalon', revisions: [previous]},
+    f: {...row, sessionId: 'two', activityId: 'f', source: 'built-in', revisions: ['c'.repeat(64)]},
+    g: {...row, sessionId: 'two', activityId: 'g', source: 'user', revisions: [current]},
+    h: {...row, sessionId: 'three', activityId: 'h', source: 'built-in', revisions: [previous, current]},
+  }}));
+  const reuse = (ids: string[]) => aggregateTelemetry([{sessionId, sources: [user, project]},
+    ...ids.map(id => ({sessionId: id, sources: [extra.get(id)!]}))], {...query, window: {label: '7d'}}).assets.skills;
+  assert.equal(reuse(['two'])['skill:built-in:shared']?.repeatSessions, undefined);
+  assert.deepEqual(reuse(['two', 'three'])['skill:built-in:shared']?.byActorRevision, {
+    [ownerId]: {[previous]: 3, [current]: 2, ['c'.repeat(64)]: 1}, kalon: {[previous]: 1},
+  });
+  assert.deepEqual({...reuse(['two', 'three'])['skill:built-in:shared']?.repeatSessions}, {[ownerId]: 2});
+  assert.equal(reuse(['two', 'three'])['skill:user:shared']?.repeatSessions, undefined);
+});
 const summarize = (...sources: TelemetryShard[]) => aggregateTelemetry([{sessionId, sources}], query);
 const row: UsageRecord = {id: '1', model: 'local/test', category: 'task', input: 100, output: 10, cacheRead: 80, cacheWrite: 0, time: now};
 const config = {models: {'local/test': {prices: {currency: 'USD', input: 1, output: 2}}, 'local/free': {prices: {currency: 'EUR', input: 0, output: 0, cache_read: 0}}}};

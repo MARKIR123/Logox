@@ -1,5 +1,5 @@
 import {isRunnable} from '../../../runtime/activity-status.js';
-import type {Activity} from '../../../runtime/contracts.js';
+import type {Activity, InteractionInput} from '../../../runtime/contracts.js';
 
 export const ACTOR_TOOL_NAME = 'Actor';
 
@@ -19,8 +19,24 @@ export const actorResumeContinuation = (source: string, id: string, owner: strin
   `Activity ${source} has a ${status} continuation ${id}. ${status === 'completed' ? 'Use' : 'Wait for its report or use'} ${actorReadCall(owner, id)}.`;
 export const actorResumeUserStop = (id: string, owner: string, director: boolean, hasStopTime: boolean): string =>
   `Activity ${id} was stopped by ${director ? 'the Director' : 'the user'} and cannot be resumed automatically. ${hasStopTime
-    ? `Wait for a later human request to resume, then call ${actorResumeCall(owner, id)}.`
-    : `This session has no verified stop time. Use ${actorReadCall(owner, id)} for context. If the user asks to continue, use tasks[].ownerId and tasks[].prompt to dispatch the remaining work without resumeTask.`}`;
+    ? `Wait for a later human request to resume, then call ${actorResumeCall(owner, id)}. The user must confirm this task.`
+    : `This session has no verified stop time. Use ${actorReadCall(owner, id)} for context. Leave this task stopped.`}`;
+
+export interface ResumeProposal {owner: string; title: string; stoppedId: string; request: string; byDirector: boolean}
+export function resumeQuestion(proposal: ResumeProposal): Omit<Extract<InteractionInput, {kind: 'question'}>, 'sessionId' | 'activityId' | 'ownerId'> {
+  const {owner, title, stoppedId, request, byDirector} = proposal;
+  const label = title.replace(/\s+/g, ' ').trim().slice(0, 120);
+  return {kind: 'question', title: 'Resume stopped work', questions: [{
+    id: 'resume', header: 'Resume', hideCustomInput: true,
+    question: `Resume ${owner} · ${label}?`,
+    detail: `Stopped by ${byDirector ? 'the Director' : 'you'} · ${stoppedId}\nProposed next step: ${request.replace(/\s+/g, ' ').trim()}`,
+    options: [
+      {id: 'keep', label: 'Keep stopped', description: 'Do not dispatch this call.'},
+      {id: 'resume', label: 'Resume', description: 'Continue this work once. Existing permissions still apply.'},
+    ],
+  }]};
+}
+export const RESUME_DECLINED = 'Resume not confirmed. Nothing in this call was dispatched. Leave the stopped work alone.';
 export const actorResumeOtherRoot = (id: string, owner: string): string =>
   `Activity ${id} belongs to another goal and was not handed off to this Director activity. Use ${actorReadCall(owner, id)} for context and ask the user to continue that goal.`;
 export const actorResumeBatchState = (id: string, state: string, next: string): string => `Batch ${id} ${state}. ${next}`;

@@ -4,6 +4,10 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test, {type TestContext} from 'node:test';
 import {boardHandoff} from '../src/actors/bulletin-handoff.js';
+import {PermissionEngine} from '../src/permissions/engine.js';
+import {Tools} from '../src/tools/tools.js';
+import {rowText, toolFixture} from './tool-fixture.js';
+import type {ActorContext} from '../src/actors/ensemble.js';
 
 const topic = `## [handoff:team-learning] 团队工具如何成长
 - Aliases: 技能晋升, skill promotion
@@ -32,6 +36,34 @@ async function setup(t: TestContext) {
   await writeFile(source, record);
   return {cwd, memory, source, board, ask: (query = '继续谈技能晋升吧') => boardHandoff(cwd, query)};
 }
+
+test('only a linked, oversized decision adds a model note to successful Write and Edit receipts', async t => {
+  const {cwd, source, ask, board} = await setup(t);
+  const tools = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home: join(cwd, 'home')});
+  const context: ActorContext = {sessionId: 'board', ownerId: 'logox', activityId: 'write', history: [], signal: new AbortController().signal,
+    report() {}, say() {}, async record() {}, async ask() {return {status: 'cancelled', reason: 'Unused'};}, async permission() {return false;}};
+  const run = (name: string, args: object) => tools.execute({id: name, name, arguments: JSON.stringify({file_path: source, ...args})}, context);
+  const fact = '实'.repeat(400);
+  const content = record.replace('共同维护。\n\n跨项目另议。', fact + '!') + 'x'.repeat(2000);
+  await rm(source);
+  const write = await run('Write', {content});
+  assert.equal(write.fileWritten, true);
+  const card = toolFixture('Write', {file_path: source, content}, write.text, 'completed', 0, write.facts).rows().map(rowText).join('\n');
+  assert.match(card, /team-learning/);
+  assert.doesNotMatch(card, /Board handoff unavailable/);
+  assert.match(write.text, /Created\.\n.*1201\/1200 UTF-8 bytes.*\*\*Why:\*\*/);
+  assert.deepEqual((await ask())?.paths, []);
+  const edit = (old_string: string, new_string: string) => run('Edit', {old_string, new_string});
+  assert.equal((await edit(fact + '!', fact)).text, 'Applied.');
+  assert.equal((await ask())?.paths.length, 1);
+  assert.match((await edit(fact, fact + '   !')).text, /1202\/1200 UTF-8 bytes/);
+  await writeFile(board, topic + topic);
+  assert.equal((await edit('   !', '   !!')).text, 'Applied.');
+  await writeFile(board, topic.replace('memory/team-learning.md', 'memory/other.md'));
+  assert.equal((await edit('!!', '!!!')).text, 'Applied.');
+  await writeFile(board, topic);
+  assert.equal((await edit('type: project', 'type: user')).text, 'Applied.');
+});
 
 test('first request gets a current, attributed decision and open question only', async t => {
   const {ask, source, board} = await setup(t);

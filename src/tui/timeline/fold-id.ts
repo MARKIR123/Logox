@@ -29,6 +29,13 @@ export const jobFoldId = (id: string, index: number): string => id + JOB + index
 export const scriptCodeId = (id: string): string => jobFoldId(id, 0);
 export const scriptOutputId = (id: string): string => resultId(scriptCodeId(id));
 export const scriptChildId = (id: string, index: number): string => jobFoldId(id, index + 1);
+/** Only a child's own header is addressable, not a group, a code section or a worker. */
+export function scriptChildAt(id: string): {messageId: string; index: number} | undefined {
+  const messageId = activityLookupId(id);
+  if (messageId === id) return;
+  const index = Number(id.slice(messageId.length + JOB.length)) - 1;
+  if (index >= 0 && Number.isSafeInteger(index) && scriptChildId(messageId, index) === id) return {messageId, index};
+}
 export const peerBlockId = (id: string, index: number, count: number): string => count > 1 ? id + ':' + index : id;
 export const copyTargetId = (id: string, offset: number): string => id + COPY + offset;
 export const interactionOptionId = (id: string, index: number): string => id + '-option-' + index;

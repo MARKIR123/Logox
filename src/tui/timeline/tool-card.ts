@@ -7,6 +7,7 @@ import {hoverStyle} from '../appearance/hover.js';
 import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
 import {clipLine, displayWidth as stringWidth, patchRow} from '../terminal/text.js';
 import type {ToolCall} from '../../runtime/messages.js';
+import {BATCH_REFUSAL, RETRY_INVALID_CALL} from '../../tools/tool-errors.js';
 import {baseCardTitle, shortenPaths} from '../../tools/ui-format.js';
 import type {createBuilder, FrameWrap, SceneAction, SceneSegment} from './scene.js';
 import {CORNER_INDENT, hostFrame, indented, lead, pushCornerRow} from './corner-core.js';
@@ -319,7 +320,12 @@ export function failureView(text: string, stateOrCancelled: boolean | {readonly 
     .replace(/^Parameter validation failed for tool `[^`]+`:\s*/i, '')
     .replace(/^Invalid tool arguments:\s*/i, '')
     .replace(/^Failure reason:\s*/i, '') || first;
-  const reason = invalidArguments ? 'invalid arguments: ' + stripped : /^[a-z]+\s/.test(stripped) ? stripped[0]!.toUpperCase() + stripped.slice(1) : stripped;
+  if (invalidArguments) {
+    const cause = stripped.endsWith(BATCH_REFUSAL) ? stripped.slice(0, -BATCH_REFUSAL.length) + '. Batch not run.'
+      : stripped.endsWith(RETRY_INVALID_CALL) ? stripped.slice(0, -RETRY_INVALID_CALL.length) : stripped;
+    return view({label: 'Error', tone: 'error', lines: ['invalid arguments: ' + cause, ...lines.slice(1)]}, palette.error);
+  }
+  const reason = /^[a-z]+\s/.test(stripped) ? stripped[0]!.toUpperCase() + stripped.slice(1) : stripped;
   return view({label: 'Error', tone: 'error', lines: [reason, ...lines.slice(1)]}, palette.error);
 }
 

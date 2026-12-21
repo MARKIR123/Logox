@@ -35,7 +35,7 @@ test('long mixed lines keep grapheme source offsets and the Copy hit area at dif
     const rows = layoutMarkdown(source, width, true);
     const rule = rows[0]!;
     assert.equal(stringWidth(rule.text), width);
-    assert.equal(rule.copy?.startCol, stringWidth(rule.text.slice(0, -7)));
+    assert.equal(rule.copy?.startCol, stringWidth(rule.text.slice(0, -4)));
     assert.equal(rule.copy?.text, code);
     const lines = rows.slice(1, -1);
     assert.equal(lines.map(line => line.text).join(''), code);
@@ -54,11 +54,11 @@ test('long mixed lines keep grapheme source offsets and the Copy hit area at dif
 
 test('a closed code fence gets a full-width top rule with Copy at its right end and copies the code without fences', () => {
   const rows = layoutMarkdown('before\n```ts\nconst a = 1;\nlet b;\n```\nafter', 30, true);
-  assert.equal(rows[1]!.text, '── ts ' + '─'.repeat(17) + ' Copy ─');
+  assert.equal(rows[1]!.text, '── ts ' + '─'.repeat(20) + ' ⧉ ─');
   assert.equal(stringWidth(rows[1]!.text), 30);
-  assert.deepEqual(rows[1]!.copy, {startCol: 23, endCol: 29, text: 'const a = 1;\nlet b;', label: 'ts', key: 7});
-  assert.equal(rows[1]!.text.slice(23, 29), ' Copy ');
-  assert.ok(rows[1]!.pieces.some(piece => piece.button && piece.text === ' Copy '));
+  assert.deepEqual(rows[1]!.copy, {startCol: 26, endCol: 29, text: 'const a = 1;\nlet b;', label: 'ts', key: 7});
+  assert.equal(rows[1]!.text.slice(26, 29), ' ⧉ ');
+  assert.ok(rows[1]!.pieces.some(piece => piece.button && piece.text === ' ⧉ '));
   assert.equal(rows[4]!.text, '─'.repeat(30), 'the closing rule is a plain line');
   assert.equal(rows[4]!.copy, undefined);
   assert.equal(rows[4]!.noSelect, undefined);
@@ -84,9 +84,9 @@ test('a streamed fence gains Copy once it closes, identically to a cold layout',
 
 test('the rule degrades: the label goes before Copy, and tiny widths carry no Copy', () => {
   const source = '```typescript-with-a-long-name\nx\n```';
-  assert.equal(layoutMarkdown(source, 40, true)[0]!.text, '── typescript-with-a-long-name ' + '─'.repeat(2) + ' Copy ─');
+  assert.equal(layoutMarkdown(source, 40, true)[0]!.text, '── typescript-with-a-long-name ' + '─'.repeat(5) + ' ⧉ ─');
   const narrow = layoutMarkdown(source, 20, true)[0]!;
-  assert.equal(narrow.text, '─'.repeat(13) + ' Copy ─');
+  assert.equal(narrow.text, '─'.repeat(16) + ' ⧉ ─');
   assert.ok(narrow.copy);
   assert.equal(stringWidth(narrow.text), 20);
   for (const width of [9, 5, 1]) {
@@ -97,16 +97,16 @@ test('the rule degrades: the label goes before Copy, and tiny widths carry no Co
   assert.ok(layoutMarkdown('```ts\nx\n```', 10, true)[0]!.copy);
 });
 
-test('a table has no rule rows: its top border hosts a hover-only Copy that yields the original Markdown source', () => {
+test('a table has no rule rows: its top border hosts a persistent icon that yields the original Markdown source', () => {
   const table = '| Name | Count |\n| --- | --- |\n| apples | 12 |';
   const rows = layoutMarkdown('intro\n\n' + table + '\n\nend', 40, true);
   const bare = layoutMarkdown('intro\n\n' + table + '\n\nend', 40, false);
-  assert.deepEqual(rows.map(row => row.text), bare.map(row => row.text), 'the table layout is untouched: no rule row');
+  assert.deepEqual(rows.map(row => row.text), bare.map(row => row.text), 'the table layout and selection are untouched');
   assert.equal(rows.filter(row => row.noSelect && row.text.includes('table')).length, 0);
   const top = rows.find(row => row.copy)!;
-  assert.equal(top.text, '┌────────┬───────┐');
-  assert.deepEqual(top.copy, {startCol: 11, endCol: 17, text: table, label: 'table', key: 7, hover: true});
-  assert.equal(borderWithCopy(top).map(piece => piece.text).join(''), '┌────────┬─ Copy ┐', 'Copy is drawn over the right end of the border');
+  assert.equal(top.pieces.map(piece => piece.text).join(''), '┌────────┬──── ⧉ ┐');
+  assert.deepEqual(top.copy, {startCol: 14, endCol: 17, text: table, label: 'table', key: 7});
+  assert.equal(borderWithCopy(top).map(piece => piece.text).join(''), '┌──────── Copy ⧉ ┐', 'Copy is drawn over the right end of the border');
   assert.equal(stringWidth(borderWithCopy(top).map(piece => piece.text).join('')), stringWidth(top.text));
   const tableRows = rows.filter(row => row.hoverKey === 7);
   assert.equal(tableRows.length, 5,'every row of the table is one hover region');
@@ -136,7 +136,7 @@ test('LaTeX converts to readable Unicode and unknown commands stay as source', (
 
 test('display math becomes a math block whose Copy yields the LaTeX; unclosed math stays plain until it closes', () => {
   const rows = layoutMarkdown('$$\n\\sum_{i=1}^n i = \\frac{n(n+1)}{2}\n$$', 50, true);
-  assert.equal(rows[0]!.text, '── math ' + '─'.repeat(35) + ' Copy ─');
+  assert.equal(rows[0]!.text, '── math ' + '─'.repeat(38) + ' ⧉ ─');
   assert.equal(rows[0]!.copy!.text, '\\sum_{i=1}^n i = \\frac{n(n+1)}{2}');
   assert.equal(rows[1]!.text, '∑ᵢ₌₁ⁿ i = n(n+1)/2');
   assert.equal(rows.at(-1)!.text, '─'.repeat(50), 'the closing rule is a plain line');
@@ -169,7 +169,7 @@ test('mermaid renders flowcharts and sequence diagrams; failures and wide diagra
   const chart = 'graph LR\n A[Start] --> B[Done]';
   const rows = layoutMarkdown('```mermaid\n' + chart + '\n```', 60, true);
   assert.equal(rows[0]!.text.startsWith('── mermaid ─'), true);
-  assert.ok(rows[0]!.text.endsWith(' Copy ─'));
+  assert.ok(rows[0]!.text.endsWith(' ⧉ ─'));
   assert.equal(rows[0]!.copy!.text, chart);
   assert.ok(rows.some(row => row.text.includes('Start') && row.text.includes('Done')));
   assert.ok(rows.some(row => /[┌┐└┘│─]/.test(row.text)));
@@ -202,14 +202,14 @@ test('the Copy button is one hit region on the rule: hover highlights it, click 
   const rows = build(null);
   const rule = rows.find(row => row.hits?.some(hit => hit.action.kind === 'copy_text'))!;
   const hit = rule.hits![0]!;
-  assert.ok(rule.text.includes(' Copy ─'));
+  assert.ok(rule.text.includes(' ⧉ ─'));
   assert.equal(actionAt(rule, hit.startCol)?.kind, 'copy_text');
   assert.equal(actionAt(rule, hit.endCol - 1)?.kind, 'copy_text');
   assert.equal(actionAt(rule, hit.startCol - 1), undefined);
   assert.equal(actionAt(rule, hit.endCol), undefined);
   assert.equal(hoveredCardAt(rule, hit.startCol + 1), rule.hover!.foldId);
   assert.equal(hoveredCardAt(rule, rule.gutterCols), null);
-  const colour = (list: SceneRow[]) => list.find(row => row.hover?.foldId === rule.hover!.foldId)!.segments!.find(segment => segment.text === ' Copy ')!;
+  const colour = (list: SceneRow[]) => list.find(row => row.hover?.foldId === rule.hover!.foldId)!.segments!.find(segment => segment.text.includes('⧉'))!;
   const rest = colour(rows), over = colour(build(rule.hover!.foldId));
   assert.notEqual(rest.color, over.color);
   assert.equal(over.bold, true);
@@ -230,7 +230,7 @@ const tableStore = () => {
 test('a table shows Copy on its top border only while hovered anywhere over it; clicking elsewhere on the table copies nothing', () => {
   const tableScene = tableStore();
   const rest = tableScene(null);
-  assert.equal(rest.rows.some(row => row.hits?.some(hit => hit.action.kind === 'copy_text')), false, 'no button, no hit at rest');
+  assert.equal(rest.rows.some(row => row.hits?.some(hit => hit.action.kind === 'copy_text')), true, 'one-click even before a hover redraw');
   assert.equal(rest.rows.some(row => row.text.includes('Copy')), false);
   const tableRows = rest.rows.filter(row => row.hover);
   assert.equal(tableRows.length, 5, 'every table row is one hover region');
@@ -241,9 +241,9 @@ test('a table shows Copy on its top border only while hovered anywhere over it; 
   assert.equal(hoveredCardAt(middle, middle.gutterCols - 1), null);
   const lit = tableScene(id).rows;
   const top = lit.find(row => row.text.startsWith('┌'))!;
-  assert.equal(top.segments!.map(segment => segment.text).join('').slice(0), top.segments!.map(segment => segment.text).join(''));
-  assert.equal(top.segments!.some(segment => segment.text === ' Copy ' && segment.bold === true), true, 'the button appears at once');
-  assert.equal(top.segments!.map(segment => segment.text).join('').replace(/^\s*/, '').includes('┬─ Copy ┐'), true, 'drawn over the right end of the top border');
+  assert.equal(top.text, tableRows[0]!.text);
+  assert.equal(top.segments!.some(segment => segment.text === ' Copy ⧉ ' && segment.bold === true), true, 'the button appears at once');
+  assert.equal(top.segments!.map(segment => segment.text).join('').replace(/^\s*/, '').includes(' Copy ⧉ ┐'), true, 'drawn over the right end of the top border');
   assert.equal(stringWidth(top.segments!.map(segment => segment.text).join('')), stringWidth(rest.rows.find(row => row.text.startsWith('┌'))!.segments!.map(segment => segment.text).join('')), 'the border keeps its width');
   const hit = top.hits![0]!;
   assert.equal(actionAt(top, hit.startCol)?.kind, 'copy_text');
@@ -265,7 +265,7 @@ test('a block message cache follows the hovered table: hover on and off yields d
   const shown = (rows: SceneRow[]) => rows.filter(row => row.messageId === a).map(row => row.segments?.map(segment => segment.text).join('') ?? row.text).join('\n');
   assert.equal(shown(build(null)).includes('Copy'), false);
   assert.equal(shown(build(id)).includes('Copy'), true);
-  assert.equal(shown(build(null)).includes('Copy'), false, 'leaving the table hides the button again');
+  assert.equal(shown(build(null)).includes('Copy'), false, 'leaving the table hides the label again');
   assert.ok(build(id).some(row => row.messageId === b));
 });
 
@@ -277,11 +277,15 @@ test('a block has one Copy, on its top rule; hovering it lights only the button,
   assert.equal(buttons.length, 3, 'code, math and mermaid: one button each');
   assert.ok(build(null).filter(row => /^─+$/.test(row.text.trim())).every(row => !row.hover && !row.hits?.length), 'closing rules are inert');
   for (const top of buttons) {
-    assert.ok(top.text.endsWith(' Copy ─'));
+    assert.ok(top.text.endsWith(' ⧉ ─'));
     const lit = build(top.hover!.foldId).find(row => row.hover?.foldId === top.hover!.foldId)!;
     assert.equal(lit.ownHover, true);
     const painted = rowSegments(lit, true);
-    assert.equal(painted.find(segment => segment.text === ' Copy ')!.bold, true, 'the button lights');
+    const shown = painted.map(segment => segment.text).join('');
+    assert.equal(stringWidth(shown), stringWidth(top.text));
+    assert.equal(shown.indexOf('⧉'), top.text.indexOf('⧉'));
+    assert.deepEqual(lit.hits, top.hits);
+    assert.equal(painted.find(segment => segment.text === ' Copy ⧉ ')!.bold, true, 'the button lights');
     assert.ok(painted.filter(segment => /^─+$/.test(segment.text)).every(segment => segment.color === palette.muted), 'the rule stays muted');
     const {ctx, written} = clickContext();
     clickTimeline(ctx, actionAt(top, top.hits![0]!.startCol)!, top, {x: 0, y: 0} as never);

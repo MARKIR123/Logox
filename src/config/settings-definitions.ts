@@ -53,12 +53,13 @@ export interface SettingDefinition {
   revert?(env: SettingsEnv): void;
 }
 export interface SettingsPageDefinition {
-  readonly id: 'theme' | 'statusbar' | 'permissions' | 'models' | 'shortcuts'; readonly label: string; readonly description: string;
+  readonly id: 'theme' | 'providers' | 'statusbar' | 'permissions' | 'models' | 'shortcuts'; readonly label: string; readonly description: string;
   /** A group of the setting rows: the page row sits first in that group instead of under `Pages`. */
   readonly group?: Exclude<SettingGroupId, 'pages'>;
 }
 export const settingsPages: readonly SettingsPageDefinition[] = [
   {id: 'theme', label: 'Theme', group: 'appearance', description: 'Colour theme; the /theme page previews each one live and shows how legible it is.'},
+  {id: 'providers', label: 'Providers', description: 'Connect, test and manage providers or choose a model.'},
   {id: 'statusbar', label: 'Status bar', description: 'Choose, order and style the status line modules and the context gauge.'},
   {id: 'permissions', label: 'Permissions', description: 'Permission mode, saved rules and this run\'s approval statistics.'},
   {id: 'models', label: 'Models & pricing', description: 'Configured models with window, output limit, prices and how confidently each was matched.'},

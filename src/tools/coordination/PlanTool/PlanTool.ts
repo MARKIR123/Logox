@@ -226,8 +226,17 @@ export async function executePlan(args: PlanArgs, context: {caller: string; /** 
   if (planned.some(op => op.op === 'create' || op.op === 'update')) return {text: outline, isError: false};
   // The last node was just settled: the Director is told once to close (a contract; nothing enforces it).
   const settling = result.plan.status === 'done' && isDirector(context.caller) && planned.some(op => op.op === 'accept' || (op.op === 'abandon' && op.id !== undefined));
+  const {id, status, progress} = result.plan;
+  const count = `${progress.accepted}/${progress.total}`;
+  let receipt: string;
+  if (planned.every(op => op.op === 'accept' || op.op === 'close')) {
+    const ids = planned.flatMap(op => op.op === 'accept' ? [op.id] : []);
+    receipt = `${ids.length ? `Accepted ${ids.join(', ')}; ` : ''}${id} ${status} · ${count} top-level accepted.`;
+  } else {
+    receipt = [...result.lines, `Plan ${id} is ${status}: ${count} top-level nodes accepted.`].join('\n');
+  }
   return {
-    text: [...result.lines, `Plan ${result.plan.id} is ${result.plan.status}: ${result.plan.progress.accepted}/${result.plan.progress.total} top-level nodes accepted.`, ...(settling ? [PLAN_DONE_HINT] : [])].join('\n'),
+    text: settling ? `${receipt}\n${PLAN_DONE_HINT}` : receipt,
     isError: false,
     planOutline: outline,
   };

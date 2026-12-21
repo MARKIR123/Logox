@@ -259,6 +259,38 @@ test('a one-row footer (under 8 rows) keeps today\'s behaviour and shows no pers
   } finally {await f.close();}
 });
 
+test('harvest records stay available for Overview without filling the footer or evicting a problem', () => {
+  const board = new NoticeBoard('s');
+  const parts = [{text: 'Harvested 22:58'}, {text: 'Techne'}, {text: '1 skill', action: {kind: 'open-anamnesis' as const, tab: 'skills' as const, items: ['one']}},
+    {text: 'recap', action: {kind: 'jump-activity' as const, activityId: 'r'}}, {text: 'kept 1 newer edit', action: {kind: 'jump-activity' as const, activityId: 'r'}}];
+  const problem = {text: '1 memory not saved', action: {kind: 'jump-activity' as const, activityId: 'problem'}};
+  board.postNotice({id: 'harvest:s:0', kind: 'read', parts: [...parts, problem]});
+  for (let i = 1; i <= 60; i++) board.postNotice({id: 'harvest:s:' + i, kind: 'read', parts});
+  assert.deepEqual(board.getSnapshot().map(n => n.parts), [[...parts.slice(0, 2), problem]]);
+  assert.deepEqual(mainAction(board.getSnapshot()[0]!), problem.action);
+  assert.equal(board.dismissAll(), 1);
+  assert.deepEqual(board.getSnapshot(), []);
+  assert.equal(board.records().length, 50);
+});
+
+test('reopening a mixed harvest keeps just the active context control, not a similarly worded unrelated notice', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'logox-harvest-notices-'));
+  try {
+    const journal = new Journal(root), session = 's';
+    const header = [{text: 'Harvested 22:58'}, {text: 'Techne'}];
+    const learned = {text: '1 skill', action: {kind: 'open-anamnesis' as const, tab: 'skills' as const, items: ['one']}};
+    const keep = [{text: 'estimated 45% → 11%'}, {text: 'Keep full context', button: true, action: {kind: 'command' as const, name: 'fold', args: 'keep techne'}}];
+    const record = {kind: 'read' as const, tone: 'info' as const, at: 10, sessionId: session, parts: [...header, learned]};
+    await journal.saveNotices(session, [{...record, id: 'other'}, {...record, id: 'harvest:s:1'},
+      {...record, id: 'harvest:s:2', parts: [...header, learned, ...keep]}, {...record, id: 'harvest:s:3', parts: [...header, {text: 'full context restored'}]}]);
+    await journal.savePendingFold({version: 1, sessionId: session, ownerId: 'techne', status: 'pending', before: 45, after: 11, window: 100,
+      end: 1, text: 'overview', touchedAt: 1, stagedAt: 2, sourceLength: 1, sourceHash: 'a'});
+    const {board} = await createNotices({session, journal, notice: () => {}});
+    assert.deepEqual(board.getSnapshot().map(n => n.parts), [record.parts, [...header, ...keep]]);
+    assert.deepEqual(board.records().find(n => n.id === 'harvest:s:2')?.parts, [...header, learned, ...keep]);
+  } finally {await rm(root, {recursive: true, force: true});}
+});
+
 test('read notices are saved with the session and come back after a reload; dismissals are saved too', {timeout: 15000}, async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-notices-'));
   try {
@@ -333,31 +365,23 @@ test('the notice row never clips mid-word: parts drop from the right, the badge 
   assert.equal(clipWords('one two three', 8), 'one two…'); assert.equal(clipWords('abcdefghij', 5), 'abcd…'); assert.equal(clipWords('abc', 0), '');
 });
 
-test('/settings shows the description of the hovered row, and the selected row\'s again when a key is pressed or the pointer leaves', async () => {
+test('/settings keeps the selected explanation inline during hover', async () => {
   const f = await settingsFixture();
   try {
-    const items = f.items(), pages = f.pages;
-    const plan = (pointer: {x: number; y: number} | null, extra = {}) => settingsLayout({items, pages, view: {drafts: {}, query: '', searching: false, selected: 0, scroll: 0, confirming: false, saving: false, error: '', notice: '', ...extra},
-      width: 100, height: 30, y: 0, pointer, hoverColor: '#fff'});
-    const text = (layout: ReturnType<typeof plan>) => layout.footer.context;
+    const plan = (pointer: {x: number; y: number} | null) => settingsLayout({items: f.items(), pages: f.pages, view: {drafts: {}, query: '', searching: false, selected: 0, scroll: 0, confirming: false, saving: false, error: '', notice: ''},
+      width: 84, height: 30, y: 0, pointer, hoverColor: '#ff8800'});
     const base = plan(null);
-    const selectedDescription = text(base);
-    assert.ok(selectedDescription.length > 0);
-    const second = base.entries[2]!;
-    // Find the screen row of the third entry: list rows start under the frame rows.
-    let hoverRow = -1;
-    for (let y = 2; y < 30; y++) {
-      const probe = plan({x: 5, y});
-      if (text(probe) === second.description.slice(0, text(probe).length) && text(probe) !== selectedDescription) {hoverRow = y; break;}
-    }
-    assert.ok(hoverRow > 0, 'hovering some row shows its own description');
-    assert.equal(text(plan({x: 5, y: hoverRow})).startsWith(second.description.slice(0, 20)), true);
-    assert.equal(text(plan({x: 5, y: hoverRow}, {hoverMuted: {x: 5, y: hoverRow}})), selectedDescription, 'a key press mutes the hover until the pointer moves');
-    assert.equal(text(plan({x: 5, y: 0})), selectedDescription, 'off the list the selected row describes itself');
+    const row = base.hits.find(h => h.command.kind === 'select' && h.command.index === 2)!;
+    const hot = plan({x: row.region.x0 + 2, y: row.region.y});
+    assert.deepEqual(hot.hits, base.hits);
+    const text = (layout: ReturnType<typeof plan>) => layout.rows.map(line => line.map(part => part.text).join('')).join(' ');
+    assert.match(text(hot), /Colour theme/);
+    assert.equal(text(base), text(hot));
+    assert.doesNotMatch(hot.footer.context, /Colour theme/);
   } finally {await f.close();}
 });
 
-test('/settings mounted: moving the pointer onto a row changes the description, an arrow key returns to the selected row', {timeout: 20000}, async () => {
+test('/settings mounted: only selection moves the inline description', {timeout: 20000}, async () => {
   const f = await settingsFixture();
   const input = new Input(), output = new TerminalScreen(); output.columns = 100; output.rows = 30;
   const listeners = new Set<(event: SgrMouseEvent) => void>();
@@ -370,16 +394,15 @@ test('/settings mounted: moving the pointer onto a row changes the description, 
     const move = async (x: number, y: number) => {await act(async () => {for (const listener of listeners) listener({button: 0, x, y, action: 'move'}); await delay(5);}); await flush();};
     await flush();
     const lines = () => output.lines.map(line => line.trimEnd());
-    const descriptionRows = () => lines().at(-2)!;
+    const descriptionRows = () => lines().map(line => line.replace(/[│┃]/g, '').trim()).join(' ').trim().replace(/\s+/g, ' ');
     const items = f.items();
     const labelRow = (label: string) => {const at = lines().findIndex(line => line.includes(label)); assert.ok(at >= 0, label); return at;};
     const other = items.find(item => item.label !== items[0]!.label && lines().some(line => line.includes(item.label)))!;
     const before = descriptionRows();
-    await move(10, labelRow(other.label));
-    assert.ok(descriptionRows().replace(/\s+/g, ' ').includes(other.description.slice(0, 30)), 'the hovered row describes itself:\n' + lines().join('\n'));
-    assert.notEqual(descriptionRows(), before);
+    await move(lines()[labelRow(other.label)]!.indexOf(other.label), labelRow(other.label));
+    assert.equal(descriptionRows(), before);
     await act(async () => {input.write('\x1b[B'); await delay(20);}); await flush();
-    assert.ok(!descriptionRows().replace(/\s+/g, ' ').includes(other.description.slice(0, 30)) || items[1]!.description === other.description, 'a key returns to the selected row');
+    assert.ok(descriptionRows().includes(items[0]!.description), 'a key returns to the selected Cursor row');
     await move(0, 0);
   } finally {await act(async () => {instance?.unmount();}); await instance?.waitUntilExit(); input.destroy(); output.destroy(); await f.close();}
 });

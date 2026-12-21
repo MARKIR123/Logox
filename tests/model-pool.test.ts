@@ -141,6 +141,7 @@ test('shared ModelPool merges by provider so one workspace sync or refresh prese
     const poolB = shared.forRegistry(registryB);
 
     await poolA.syncProvider('alpha-local');
+    await assert.rejects(poolA.syncProvider('alpha-local', AbortSignal.abort()), {name: 'AbortError'});
     assert.deepEqual(poolA.snapshot().map(m => `${m.provider}/${m.id}`), ['alpha-local/alpha-1']);
     assert.deepEqual(poolB.snapshot(), [], 'workspace B does not expose workspace A private provider');
 

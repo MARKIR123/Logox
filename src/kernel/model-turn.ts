@@ -1,7 +1,9 @@
 import {performance} from 'node:perf_hooks';
 import {setTimeout as delay} from 'node:timers/promises';
 import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
-import {ProviderError, isProviderInterruption, isProviderTimeout} from '../providers/http.js';
+import {ProviderError, isProviderInterruption, isProviderOutage, isProviderTimeout} from '../providers/http.js';
+import {createRuntimeContextMessage} from '../runtime/context-updates.js';
+import {MODEL_FAILURE_MARKER} from '../prompts/runtime/interruption.js';
 import {mergeReasoningSource, type Delta, type ModelRequest, type ModelTurn, type Provider, type ReasoningSource} from '../runtime/messages.js';
 import {perf} from '../runtime/perf.js';
 import {formatRetryNotice, retryDiagnostic, retryFailureReason, retryNoticeReason, type RetryInfo} from '../runtime/retry-notice.js';
@@ -40,6 +42,8 @@ export function retryReason(error: unknown): string {
   const d = error.diagnostic;
   if (d?.phase === 'stream') return 'stream interrupted' + (d.code ? ' (' + d.code + ')' : '');
   if (d?.phase === 'connection') return 'connection failed' + (d.code ? ' (' + d.code + ')' : '');
+  // A failure the stream itself reported after HTTP 200 (`overloaded_error`, `response.failed`): "HTTP 200" alone would read as success.
+  if (d?.status === 200) return 'stream error' + (d.code ? ' (' + d.code + ')' : '');
   if (d?.status === 429) return 'HTTP 429 rate limited';
   if (d?.status === 529) return 'HTTP 529 overloaded';
   if (d?.status !== undefined) return 'HTTP ' + d.status + ' service unavailable';
@@ -68,6 +72,14 @@ function watchClosingInput(run: AgentRun) {
   const stopInbox = run.context.subscribeInbox?.(check);
   check();
   return {signal: AbortSignal.any([run.context.signal, local.signal]), stop() {stopQueue(); stopInbox?.();}};
+}
+
+/**
+ * The ledger marker after a reply that a model failure (not a stop) cut off: the partial reply stays readable for the next round, and this says it is
+ * unfinished and that nothing in it ran. Request-visible like a deliberate stop marker (`actors/ensemble.ts:stopNotice`); never sent for a cancel.
+ */
+export function modelFailureNotice(activityId: string) {
+  return createRuntimeContextMessage('interruption', MODEL_FAILURE_MARKER, {activityId, slot: 'interruption', by: 'model'});
 }
 
 /** Sends one request with retries, backoff and streaming display. Persists the partial reply when the request fails for good. */
@@ -201,15 +213,18 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
         continue;
       }
       const interruption = isProviderInterruption(error);
+      // A temporary failure the stream reported after output began (`overloaded_error`, `response.failed`) is retried like a dropped stream:
+      // a reply that did not finish never runs its tools (`turn-outcome.ts`), and the partial attempt leaves the context below.
+      const streamFault = interruption || emitted && isProviderOutage(error);
       const retryable = !run.context.signal.aborted && error instanceof ProviderError && error.retryable && attempt < options.retries;
       const wait = retryable ? retryDelay(error, attempt) : undefined;
       const selection = taskModel?.selection();
       const providerName = selection?.provider;
       const modelName = selection?.model;
       const reason = retryReason(error);
-      const retryInfo: RetryInfo | undefined = wait && (interruption || !emitted) ? {
+      const retryInfo: RetryInfo | undefined = wait && (streamFault || !emitted) ? {
         attempt: attempt + 1, max: options.retries,
-        reason: retryNoticeReason(interruption ? reason : undefined, (error as ProviderError).diagnostic?.status),
+        reason: retryNoticeReason(streamFault ? reason : undefined, (error as ProviderError).diagnostic?.status),
         ...(wait.hintedMs !== undefined ? {waitMs: wait.hintedMs} : {}),
         ...(providerName ? {provider: providerName} : {}), ...(modelName ? {model: modelName} : {}),
       } : undefined;
@@ -234,7 +249,7 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
         retryDiagnostic(error as ProviderError, retryInfo, emitted), {kind: 'retry', ...retryInfo}) ?? Promise.resolve(true));
       if (retry && retryInfo && attemptStep && failedOutput && wait) {
         // A failed attempt is kept for history reading only. Retries reuse the original request and never splice partial replies or run half-received tool arguments.
-        if (interruption && emitted) await run.context.record({role: 'assistant', text: failedOutput.text, ...(failedOutput.reasoning ? {reasoning: failedOutput.reasoning, reasoningSource} : {}), contextExcluded: true}, attemptStep);
+        if (emitted) await run.context.record({role: 'assistant', text: failedOutput.text, ...(failedOutput.reasoning ? {reasoning: failedOutput.reasoning, reasoningSource} : {}), contextExcluded: true}, attemptStep);
         textId = undefined; emitted = false;
         run.context.report('Network retry', formatRetryNotice(retryInfo));
         const resume = steps.reconnecting(retryInfo);
@@ -248,14 +263,16 @@ export async function requestTurn(run: AgentRun, ready: ReadyRequest): Promise<M
       const text = snapshot.messages.find(message => message.id === textId)?.text ?? '';
       const reasoning = snapshot.messages.find(message => message.id === thinkingId)?.text;
       // A connection that dropped on the last attempt ends it the same way as a retried one, carrying its reason for the final error row.
-      const finalRetry = error instanceof ProviderError && (interruption || attempt > 0)
+      const finalRetry = error instanceof ProviderError && (streamFault || attempt > 0)
         ? {attempt: attempt + 1, max: options.retries, reason, ...(providerName ? {provider: providerName} : {}), ...(modelName ? {model: modelName} : {}), ...(text.length ? {partialChars: text.length} : {}), startedAt: burstStartedAt, endedAt: Date.now()}
         : undefined;
       const step = run.context.signal.aborted ? steps.finish(thinkingId, 'cancelled')
-        : (interruption || attempt > 0) ? steps.interrupted(thinkingId, finalRetry, finalRetry ? undefined : retryFailureReason(error))
+        : (streamFault || attempt > 0) ? steps.interrupted(thinkingId, finalRetry, finalRetry ? undefined : retryFailureReason(error))
         : steps.finish(thinkingId, 'failed');
-      if (!run.context.signal.aborted && textId && text.trim() && (interruption || attempt > 0)) options.store.updateMessage(textId, {droppedByAttempt: thinkingId});
+      if (!run.context.signal.aborted && textId && text.trim() && (streamFault || attempt > 0)) options.store.updateMessage(textId, {droppedByAttempt: thinkingId});
       await run.persist({role: 'assistant', text, ...(reasoning ? {reasoning, reasoningSource} : {}), ...(state.closing ? {memoryOnly: true as const} : {})}, step);
+      // A cancel has its own stop marker; a failure says the partial reply above is unfinished, so "continue" never reads it as a complete answer.
+      if (!run.context.signal.aborted && !state.closing && text.trim()) await run.persist(modelFailureNotice(run.context.activityId));
       if (await taskModel?.fallback(error)) {
         state.foreignModelSignatures(messages.flatMap(message => message.role === 'assistant' && message.signature ? [message.signature] : []));
         options.context?.meter(run.context).invalidate();

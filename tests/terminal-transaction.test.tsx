@@ -9,7 +9,7 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {App} from '../src/tui/app.js';
 import {useContext} from 'react';
-import {useInput, useStdin, useStdout} from 'ink';
+import {Text, useCursor, useInput, useStdin, useStdout} from 'ink';
 import {reassertInput, useTerminalInput} from '../src/tui/terminal/terminal-input.js';
 import {waitFor} from './wait-for.js';
 import {copyToClipboard, osc52Clipboard, COPY_TOO_LARGE} from '../src/tui/terminal/clipboard.js';
@@ -94,6 +94,35 @@ class Input extends PassThrough {
   ref() {return this;}
   unref() {return this;}
 }
+
+test('synchronized repaints keep the native caret without repeating its visibility command', async () => {
+  const input = new Input(), output = new TerminalScreen();
+  function Line({x, label}: {x: number | null; label: string}) {
+    useCursor().setCursorPosition(x === null ? undefined : {x, y: 0});
+    return <Text>{label}</Text>;
+  }
+  const ui = renderTerminal(<Line x={1} label="first"/>, {stdout: output, stdin: input, stderr: output,
+    alternateScreen: true, interactive: true, incrementalRendering: true, patchConsole: false, exitOnCtrlC: false});
+  const repaint = async (x: number | null, label: string) => {
+    const before = output.text.length;
+    ui.rerender(<Line x={x} label={label}/>);
+    await ui.waitUntilRenderFlush();
+    return output.text.slice(before);
+  };
+  try {
+    await ui.waitUntilRenderFlush();
+    assert.match(output.text, /\x1b\[\?25h/);
+    const hidden = await repaint(null, 'hidden');
+    assert.match(hidden, /\x1b\[\?25l/);
+    const visible = await repaint(2, 'visible');
+    assert.match(visible, /\x1b\[\?25h/);
+    assert.equal(output.cursorPosition.x, 2);
+    const next = await repaint(3, 'changed');
+    assert.match(next, /changed/);
+    assert.equal(output.cursorPosition.x, 3);
+    if (!next.includes('\x1b[?25l')) assert.doesNotMatch(next, /\x1b\[\?25h/);
+  } finally {ui.unmount(); await ui.waitUntilExit(); input.destroy(); output.destroy();}
+});
 
 test('a throwing mouse callback leaves the Ink readable loop available for the next key', async t => {
   const root = await mkdtemp(join(tmpdir(), 'logox-mouse-err-')), log = join(root, 'perf.log');

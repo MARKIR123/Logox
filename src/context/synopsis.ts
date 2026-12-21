@@ -14,8 +14,8 @@
  * The rules are narrow about where a block may stand and lenient about how it is written, because the two failures of the
  * earlier `【轮次摘要】` marker were a missed parse (the user saw the summary) and a false one (a reply that quoted the marker
  * was cut at the quote):
- * - Only the last opening tag counts, and only when it opens a line outside fenced code. A tag quoted mid-sentence, in inline
- *   code or in a fence is reply text.
+ * - Normally a block opens a line outside fenced code. A directly attached suffix needs a quoted title, body and closing
+ *   tag; do not apply the line-start parser's missing-close tolerance to a tag embedded in prose.
  * - The block must end the reply: after its closing tag only whitespace may follow. A missing closing tag is tolerated (the
  *   block runs to the end); a closing tag followed by more text means the tag was an example, and nothing is parsed.
  * - The tag name is case-insensitive; the title comes from a `title` attribute or a leading `Title:` / `标题：` line. Caps belong
@@ -67,32 +67,36 @@ export function replyLines(text: string): Line[] {
   return result;
 }
 
-/** Offset of the last opening tag that starts a line outside fences, with its match. */
-function lastOpening(text: string): {readonly at: number; readonly match: RegExpExecArray} | undefined {
-  const all = replyLines(text);
-  for (let index = all.length - 1; index >= 0; index--) {
-    const line = all[index]!;
-    if (line.fenced) continue;
+// A missing newline is common after the final word or punctuation. Don't match a separated example, a quote or a code span.
+const ATTACHED = /(?<![\s:：`'"“‘「『(（\\])<synopsis[ \t]+(title[ \t]*=[ \t]*(?:"[^"\n]+"|'[^'\n]+'))[ \t]*>/giu;
+
+function lastOpening(lines: readonly Line[]) {
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const line = lines[index]!;
+    if (line.fenced || !line.text.includes('<')) continue;
     const match = OPEN.exec(line.text);
-    if (match) return {at: line.start, match};
+    if (match) return {at: line.start, match, attached: false};
+    let last;
+    for (const tag of line.text.matchAll(ATTACHED)) last = tag;
+    if (last) return {at: line.start + last.index, match: last, attached: true};
   }
   return undefined;
 }
 
 /** The block body after an opening tag, or undefined when a closing tag is followed by more text (the tag was an example). */
-function terminalBody(rest: string): string | undefined {
+function terminalBody(rest: string, requireClose = false): string | undefined {
   const close = CLOSE.exec(rest);
-  if (!close) return rest;
+  if (!close) return requireClose ? undefined : rest;
   if (rest.slice(close.index + close[0].length).trim()) return undefined;
   return rest.slice(0, close.index);
 }
 
 export function parseSynopsis(text: string): ParsedReply {
-  const opening = lastOpening(text);
+  const opening = lastOpening(replyLines(text));
   if (!opening) return {answer: text};
   const afterTag = text.slice(opening.at + opening.match[0].length);
-  const body = terminalBody(afterTag);
-  if (body === undefined) return {answer: text};
+  const body = terminalBody(afterTag, opening.attached);
+  if (body === undefined || opening.attached && !body.trim()) return {answer: text};
   const answer = text.slice(0, opening.at).trimEnd();
   const attribute = TITLE_ATTRIBUTE.exec(opening.match[1] ?? '');
   let title = (attribute?.[1] ?? attribute?.[2] ?? attribute?.[3] ?? '').trim();
@@ -114,14 +118,17 @@ export function parseSynopsis(text: string): ParsedReply {
  * as the finished reply ends with a block; a tag that turns out to be an example shows again once text follows its closing tag.
  */
 export function visibleWhileStreaming(text: string): string {
-  const opening = lastOpening(text);
-  if (opening && terminalBody(text.slice(opening.at + opening.match[0].length)) !== undefined) return text.slice(0, opening.at).trimEnd();
   const all = replyLines(text);
+  const opening = lastOpening(all);
+  if (opening && terminalBody(text.slice(opening.at + opening.match[0].length)) !== undefined) return text.slice(0, opening.at).trimEnd();
   const last = all.at(-1)!;
-  const tail = last.text.trimStart().toLowerCase();
-  const growing = !last.fenced && tail && (TAG.startsWith(tail) || tail.startsWith(TAG) && !tail.includes('>'));
-  // Trailing blank space is held too: it may turn out to be the gap before a block, which the answer drops.
-  return (growing ? text.slice(0, last.start) : text).trimEnd();
+  const at = last.text.lastIndexOf('<');
+  if (!last.fenced && at >= 0) {
+    const tail = last.text.slice(at).toLowerCase();
+    if (TAG.startsWith(tail) || /^<synopsis\b[^>]*$/u.test(tail)) return text.slice(0, last.start + at).trimEnd();
+  }
+  // Trailing blank space may turn out to be the gap before a block.
+  return text.trimEnd();
 }
 
 /** A synopsis written back as the block alone, for the timeline to fold (a closing follow-up's synopsis, live and restored). */

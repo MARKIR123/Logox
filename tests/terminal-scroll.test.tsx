@@ -31,8 +31,8 @@ test('实际会话屏幕中的表格保持内容宽度，代码框线铺满，�
       await delay(65); await instance.waitUntilRenderFlush();
       const top = output.lines.find(line => line.startsWith('│ ┌') || line.startsWith('▎ ┌'));
       const bottom = output.lines.find(line => line.startsWith('│ └') || line.startsWith('▎ └'));
-      const codeTop = output.lines.find(line => line.includes('── powershell') || (line.endsWith(' Copy ─') && !line.includes('table')));
-      const codeBottom = output.lines.findLast(line => /^[▎│] ─+(?: Copy ─)?$/.test(line));
+      const codeTop = output.lines.find(line => line.includes('── powershell') || (line.endsWith(' ⧉ ─') && !line.includes('table')));
+      const codeBottom = output.lines.findLast(line => /^[▎│] ─+(?: ⧉ ─)?$/.test(line));
       assert.ok(top && bottom && codeTop && codeBottom, '上下框线都出现在实际屏幕');
       for (const line of [top, bottom]) assert.equal(stringWidth(line), Math.min(23, width - 3), '宽窗口不拉伸短表格');
       for (const line of [codeTop, codeBottom]) assert.equal(stringWidth(line), width - 3, '代码横线继续铺满可用宽度（右侧留出开关图标的两列）');

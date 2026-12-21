@@ -7,6 +7,11 @@ export const REVOCATION_RESTRICTION = 'This task has been remedied twice for the
 export const TOOLS_RESTRICTED_RESULT = 'This call was not executed: the recovery budget for this failure is spent. Explain the cause, the existing progress and the next steps in text.';
 export const PENDING_HANDOFF_HEADER = 'Pending role handoff (new user instructions take precedence):';
 
+/** Content after the header is supplied by a command file or a visible skill, not the user. */
+export function commandMethod(name: string, source: string, revision: string, body: string): string {
+  return 'Method for this invocation only: /' + name + ' (' + source + '@' + revision.slice(0, 12) + ')\n' + body;
+}
+
 export function conversationLanguage(language: string): string {
   return language + ' (reply, brief teammates and hand off in this language)';
 }

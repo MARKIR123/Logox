@@ -2,7 +2,7 @@ import {createHash} from 'node:crypto';
 import type {ToolCall} from '../runtime/messages.js';
 import {canonicalToolName} from '../tools/types.js';
 import {READ_UNCHANGED_NOTE} from '../tools/ReadTool/prompt.js';
-import {LOOP_REPORT_NOTE, repeatedCallNote, repeatedCallWarning, REPEATED_FAILURE_NOTE} from '../prompts/runtime/recovery.js';
+import {repeatedCallLimit, repeatedCallNote, repeatedCallWarning, REPEATED_FAILURE_NOTE} from '../prompts/runtime/recovery.js';
 import {readPathKey} from '../context/supersession.js';
 import {canonicalJson} from './execution-recovery.js';
 
@@ -38,7 +38,7 @@ export class RepeatGuard {
   private failure: {target: string; path: string | undefined; signature: string; count: number} | undefined;
   private readonly failedThisReply = new Set<string>();
 
-  constructor(private readonly cwd: string) {}
+  constructor(private readonly cwd: string, private readonly stopOnRepeat = false) {}
 
   reset(): void {this.streak = {signature: '', count: 0}; this.failure = undefined;}
   beginReply(): void {this.failedThisReply.clear();}
@@ -98,11 +98,8 @@ export class RepeatGuard {
     const count = signature === this.streak.signature ? this.streak.count + 1 : 1;
     this.streak = {signature, count};
     if (count === LOOP_STREAK) return repeatedCallNote(tool, count);
-    if (count === LOOP_WARNING) {
-      const text = JSON.stringify(args);
-      return repeatedCallWarning(tool, count, text.length > 240 ? text.slice(0, 239) + '…' : text);
-    }
-    if (count === LOOP_REPORT) return LOOP_REPORT_NOTE;
+    if (count === LOOP_WARNING) return repeatedCallWarning(tool, count);
+    if (count === LOOP_REPORT) return repeatedCallLimit(tool, count, this.stopOnRepeat ? LOOP_STOP : undefined);
     return undefined;
   }
 }

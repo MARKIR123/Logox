@@ -49,13 +49,13 @@ export interface ThemeLayout {
 /** Terminal widths and heights at which the layout changes. */
 export const themeTiers = {wideColumns: paneTiers.splitColumns, stackedColumns: paneTiers.singleColumns, wideRows: 12, stackedRows: 18} as const;
 
-/** The next theme that can be chosen, `delta` rows away (wrapping); unavailable rows are skipped. -1 when none can be chosen. */
+/** The next theme that can be chosen, `delta` rows away (stopping at the ends); unavailable rows are skipped. -1 when none can be chosen. */
 export function stepSelectable(themes: readonly ThemeRow[], from: number, delta: number): number {
   const usable = themes.map((theme, index) => theme.unavailable ? -1 : index).filter(index => index >= 0);
   if (!usable.length) return -1;
   const at = usable.indexOf(from);
   if (at < 0) return delta < 0 ? usable.at(-1)! : usable[0]!;
-  return usable[(at + delta % usable.length + usable.length) % usable.length]!;
+  return usable[Math.min(usable.length - 1, Math.max(0, at + delta))]!;
 }
 /** A highlight that is a usable row: the one given, else the saved theme, else the first usable. */
 export function normalizeSelection(themes: readonly ThemeRow[], selected: number, current: string): number {
@@ -95,7 +95,7 @@ export function themeLayout(input: {
   windowColor?: string | undefined;
 }): ThemeLayout {
   const {themes, current, background = false, view, width, height, y, saving, error, windowColor} = input;
-  const padding = panePadding(width), columns = Math.max(1, width - 2 * padding), frame = panelRows(height), body = frame.bodyHeight;
+  const padding = panePadding(width), columns = Math.max(1, width - 2 * padding), frame = panelRows(height, false, {width, tabDivider: true}), body = frame.bodyHeight;
   const bodyY = y + frame.bodyY;
   const mode: ThemeMode = columns >= themeTiers.wideColumns && body >= themeTiers.wideRows ? 'wide'
     : columns >= themeTiers.stackedColumns && body >= themeTiers.stackedRows ? 'stacked' : 'list';
@@ -146,7 +146,7 @@ export function themeLayout(input: {
   if (mode === 'list') {
     for (let offset = 0; offset < body; offset++) {
       rows.push(full(offset < listRows ? listRow(offset) : pad([], listWidth)));
-      listRegion(offset, 0, width, bodyY + offset);
+      listRegion(offset, listX, listX + listWidth, bodyY + offset);
     }
   } else {
     const rightWidth = mode === 'wide' ? Math.max(1, columns - listWidth - 3) : columns;
@@ -163,7 +163,7 @@ export function themeLayout(input: {
       for (let offset = 0; offset < body; offset++) {
         const left = offset < listRows ? listRow(offset) : pad([], listWidth);
         rows.push([...gutter, ...left, {text: ' │ ', color: palette.line}, ...pad(right[offset] ?? [], rightWidth), ...gutter]);
-        listRegion(offset, 0, padding + listWidth + 2, bodyY + offset);
+        listRegion(offset, listX, listX + listWidth, bodyY + offset);
       }
     } else {
       const legHeight = Math.min(legibility.length, Math.max(2, Math.floor((body - listRows - 1) / 2)));
@@ -171,7 +171,7 @@ export function themeLayout(input: {
       const all = sampleRows(rightWidth);
       sampleScroll = Math.max(0, Math.min(view.sampleScroll, Math.max(0, all.length - sampleHeight)));
       const shown = all.slice(sampleScroll, sampleScroll + sampleHeight);
-      for (let offset = 0; offset < listRows; offset++) {rows.push(full(listRow(offset))); listRegion(offset, 0, width, bodyY + offset);}
+      for (let offset = 0; offset < listRows; offset++) {rows.push(full(listRow(offset))); listRegion(offset, listX, listX + listWidth, bodyY + offset);}
       rows.push(full(rule(columns)));
       sampleArea = {x0: padding, x1: padding + columns, y0: bodyY + listRows + 1, y1: bodyY + listRows + 1 + sampleHeight};
       for (const row of shown) rows.push(full(row));
@@ -182,17 +182,18 @@ export function themeLayout(input: {
   while (rows.length < body) rows.push(pad([], width));
   rows.length = Math.max(0, body);
 
+  const compact = columns < 57;
   const hints = [
-    {label: '↑↓ preview', command: {kind: 'move', delta: 1} as ThemeCommand},
-    ...(selected >= 0 ? [{label: background ? 'b background: on' : 'b background: off', command: {kind: 'toggle_bg'} as ThemeCommand}] : []),
+    {label: compact ? '↑↓' : '↑↓ preview', command: {kind: 'move', delta: 1} as ThemeCommand},
+    ...(selected >= 0 ? [{label: (compact ? 'b ' : 'b background: ') + (background ? 'on' : 'off'), command: {kind: 'toggle_bg'} as ThemeCommand}] : []),
     {label: 'Enter use', command: {kind: 'choose', index: -1} as ThemeCommand},
-    {label: 'Esc cancel', command: {kind: 'cancel'} as ThemeCommand},
+    {label: compact ? 'Esc' : 'Esc cancel', command: {kind: 'cancel'} as ThemeCommand},
   ];
   const footerText = saving ? 'Saving…' : error || hints.map(hint => hint.label).join(' · ');
   const name = themes[selected]?.name;
-  const header: Seg[] = [{text: 'Theme', color: palette.fg, bold: true}];
+  const header: Seg[] = [{text: 'Theme', color: accentFor(windowColor), bold: true}];
   if (name) header.push({text: ' · ', color: faint}, {text: name === current ? 'current' : 'previewing ' + name, color: name === current ? palette.muted : accentFor(windowColor)});
   const area = (x0: number, x1: number, y0: number, y1: number): Area => ({x0, x1, y0, y1});
   return {mode, header, rows, hits, footer: {text: footerText, actions: hints}, selected, scroll, sampleScroll, listRows,
-    listArea: mode === 'wide' ? area(0, padding + listWidth + 2, bodyY, bodyY + body) : area(0, width, bodyY, bodyY + listRows), sampleArea};
+    listArea: area(listX, listX + listWidth, bodyY, bodyY + listRows), sampleArea};
 }

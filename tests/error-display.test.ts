@@ -117,6 +117,16 @@ test('folded vs expanded failed cards show the reason once across ordinary, Deni
   assert.equal(expanded.filter(r => r.text.includes('HTTP 401 from gateway')).length, 1);
 });
 
+test('invalid query shows a concise cause and batch outcome, not model instructions', () => {
+  const f = directorStore();
+  const id = f.steps.tool({id: 'long', name: 'WebSearch', arguments: JSON.stringify({query: 'a'.repeat(525)})});
+  f.steps.start(id);
+  f.steps.finish(id, 'failed', 'WebSearch\nParameter validation failed for tool `WebSearch`: query is too long (525/512 characters). To prevent partial side effects, the whole batch was not executed. Submit the corrected call and any other still-needed calls.', 'error');
+  const line = text(f.rows({}, 212).find(r => r.messageId === id + '-fault')!);
+  assert.match(line, /525\/512 characters.*Batch not run/);
+  assert.doesNotMatch(line, /Submit the corrected call/);
+});
+
 test('sibling-skipped batch calls are muted `Not run` corners and keep the complete model-facing text', () => {
   const calls: ToolCall[] = [
     {id: 'c1', name: 'Read', arguments: JSON.stringify({file_path: 'src/a.ts'})},
@@ -124,14 +134,12 @@ test('sibling-skipped batch calls are muted `Not run` corners and keep the compl
   ];
   const schemaErrors = new Map<string, {text: string}>([['c2', {text: 'Parameter validation failed for tool `Edit`: missing required field old_string'}]]);
   const culprit = voidBatchCulprit(calls, schemaErrors);
-  assert.equal(culprit.name, 'Edit');
-  assert.match(culprit.label, /^Edit\(src\/b\.ts\)$/);
-  assert.match(culprit.reason, /missing required field old_string/);
+  assert.equal(culprit, 'Edit #2');
 
   const f = directorStore();
   const skipId = f.steps.tool(calls[0]!);
   f.steps.start(skipId);
-  f.steps.finish(skipId, 'failed', `Read\nSkipped: blocked by ${culprit.label} (${culprit.reason}). To prevent partial side effects, this tool was not executed. Fix ${culprit.name} and reissue complete calls.`, 'skipped');
+  f.steps.finish(skipId, 'failed', 'Read\nSkipped: blocked by ' + culprit + ' validation.', 'skipped');
 
   const rows = f.rows({});
   const row = rows.find(r => r.messageId === skipId)!;

@@ -13,7 +13,7 @@ interface Surface {
   breakout?: boolean;
   /** A windowed surface records these draws in speaker order. */
   defer?: (id: string, draw: (target: RowBuilder) => void, estimate?: number, flags?: {speaker: boolean}) => void;
-  cardGap?: (previous: number) => boolean;
+  blockGap?: (previous: number, kind: 'card' | 'prose' | 'separate') => (() => void) | undefined;
 }
 
 type Draw = () => void;
@@ -49,14 +49,24 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
     speaker = who;
   }
 
-  function separate() {
-    if (rows.length > start && rows.at(-1)?.tone !== 'spacer') builder.pushBlank('', frame);
+  function separate(): (() => void) | undefined {
+    if (rows.length > start && rows.at(-1)?.tone !== 'spacer') {
+      if (!frame) {
+        const deferred = surface.blockGap?.(rows.length - 1, 'separate');
+        if (deferred) return deferred;
+      }
+      builder.pushBlank('', frame);
+    }
+    return undefined;
   }
 
   function incoming(draw: Draw, newSection = false) {
+    let deferred: (() => void) | undefined;
     if (newSection) builder.pushBlank();
-    else separate();
+    else deferred = separate();
+    const before = rows.length;
     draw();
+    if (rows.length > before) deferred?.();
     if (opening && !opening.spoken) {
       opening.at = rows.length;
       opening.afterInput = true;
@@ -65,16 +75,20 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
     }
   }
 
-  function gap(card: boolean) {
+  function gap(card: boolean): (() => void) | undefined {
     const last = rows.at(-1);
-    if (!last || last.tone === 'spacer' || opening?.at === rows.length) return;
-    if (card && surface.cardGap?.(rows.length - 1)) return;
+    if (!last || last.tone === 'spacer' || opening?.at === rows.length) return undefined;
+    const deferred = surface.blockGap?.(rows.length - 1, card ? 'card' : 'prose');
+    if (deferred) return deferred;
     if (!card || last.bg || !last.action) builder.pushBlank(builder.surfaceColor);
+    return undefined;
   }
 
   function place(draw: Draw) {
-    gap(true);
+    const deferred = gap(true);
+    const before = rows.length;
     draw();
+    if (rows.length > before) deferred?.();
   }
 
   /** A wake can mix system events and speakers. Only a speaker breaks out of the current rail. */
@@ -103,22 +117,24 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
         ...surface, id, from, to: peer.report ? undefined : peer.broadcast ? 'all' : message.ownerId, tags: peerTags(peer, interrupt),
         summary: peer.summary, body: peer.body, expanded: open?.(expanderId(id)) ?? false,
         ...(peer.report && receipt ? {report: receipt(peer.body)} : {}),
-      })));
+      }), !frame));
     }
   }
 
   function speak(who: string, id: string, draw: Draw, spacing?: 'card' | 'prose') {
     const before = rows.length;
+    let deferred: (() => void) | undefined;
     if (speaker !== who) {
-      separate();
+      deferred = separate();
       emit(speakerHeaderId(id), target => pushSpeakerHeader(target, {...surface, id: speakerHeaderId(id), who}), true);
-    } else if (spacing) gap(spacing === 'card');
+    } else if (spacing) deferred = gap(spacing === 'card');
     const body = rows.length;
     draw();
     if (rows.length === body) {
       rows.length = before;
       return;
     }
+    deferred?.();
     speaker = who;
     if (opening) opening.spoken = true;
   }
@@ -129,10 +145,11 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
     const {at, afterInput, spoken} = opening;
     opening = undefined;
     const suffix = rows.splice(at);
-    if (afterInput) separate();
+    const deferred = afterInput ? separate() : undefined;
     const before = rows.length;
     draw();
     if (!spoken && rows.length === before) rows.length = at;
+    else deferred?.();
     for (const row of suffix) rows.push(row);
   }
 

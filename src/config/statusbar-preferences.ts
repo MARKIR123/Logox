@@ -4,7 +4,7 @@ import {z} from 'zod';
 import {immutable} from '../runtime/contracts.js';
 import {StateFile} from './model-preferences.js';
 
-export const statusbarIds = ['role', 'model', 'effort', 'permission', 'context', 'cache', 'state', 'tokens', 'cost', 'session', 'project', 'git'] as const;
+export const statusbarIds = ['role', 'model', 'effort', 'permission', 'context', 'cache', 'state', 'tokens', 'cost', 'session', 'project', 'git', 'account'] as const;
 export type StatusbarId = typeof statusbarIds[number];
 export type StatusbarStyle = 'pipes' | 'starship';
 export type StatusbarColorScheme = 'theme' | 'gruvbox' | 'dracula';
@@ -14,10 +14,10 @@ export const defaultGaugeCells = 16;
 export interface StatusbarAppearance {readonly style: StatusbarStyle; readonly colorScheme: StatusbarColorScheme; readonly gaugeCells?: number}
 export interface StatusbarModule {readonly id: StatusbarId; readonly enabled: boolean}
 export const statusbarLabels: Readonly<Record<StatusbarId, string>> = {
-  role: 'Role', model: 'Model', effort: 'Thinking effort', permission: 'Permission mode', context: 'Context gauge', cache: 'Cache hit rate', state: 'Run state',
+  role: 'Role', account: 'ChatGPT account', model: 'Model', effort: 'Thinking effort', permission: 'Permission mode', context: 'Context gauge', cache: 'Cache hit rate', state: 'Run state',
   tokens: 'Session tokens', cost: 'Session cost', session: 'Session', project: 'Project directory', git: 'Git branch',
 };
-export const defaultStatusbar: readonly StatusbarModule[] = immutable(statusbarIds.map((id, index) => ({id, enabled: index < 6})));
+export const defaultStatusbar: readonly StatusbarModule[] = immutable(statusbarIds.map((id, index) => ({id, enabled: index < 6 || id === 'account'})));
 const modulesSchema = z.array(z.strictObject({id: z.enum(statusbarIds), enabled: z.boolean()})).max(statusbarIds.length)
   .refine(items => new Set(items.map(item => item.id)).size === items.length, 'Statusbar modules must not repeat')
   .transform(items => [...items, ...statusbarIds.filter(id => !items.some(item => item.id === id)).map(id => ({id, enabled: false}))]);

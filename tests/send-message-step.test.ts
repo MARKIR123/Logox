@@ -44,7 +44,7 @@ async function fixture(respond: (request: ModelRequest, index: number) => ModelT
 
 test('an ask finishes the moment it is delivered, even while its sender stays parked on the reply', async () => {
   const f = await fixture((_request, index) => [
-    tools(call('a', 'SendMessage', {to: 'kalon', type: 'ask', message: 'Ready?', wake: true})),
+    tools(call('a', 'SendMessage', {to: 'kalon', type: 'ask', message: 'Ready?', about: 'work'})),
     closing('Nothing else to do.'),
   ][index - 1]!, 'techne');
   try {
@@ -63,7 +63,7 @@ test('an ask finishes the moment it is delivered, even while its sender stays pa
 });
 
 test('a Director ask records a finished step, so a restored session never shows it running', async () => {
-  const f = await fixture((_request, index) => index === 1 ? tools(call('a', 'SendMessage', {to: 'techne', type: 'ask', message: 'Verify', wake: true})) : closing('Waiting.'), 'logox');
+  const f = await fixture((_request, index) => index === 1 ? tools(call('a', 'SendMessage', {to: 'techne', type: 'ask', message: 'Verify', about: 'work'})) : closing('Waiting.'), 'logox');
   try {
     f.peer('techne');
     const task = f.ensemble.dispatch('logox', 'Plan', 'direct');
@@ -96,6 +96,12 @@ test('an unanswered ask reads "no reply" once its sender is done and the recipie
     step: {...step('c2'), call: call('c2', 'SendMessage', {to: 'logox', type: 'reply', message: 'Passed'})}};
   const answered = pairSendMessages([ask, reply], [activity('D', 'logox', 'completed'), activity('T', 'techne', 'completed')]).get('m1');
   assert.equal(answered?.answered, true); assert.equal(answered?.ended, undefined);
+  const progress: Message = {id: 'progress', ownerId: 'logox', sessionId: 's', role: 'user', inputKind: 'collaboration', source: 'techne', text: '[Message from techne]\nPassed'};
+  const copy: Message = {...progress, id: 'copy', text: '[Reply from techne]\nPassed'};
+  const newer = {...ask, id: 'later'};
+  const paired = pairSendMessages([ask, progress, reply, newer, copy]);
+  assert.equal(paired.get('m1')?.reply?.incomingId, 'copy', 'same-text progress must stay visible');
+  assert.equal(paired.get('later')?.answered, false, 'delivery of the earlier answer does not settle the new ask');
 });
 
 test('resume closes a step the ledger left running (an old ask, an unfinished thinking step) instead of reviving its clock', async () => {
@@ -110,7 +116,7 @@ test('resume closes a step the ledger left running (an old ask, an unfinished th
     while (app.ensemble.isBusy()) await delay(10);
     const root = join(await projectData(cwd), 'state', 'sessions');
     const base = {version: 1, sessionId: 'first', ownerId: 'logox', activityId: 'old-activity', source: 'logox'};
-    const askCall = call('call_old', 'SendMessage', {to: 'techne', type: 'ask', message: 'Verify', wake: true});
+    const askCall = call('call_old', 'SendMessage', {to: 'techne', type: 'ask', message: 'Verify', about: 'work'});
     const startedAt = Date.now() - 318 * 60_000;
     const line = (entry: object) => JSON.stringify({...base, ...entry}) + '\n';
     await appendFile(new Journal(root).path('first', 'logox'),

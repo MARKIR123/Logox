@@ -4,7 +4,20 @@ import {mkdtemp, mkdir, writeFile, readFile, rm} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
-import {Resources, ensureUserSkillsSeeded} from '../src/resources/manager.js';
+import {Resources, builtinSkillsRoot} from '../src/resources/manager.js';
+import {isPackageCopy} from '../src/resources/skill-provenance.js';
+
+test('a product revision only identifies a redundant copy at its original, still-shipped location', () => {
+  const path = 'public/skill-internalization.md';
+  const shipped = new Map([[path, 'current'], ['public/other.md', 'current']]);
+  // Published source at 95526467, with checkout-specific line endings.
+  for (const hash of ['bbeebd41005327b34304be47cda5a73d0e8f12aa4aaf484bca14f79c3f9ffad4',
+    '84a7353dd2b655e234331255541c69e12ab6d9c6e3a59f4781047e0071aba38d']) {
+    assert.equal(isPackageCopy(path, hash, shipped), true);
+    assert.equal(isPackageCopy('public/other.md', hash, shipped), false);
+    assert.equal(isPackageCopy(path, hash, new Map()), false);
+  }
+});
 
 test('Hierarchical Skills: loads built-in skills and assigns actor visibility by directory path', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-skills-'));
@@ -126,46 +139,34 @@ test('Hierarchical Skills: project-level skill overrides built-in skill with sam
   }
 });
 
-test('seeding leaves existing files in the user directory untouched', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'logox-seed-'));
-  try {
-    const {ensureUserSkillsSeeded} = await import('../src/resources/manager.js');
-    const user = join(root, 'user'), builtin = join(root, 'builtin');
-    for (const path of [user, builtin]) await mkdir(path, {recursive: true});
-    await writeFile(join(user, 'browser.md'), 'user copy');
-    await writeFile(join(builtin, 'browser.md'), 'shipped copy');
-    await ensureUserSkillsSeeded(user, builtin);
-    assert.equal(await readFile(join(user, 'browser.md'), 'utf8'), 'user copy');
-  } finally {await rm(root, {recursive: true, force: true});}
-});
-
-test('Hierarchical Skills: non-destructively seeds builtin skills to ~/.logox/skills on first run', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'logox-seed-'));
-  try {
-    const userSkillsDir = join(root, '.logox', 'skills');
-    assert.equal(existsSync(userSkillsDir), false);
-
-    const resources = new Resources(root, {home: root});
-    await resources.reload();
-
-    // Verify seeded into user directory
-    assert.ok(existsSync(join(userSkillsDir, 'kalon', 'agent.md')));
-    assert.ok(existsSync(join(userSkillsDir, 'kalon', 'design-principles.md')));
-    assert.ok(existsSync(join(userSkillsDir, 'public', 'skill-internalization.md')));
-
-    // Modify a seeded file in user directory to test non-destructive behavior
-    const testFile = join(userSkillsDir, 'kalon', 'design-principles.md');
-    await writeFile(testFile, '---\nname: design-principles\ndescription: User customized principles\n---\n# Custom', 'utf8');
-
-    // Reload again
-    await resources.reload();
-
-    // Verify it was NOT overwritten
-    const content = await readFile(testFile, 'utf8');
-    assert.ok(content.includes('User customized principles'));
-  } finally {
-    await rm(root, {recursive: true, force: true});
-  }
+test('package defaults never populate the home; a local edit stays personal and a project can override it', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'logox-defaults-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const home = join(root, 'home'), cwd = join(root, 'project');
+  await mkdir(cwd);
+  const resources = new Resources(cwd, {home});
+  const lookup = async () => (await resources.reload()).skills.find(s => s.name === 'skill-internalization')!;
+  const product = await lookup();
+  assert.equal(product.source, 'built-in');
+  assert.match(product.revision!, /^[a-f0-9]{64}$/);
+  assert.equal(existsSync(home), false);
+  const user = join(home, '.logox', 'skills', 'public');
+  await mkdir(user, {recursive: true});
+  const file = join(user, 'skill-internalization.md');
+  const copy = await readFile(join(builtinSkillsRoot(), 'public', 'skill-internalization.md'), 'utf8');
+  await writeFile(file, copy);
+  assert.equal((await lookup()).source, 'built-in');
+  await writeFile(file, copy + 'My addition');
+  const mine = await lookup();
+  assert.equal(mine.source, 'user');
+  assert.notEqual(mine.revision, product.revision);
+  const project = join(cwd, '.logox', 'skills', 'public');
+  await mkdir(project, {recursive: true});
+  await writeFile(join(project, 'skill-internalization.md'), copy);
+  assert.equal((await lookup()).source, 'project');
+  assert.equal(resources.skillAt(product.path)?.source, 'built-in');
+  assert.equal(resources.skillAt(mine.path)?.source, 'user');
+  assert.equal(await readFile(file, 'utf8'), copy + 'My addition');
 });
 
 async function categoryFixture(count: number) {

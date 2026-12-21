@@ -6,6 +6,7 @@ import {setTerminalTitle} from './terminal/title.js';
 import type {createApplication} from '../application.js';
 import {InputRejected} from '../runtime/input-rejected.js';
 import {App, type SessionViewState} from './app.js';
+import {graphemes} from './input/editor.js';
 
 type Terminal = Awaited<ReturnType<typeof createApplication>>;
 type Submission = {owner: string; text: string};
@@ -124,7 +125,7 @@ export function ApplicationStage({application, registerInterrupt, onForceExit}: 
   useEffect(() => {
     if (hub) return () => setTerminalTitle('', stdout, plane);
   }, [hub, stdout, plane]);
-  useSyncExternalStore(application.subscribeStatus, application.getStatusSnapshot);
+  const statusRevision = useSyncExternalStore(application.subscribeStatus, application.getStatusSnapshot);
   const waiting = useSyncExternalStore(application.subscribeAttention, application.getBackgroundWaiting);
   const active = application.activeSession();
   const view = application.terminal ? viewsFor(application).get(session.workspaceKey, session.sessionId) : undefined;
@@ -132,9 +133,16 @@ export function ApplicationStage({application, registerInterrupt, onForceExit}: 
     {...(onForceExit ? {onForceExit} : {})}
     {...(view ? {savedView: view, backgroundBusy: application.backgroundBusy, backgroundWaiting: waiting} : {})}
     authentication={active.authentication} surfaces={active.surfaces} notices={active.notices} getCommandContext={application.commandContext}
-    getActors={() => active.actors.list()}
-    getStatus={active.status} getQueuedCount={owner => active.getInputQueue(isDirector(owner) ? undefined : owner).queued.length} statusbar={active.statusbar} shellJobs={active.shellJobs} {...(registerInterrupt ? {registerInterrupt} : {})}
-    {...(application.terminal ? {openWorkspaceBrowser: application.openWorkspaceBrowser} : {})}
+    getActors={() => active.actors.list()} studioSkills={() => active.resources.skillsFor({actorId: DIRECTOR_ID})}
+    getStatus={active.status} statusRevision={statusRevision} getQueuedCount={owner => active.getInputQueue(isDirector(owner) ? undefined : owner).queued.length} statusbar={active.statusbar} shellJobs={active.shellJobs} {...(registerInterrupt ? {registerInterrupt} : {})}
+    {...(application.terminal ? {openWorkspaceBrowser: application.openWorkspaceBrowser, messageRewind: {
+      preview: application.previewMessageRewind,
+      confirm: preview => application.confirmMessageRewind(preview, () => {
+        const restored = viewsFor(application).get(session.workspaceKey, session.sessionId);
+        restored.activeWindow = preview.ownerId;
+        restored.drafts = {...restored.drafts, [preview.ownerId]: {text: preview.text, cursor: graphemes(preview.text).length, attachments: preview.attachments}};
+      }),
+    }} : {})}
     onSubmit={async (text, owner, delivery) => {
       if (session !== application.getSessionSnapshot()) throw new InputRejected('The session view changed. Submit again.');
       await application.submit(text, owner, delivery);

@@ -17,14 +17,14 @@ Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
 
 async function open(t: test.TestContext, actorId: string | null = null, rows = 15, columns = 84, snapshot = workbenchFixture(),
-  evals?: WorkbenchEvalActions, loading = false) {
+  evals?: WorkbenchEvalActions, loading = false, focus: {focusActorId?: string; assetId?: string} = {}) {
   const screen = new TerminalScreen(), input = new Input();
   screen.columns = columns; screen.rows = rows;
   const listeners = new Set<(event: SgrMouseEvent) => void>(), reads: string[] = [];
   let instance!: ReturnType<typeof renderTerminal>, closed = false;
   const page = (pending: boolean) =>
     <MouseHost subscribe={fn => {listeners.add(fn); return () => {listeners.delete(fn);};}} color={palette.accent}>
-      <WorkbenchPage view={pending ? {actorId} : {actorId, snapshot}} width={columns} height={rows} evals={evals} onClose={() => {closed = true;}}
+      <WorkbenchPage view={pending ? {actorId, ...focus} : {actorId, snapshot, ...focus}} width={columns} height={rows} evals={evals} onClose={() => {closed = true;}}
         telemetry={async window => {
           reads.push(window.label);
           return {...snapshot.telemetry!, window,
@@ -39,7 +39,11 @@ async function open(t: test.TestContext, actorId: string | null = null, rows = 1
   const flush = async () => {await act(async () => {await instance.waitUntilRenderFlush();});};
   const text = () => screen.lines.join('\n');
   const key = async (value: string) => {
-    await act(async () => {input.write(value);});
+    await act(async () => {
+      input.write(value);
+      // Ink waits for a possible escape sequence before delivering a standalone Esc.
+      if (value === '\x1b') await new Promise(resolve => setTimeout(resolve, 120));
+    });
     await flush();
   };
   const point = async (x: number, y: number, action: SgrMouseEvent['action'] = 'press') => {
@@ -71,18 +75,65 @@ test('compact tabs step back only on a visible previous arrow', () => {
   }
 });
 
-test('Tab keeps the actor tab selected during the initial scan and Right opens the loaded asset', async t => {
+test('large team layout uses the resume rail from top to bottom, with a stable keyboard destination', async t => {
+  const ui = await open(t, null, 55, 213);
+  const rows = ui.text().split('\n');
+  assert.equal(rows.find(l => l.includes('ROSTER'))!.indexOf('│'), 37);
+  assert.ok(rows.slice(3, -2).every(l => l[37] === '│'));
+  await ui.mouse('Techne', 'move');
+  assert.match(ui.text().split('\n').at(-2)!, /Logox/);
+  await ui.key('\r');
+  assert.match(ui.text(), /Workbench · Logox/);
+});
+
+test('horizontal arrows never confirm, dismiss or drill into lists and details', async t => {
+  const ui = await open(t, null, 55, 213);
+  for (const label of ['Workbench · Team', 'Workbench · Logox']) {
+    const before = ui.text();
+    assert.ok(before.includes(label));
+    await ui.key('\x1b[D'); await ui.key('\x1b[C');
+    assert.equal(ui.closed(), false);
+    assert.equal(ui.text(), before);
+    await ui.key('\r');
+  }
+});
+
+test('compact member footer preserves the primary action and back before optional shortcuts', async t => {
+  const ui = await open(t, 'techne', 18, 38, measured());
+  assert.match(ui.text().split('\n').at(-1)!, /Enter Open · Esc Back/);
+  await ui.key('a');
+  assert.match(ui.text(), /Choose member/);
+  await ui.key('\x1b');
+  assert.match(ui.text(), /Workbench · Techne/);
+});
+
+test('category names never have a second divider alongside the underline', async t => {
+  const ui = await open(t, null, 55, 213);
+  for (const tab of ['Skills', 'Tools']) {
+    await ui.mouse(tab);
+    const lines = ui.text().split('\n');
+    const y = lines.findIndex(l => l.includes('Core 1'));
+    assert.ok(y > 0);
+    assert.doesNotMatch(lines[y]!, /──/);
+    assert.match(lines[y + 1]!, /^ +─+$/);
+  }
+});
+
+test('Tab keeps the actor tab selected during the initial scan and Enter opens the loaded asset', async t => {
   const ui = await open(t, 'techne', 20, 80, workbenchFixture(), undefined, true);
   assert.match(ui.text(), /Loading project files/);
   await ui.key('\t');
   await ui.resolve();
-  assert.match(ui.text(), /design\/render/);
+  assert.match(ui.text(), /❯ lighting/);
   assert.doesNotMatch(ui.text(), /Loading project files|Environment/);
-  await ui.key('\x1b[C');
+  await ui.mouse('Programs');
+  assert.match(ui.text(), /design\/render/);
+  await ui.key('\r');
   assert.match(ui.text(), /id: program:design\/render/);
-  await ui.key('\x1b[D');
+  await ui.key('\x1b');
   await ui.key('\t');
-  assert.match(ui.text(), /Active skills[\s\S]*Decisions/);
+  assert.match(ui.text(), /Decisions/);
+  assert.doesNotMatch(ui.text(), /Active skills/);
 });
 
 test('Team roster restores the scrolled card after keyboard drill, horizontal switch and actor menu', async t => {
@@ -116,8 +167,11 @@ test('Programs and Growth jump by assetId, preserve origin, and use independent 
   assert.match(ui.text(), /design\/render · ! changed since check/);
   assert.doesNotMatch(ui.text(), /revision|program:|unknown/i);
   await ui.key('\r');
-  assert.match(ui.text(), /Workbench · Team/);
-  assert.doesNotMatch(ui.text(), /❯ Assets/);
+  assert.match(ui.text(), /Asset · Techne/);
+  assert.match(ui.text(), /Runs: 2/);
+  await ui.mouse('Compare');
+  assert.match(ui.text(), /Techne: 2[\s\S]*Team: 4/);
+  await ui.mouse('Team    Compare');
   assert.match(ui.text(), /id: program:design\/render/);
   assert.match(ui.text(), /Checked revision: old-revision/);
   assert.match(ui.text(), /3 returned/);
@@ -130,6 +184,8 @@ test('Programs and Growth jump by assetId, preserve origin, and use independent 
   await ui.key('\x1b[F');
   await ui.mouse('render ×2');
   assert.match(ui.text(), /id: tool:mcp:demo:render/);
+  assert.doesNotMatch(ui.text(), /P50|kalon/);
+  await ui.key('\t');
   assert.match(ui.text(), /P50 100ms \/ P95 250ms · n=8/);
   assert.match(ui.text(), /kalon +━+ 8[\s\S]*techne +━+─+ 2/);
   assert.match(ui.text(), /7 direct · 3 in Script/);
@@ -216,7 +272,7 @@ test('38-column Evals reviews the exact tier before paid requests, supports canc
   assert.match(ui.text(), /Evaluation cancelled/);
   await ui.mouse('Quick · Jun 3');
   await ui.mouse('▸ Replay offline');
-  await ui.key('\x1b[D');
+  await ui.key('\x1b');
   assert.match(ui.text(), /Replay verified/);
   assert.deepEqual(calls, ['quick', 'full', 'full/full-proof', 'j1', 'quick-demo']);
 });
@@ -246,22 +302,22 @@ test('confirmation skips other providers and models and distinguishes personal r
   await ui.mouse('▸ Run quick');
   assert.match(ui.text(), /Last quick run: \$11\.00 · 7 personal reqs/);
   assert.equal(ui.text().match(/No memory write-back/g)?.length, 1);
-  await ui.key('\x1b[D');
+  await ui.key('\x1b');
   assert.match(ui.text(), /❯ ▸ Run quick/);
-  await ui.key('\x1b[D');
+  await ui.key('\x1b');
   assert.ok(ui.closed());
 });
 
 test('compact tab strips cycle by mouse and actor switching keeps the current tab', async t => {
   const ui = await open(t, 'techne', 14, 38);
-  assert.match(ui.text(), /Overview · 1\/4/);
+  assert.match(ui.text(), /Overview · 1\/6/);
   await ui.mouse('Overview');
-  assert.match(ui.text(), /Programs · 2\/4/);
+  assert.match(ui.text(), /Skills · 2\/6/);
   await ui.key('a');
   await ui.key('\x1b[B');
   await ui.key('\r');
-  assert.match(ui.text(), /Programs · 2\/4/);
-  assert.match(ui.text(), /No programs recorded/);
+  assert.match(ui.text(), /Skills · 2\/6/);
+  assert.match(ui.text(), /No skills available/);
   await ui.mouse('◀ Team');
   assert.match(ui.text(), /Workbench · Team/);
 });
@@ -344,9 +400,9 @@ test('asset latency shows overflow as a lower bound only inside details', async 
   const base = workbenchFixture(), telemetry = base.telemetry!, tool = Object.values(telemetry.assets.tools)[0]!;
   const tools = {[tool.assetId]: {...tool, latency: {...tool.latency, p50Ms: 60000, p95Ms: 60000}}};
   const ui = await open(t, null, 23, 84, {...base, telemetry: {...telemetry, assets: {...telemetry.assets, tools}}});
-  await ui.mouse('Assets');
+  await ui.mouse('Tools');
   assert.doesNotMatch(ui.text(), /revision|Asset:|P50|unknown/i);
-  await ui.mouse('✗ render');
+  await ui.mouse('render');
   assert.match(ui.text(), /P50 ≥60s \/ P95 ≥60s/);
   assert.doesNotMatch(ui.text(), /60000/);
 });
@@ -354,7 +410,7 @@ test('asset latency shows overflow as a lower bound only inside details', async 
 test('at 38 columns team totals stay on single lines and currency detail is available by keyboard', async t => {
   const ui = await open(t, null, 26, 38);
   assert.match(ui.text(), /↑↓ Select · Enter Open · Esc Close *$/m);
-  await ui.key('\t');
+  for (let i = 0; i < 3; i++) await ui.key('\t');
   assert.match(ui.text(), /❯ ! design\/render +×4/);
   assert.doesNotMatch(ui.text(), /revision|in Script|id:|unknown/i);
   await ui.key('\t');
@@ -391,12 +447,22 @@ for (const [width, height] of [[38, 28], [49, 28], [50, 28], [89, 28], [90, 28],
       assert.match(lines.at(-1)!, /Esc (Close|Back)$/);
     };
     chrome();
-    assert.equal(ui.text().includes('PULSE · 7D'), split);
-    assert.equal(ui.text().includes('4 calls · 20.0% cache'), !compact);
-    await ui.key('\x1b[C');
+    assert.match(ui.text(), /No measured runs · 7d/);
+    assert.doesNotMatch(ui.text(), /cache/i);
+    await ui.key('\r');
     chrome();
     assert.match(ui.text(), /◀ Team +Workbench · Logox/);
-    await ui.key('\x1b[D');
+    await ui.key('\x1b');
+    for (const title of ['lighting', 'render']) {
+      await ui.key('\t');
+      chrome();
+      assert.ok(ui.text().includes('❯ ' + title), ui.text());
+      assert.doesNotMatch(ui.text(), /USAGE · 7D|×10/);
+      await ui.key('\r');
+      assert.match(ui.text(), /USAGE · 7D/);
+      await ui.key('\x1b');
+      assert.ok(ui.text().includes('❯ ' + title));
+    }
     await ui.key('\t');
     chrome();
     assert.equal(ui.text().includes('USAGE · 7D'), split);
@@ -471,32 +537,247 @@ test('live roster preview shows only changes in Growth and ranked loadout, with 
   await ui.mouse('↓ Select');
   await ui.mouse('↓ Select');
   assert.match(ui.text(), /❯ ● ⊞ Techne/);
-  assert.match(ui.text(), /PULSE · 7D[\s\S]*Cache hit +━+─+ 20.0%/);
-  assert.match(ui.text(), /RECENT GROWTH[\s\S]*Cache \+5.0 pts vs last week/);
-  assert.doesNotMatch(ui.text().split('RECENT GROWTH')[1]!, /cache hit/i);
-  assert.match(ui.text(), /TOP LOADOUT[\s\S]*lighting +━+ 5[\s\S]*render +━+─+ 2/);
+  assert.match(ui.text(), /No measured runs · 7d/);
+  assert.doesNotMatch(ui.text(), /cache|activity level/i);
+  assert.match(ui.text(), /USED · 7D[\s\S]*lighting ×5 · skill · project[\s\S]*render ×2/);
   await ui.mouse('Enter Open');
   await ui.mouse('Tab/Shift+Tab Tabs');
-  assert.match(ui.text(), /Maintained or used/);
+  assert.match(ui.text(), /❯ lighting/);
   await ui.mouse('Shift+Tab Tabs');
   assert.match(ui.text(), /Environment/);
   await ui.point(97, 0);
   assert.ok(ui.closed());
 });
 
-test('assets keep status and counts in fixed columns and unused tools expand in place', async t => {
+function measured() {
+  const s = workbenchFixture(), t = s.telemetry!, stats = t.actors.techne!, id = 'tool:mcp:demo:render';
+  const day = Math.floor(Date.parse(t.generatedAt) / 86400000);
+  const tool = {...t.assets.tools[id]!, topLevelNonScriptCalls: 2, scriptSubCalls: 0, byActor: {techne: 2},
+    outcomes: {succeeded: 1, failed: 0, timeout: 1, denied: 0, unexecuted: 0, skipped: 0},
+    latency: {boundsVersion: 1 as const, counts: [2, 0, 0, 0, 0, 0, 0, 0, 0, 0], p50Ms: 50, sampleCount: 2},
+    daily: [{day: day - 2, calls: 1, samples: 1, failed: 0, timeout: 0}, {day, calls: 1, samples: 1, failed: 0, timeout: 1}],
+    recent: [{time: Date.parse(t.generatedAt), actorId: 'techne', outcome: 'timeout' as const, sessionId: 'session-a', child: true, callId: 'outer-7'}]};
+  const previousWeek = {...stats, tools: {[id]: {...tool, outcomes: {...tool.outcomes, succeeded: 0, denied: 7, skipped: 2}}}};
+  return {...s, actors: s.actors.map(a => a.actorId !== 'techne' ? a : {...a, previousWeek,
+    changes: ['Reused across sessions · design/render'], telemetry: {...stats, tools: {[id]: tool}}})};
+}
+
+for (const width of [38, 100]) test('live growth and scoped trace at ' + width + ' columns', async t => {
+  const ui = await open(t, null, 30, width, measured(), undefined, true, {focusActorId: 'techne'});
+  await ui.resolve();
+  assert.match(ui.text(), /❯ +⊞ Techne/);
+  assert.match(ui.text(), /Reused across sessions[\s\S]*Error rate 100.0% ↓ 50.0%[\s\S]*Small sample/);
+  assert.match(ui.text(), /Errors 1\/1 → 1\/2[\s\S]*····─·█[\s\S]*Lower render 1\/1 → 1\/2/);
+  await ui.key('\x1b[B');
+  assert.doesNotMatch(ui.text(), /Lower render/);
+  await ui.key('\x1b[A');
+  await ui.key('\r');
+  assert.match(ui.text(), /Reused across sessions/);
+  await ui.mouse('Lower render');
+  assert.match(ui.text(), /1\/2 · 50.0%[\s\S]*session-a[\s\S]*outer-7/);
+  assert.doesNotMatch(ui.text(), /kalon|P95/);
+  await ui.key('\t');
+  assert.match(ui.text(), /P95/);
+  await ui.key('\t');
+  assert.match(ui.text(), /Techne: 1\/2 · 50.0%[\s\S]*Team: 2\/8 · 25.0%/);
+  await ui.key(']');
+  assert.match(ui.text(), /Kalon: 8/);
+  await ui.key('\x1b');
+  assert.match(ui.text(), /❯ Lower render/);
+});
+
+test('a lower error rate is visible even when the raw error count grew', async t => {
+  const s = measured(), a = s.actors[2]!, id = 'tool:mcp:demo:render', sample = a.telemetry!.tools![id]!;
+  const window = (errors: number, runs: number) => ({...a.telemetry!, tools: {[id]: {...sample, daily: [],
+    outcomes: {...sample.outcomes, failed: errors, succeeded: runs - errors, timeout: 0}}}});
+  const ui = await open(t, null, 24, 88, {...s, actors: [{...a, telemetry: window(16, 1000), previousWeek: window(3, 10)}]});
+  assert.match(ui.text(), /Error rate 30.0% ↓ 1.6%[\s\S]*Lower render 3\/10 → 16\/1000/);
+  assert.doesNotMatch(ui.text(), /Small sample/);
+});
+
+test('member library keeps a shared card across actors, scroll, refresh, scope switch and Esc', async t => {
   const s = workbenchFixture();
-  const ui = await open(t, null, 30, 96, {...s, tools: [...s.tools, {name: 'Edit', assetId: 'tool:Edit'}]});
+  const tools = Array.from({length: 40}, (_, i) => ({assetId: 'tool:File' + i, name: 'File' + i,
+    description: 'Inspect document ' + i, current: true, visibleActors: i ? ['techne', 'kalon'] : ['techne']}));
+  const ui = await open(t, 'techne', 19, 112, {...s, tools});
+  await ui.mouse('Tools');
+  await ui.key('\x1b[C');
+  assert.match(ui.text(), /❯ File1 /);
+  await ui.key(']');
+  assert.match(ui.text(), /Workbench · Techne/);
+  await ui.key('a');
+  await ui.mouse('Kalon');
+  assert.match(ui.text(), /Workbench · Kalon[\s\S]*❯ File1 /);
+  assert.doesNotMatch(ui.text(), /File0 /);
+  await ui.key('\x1b[F');
+  await ui.key('\x1b[A');
+  await ui.resolve();
+  const before = ui.text();
+  assert.match(before, /❯ File6 /);
+  assert.doesNotMatch(before, /File1 /);
+  await ui.key('\r');
+  assert.match(ui.text(), /Inspect document 6[\s\S]*No recorded use by Kalon/);
+  await ui.mouse('Team    Compare');
+  await ui.key('\x1b');
+  await t.waitFor(() => assert.equal(ui.text(), before));
+  await ui.point(4, 5, 'wheel_up');
+  assert.notEqual(ui.text(), before);
+});
+
+test('skill description and revision evidence are scrollable, scoped, and distinct from scanned bytes', async t => {
+  const s = workbenchFixture(), telemetry = s.telemetry!, now = 'a'.repeat(64), prior = 'b'.repeat(64);
+  const item = {...s.skills[0]!, revision: now, description: 'Use this skill for careful tuning. '.repeat(6) + 'End of description.'};
+  const skills = {[item.assetId]: {...telemetry.assets.skills[item.assetId]!, activations: 3, byActor: {techne: 1, kalon: 2},
+    byRevision: {[prior]: 2}, unknownRevision: 1, byActorRevision: {techne: {unknown: 1}, kalon: {[prior]: 2}}}};
+  const ui = await open(t, 'techne', 30, 62, {...s, skills: [item],
+    actors: s.actors.map(a => a.actorId === 'techne' ? {...a, skills: [item]} : a),
+    telemetry: {...telemetry, assets: {...telemetry.assets, skills}}});
+  await ui.key('\t');
+  assert.match(ui.text(), /Use this skill/);
+  await ui.key('\r');
+  assert.match(ui.text(), /Activations: 1[\s\S]*Scanned · aaaaaaaaaa[\s\S]*Unknown ×1/);
+  assert.doesNotMatch(ui.text(), /bbbbbbbbbb|aaaaaaaaaa ×/);
+  await ui.key('\r');
+  assert.match(ui.text(), /End of\s+description/);
+  await ui.key('\t');
+  assert.match(ui.text(), /Activations: 3[\s\S]*bbbbbbbbbb ×2[\s\S]*Unknown ×1/);
+  await ui.mouse('Scanned ·');
+  assert.match(ui.text(), /Observed SHA-256/);
+  await ui.mouse('◀ Skills');
+  assert.match(ui.text(), /❯ lighting/);
+});
+
+test('Skills opens the selected source, not the namesake with more use', async t => {
+  const s = measured(), t0 = s.telemetry!, id = 'skill:built-in:lighting';
+  const other = {...s.skills[0]!, assetId: id, scope: 'built-in' as const, stale: false};
+  const skills = {...t0.assets.skills, [id]: {...other, activations: 22, byActor: {techne: 7, kalon: 15}}};
+  const ui = await open(t, 'techne', 28, 85, {...s, skills: [...s.skills, other],
+    actors: s.actors.map(a => a.actorId === 'techne' ? {...a, skills: [...a.skills, other]} : a),
+    telemetry: {...t0, assets: {...t0.assets, skills}}});
+  await ui.mouse('Skills');
+  await ui.mouse('lighting · built-in');
+  assert.match(ui.text(), /Activations: 7[\s\S]*id: skill:built-in:lighting/);
+  await ui.mouse('Compare');
+  assert.match(ui.text(), /Techne: 7[\s\S]*Team: 22/);
+  await ui.key('\x1b');
+  assert.match(ui.text(), /❯ lighting · built-in/);
+  await ui.mouse('lighting · project');
+  assert.match(ui.text(), /Activations: 1[\s\S]*id: skill:project:lighting/);
+});
+
+test('direct tool follows the requested owner across first load and refresh', async t => {
+  const ui = await open(t, 'techne', 24, 78, measured(), undefined, true, {assetId: 'tool:mcp:demo:render'});
+  await ui.resolve();
+  assert.match(ui.text(), /Asset · Techne[\s\S]*session-a/);
+  await ui.mouse('Compare');
+  await ui.resolve();
+  assert.match(ui.text(), /Team: 2\/8/);
+  await ui.key('\x1b');
+  // Ink defers a bare Esc in case it prefixes another chunk (e.g. an arrow).
+  await t.waitFor(() => assert.ok(ui.closed()), {timeout: 1000});
+  assert.ok(ui.closed());
+});
+
+test('direct tool entry never substitutes another asset and closes in one step', async t => {
+  const ui = await open(t, 'techne', 24, 78, measured(), undefined, true, {assetId: 'tool:absent'});
+  await ui.resolve();
+  assert.match(ui.text(), /No record for this asset.[\s\S]*tool:absent/);
+  assert.doesNotMatch(ui.text(), /render/);
+  await ui.key('\x1b');
+  assert.ok(ui.closed());
+});
+
+test('team tools are alphabetic including unused entries and open full-width details', async t => {
+  const s = workbenchFixture();
+  const ui = await open(t, null, 30, 96, {...s, tools: [...s.tools, {name: 'Edit', assetId: 'tool:Edit', description: 'Replace a passage.', public: true, current: true}]});
   await ui.mouse('Assets');
-  assert.match(ui.text(), /PROGRAMS · 1[\s\S]*SKILLS · 1[\s\S]*DECISIONS · 1[\s\S]*TOOLS · 2/);
-  await ui.mouse('✗ render');
-  assert.match(ui.text(), /❯ ✗ render +×10/);
+  assert.match(ui.text(), /PROGRAMS · 1[\s\S]*DECISIONS · 1/);
+  assert.doesNotMatch(ui.text(), /SKILLS ·|TOOLS ·/);
+  await ui.mouse('Tools');
+  assert.match(ui.text(), /❯ Edit .*╮  ╭─  render/);
+  assert.match(ui.text(), /Replace a passage/);
+  assert.doesNotMatch(ui.text(), /×10|×0|P50/);
+  await ui.key(']');
+  assert.match(ui.text(), /Workbench · Team/);
+  await ui.key('a');
+  await ui.mouse('Logox');
+  assert.match(ui.text(), /Workbench · Logox/);
+  await ui.mouse('Esc Back');
+  assert.match(ui.text(), /Workbench · Team[\s\S]*❯ Edit/);
+  await ui.key('\x1b[C');
+  const selected = ui.text();
+  assert.match(selected, /❯ render/);
+  await ui.key('\r');
+  assert.doesNotMatch(ui.text(), /Replace a passage/);
   assert.match(ui.text(), /id: tool:mcp:demo:render/);
   assert.match(ui.text(), /P50 100ms \/ P95 250ms · n=8/);
-  await ui.mouse('+ 1 unused built-in tools ▸');
-  assert.match(ui.text(), /Edit +×0/);
+  await ui.mouse('◀ Tools');
+  assert.equal(ui.text(), selected);
+  await ui.mouse('Replace a passage');
+  assert.match(ui.text(), /No usage recorded/);
+});
+
+test('activity links change categories, pin a day, open details and return to the correct source', async t => {
+  const s = workbenchFixture(), telemetry = s.telemetry!, shared = s.skills[0]!;
+  const today = Math.floor(Date.parse(telemetry.generatedAt) / 86400000);
+  const craft = {...shared, assetId: 'skill:project:crafting', name: 'crafting', category: 'craft', public: false,
+    learnedBy: 'techne', learnedAt: '2026-06-02', revision: 'c'.repeat(64)};
+  const old = {...shared, name: 'former', assetId: 'skill:user:former', current: false};
+  const capabilityDays = [
+    {assetId: shared.assetId, day: today, count: 5, errors: 0, actorId: 'techne'},
+    {assetId: craft.assetId, day: today - 1, count: 2, errors: 0, actorId: 'techne'},
+    {assetId: craft.assetId, day: today, count: 1, errors: 0, actorId: 'kalon', revisions: {[craft.revision]: 1}},
+    {assetId: old.assetId, day: today, count: 40, errors: 0, actorId: 'techne'},
+  ];
+  const ui = await open(t, 'techne', 44, 156, {...s, skills: [shared, craft, old], telemetry: {...telemetry, capabilityDays}});
+  await ui.mouse('Skills');
+  assert.match(ui.text(), /2 skills[\s\S]*14 weeks[\s\S]*Crossed paths[\s\S]*❯ crafting/);
+  assert.doesNotMatch(ui.text(), /former/);
+  await ui.mouse('lighting', 'move');
+  assert.match(ui.text(), /lighting +→ +Shared/);
+  assert.match(ui.text(), /❯ crafting/);
+  await ui.mouse('lighting');
+  assert.match(ui.text(), /❯ lighting/);
   await ui.key('\r');
-  assert.doesNotMatch(ui.text(), /Edit +×0/);
+  assert.match(ui.text(), /id: skill:project:lighting/);
+  await ui.key('\x1b');
+  assert.match(ui.text(), /❯ lighting/);
+  await ui.mouse('◀ Reference');
+  assert.match(ui.text(), /❯ 01 +lighting[\s\S]*╭─ +crafting/);
+  await ui.mouse('Techne → Kalon');
+  assert.match(ui.text(), /❯ crafting/);
+  await ui.mouse('█');
+  assert.match(ui.text(), /On Jun 03[\s\S]*Esc for 7 days/);
+  assert.doesNotMatch(ui.text(), /02 +crafting/);
+  await ui.mouse('◀ 7 days');
+  assert.match(ui.text(), /02 +crafting/);
+  await ui.key(']');
+  assert.match(ui.text(), /❯ lighting/);
+  await ui.mouse('Tools');
+  await ui.mouse('Skills');
+  assert.match(ui.text(), /❯ lighting/);
+  await ui.key('a');
+  await ui.mouse('Logox');
+  assert.doesNotMatch(ui.text(), /❯ crafting/);
+});
+
+test('tool rankings honor effective scope and open the ranked tool rather than its neighbour', async t => {
+  const s = workbenchFixture(), telemetry = s.telemetry!, day = Math.floor(Date.parse(telemetry.generatedAt) / 86400000);
+  const tools = ['Edit', 'Read', 'Private'].map((name, i) => ({name, assetId: 'tool:' + name, public: i !== 2,
+    current: true, category: i === 0 ? 'core' : 'files', visibleActors: ['techne']}));
+  const capabilityDays = tools.map(({assetId}, i) => ({day, assetId, actorId: 'techne', count: i + 1, errors: i}));
+  const ui = await open(t, null, 38, 138, {...s, tools, telemetry: {...telemetry, capabilityDays}});
+  await ui.mouse('Tools');
+  assert.match(ui.text(), /2 tools +3 calls · 1 error[\s\S]*01 +Read[\s\S]*❯ Edit/);
+  assert.doesNotMatch(ui.text(), /Private/);
+  await ui.key('\x1b[A');
+  await ui.key('\r');
+  assert.match(ui.text(), /❯ Read/);
+  await ui.key('\r');
+  assert.match(ui.text(), /id: tool:Read/);
+  await ui.key('\x1b');
+  await ui.mouse('◀ Reference');
+  assert.match(ui.text(), /❯ 01 +Read/);
 });
 
 test('split Evals align meters and decimals and replay only the focused ID by keyboard or click', async t => {

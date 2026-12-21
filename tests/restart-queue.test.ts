@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {cp, mkdir, mkdtemp, rm} from 'node:fs/promises';
+import {cp, mkdir, mkdtemp, rm, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DynamicEnsemble, type ActorContext} from '../src/actors/ensemble.js';
@@ -192,16 +192,42 @@ async function open(cwd: string, respond: Provider['respond']) {
   return createTestApplication({cwd, config, sessionId: 's', provider: {respond}, resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json')});
 }
 /** A first process that holds one message while its round runs, then quits. */
-async function quitWithHeldMessage(cwd: string) {
+async function quitWithHeldMessage(cwd: string, text = 'held for later') {
   const started = gate();
   const app = await open(cwd, async (_request, _delta, signal) => {started.resolve(); await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve())); signal.throwIfAborted(); return done();});
   await app.submit('first goal'); await started.promise;
-  await app.submit('held for later');
+  await app.submit(text);
   const [held] = app.store.getSnapshot().pending;
-  assert.equal(held?.text, 'held for later'); assert.equal(held?.restored, undefined);
+  assert.equal(held?.text, text); assert.equal(held?.restored, undefined);
   await app.close();
   return held!;
 }
+
+test('a restored command keeps its invocation, never silently runs a replacement', {timeout: 20000}, async () => {
+  for (const changed of [false, true]) {
+    const cwd = await mkdtemp(join(tmpdir(), 'logox-held-command-'));
+    try {
+      const dir = join(cwd, '.logox', 'commands'), file = join(dir, 'compare.md');
+      await mkdir(dir, {recursive: true}); await writeFile(file, 'Inspect {{args}}');
+      const held = await quitWithHeldMessage(cwd, '/compare row');
+      if (changed) await writeFile(file, 'Replace {{args}}');
+      const requests: ModelRequest[] = [];
+      const app = await open(cwd, async request => {requests.push(request); return done();});
+      try {
+        assert.ok(held.commandKey && held.commandKey === app.store.getSnapshot().pending[0]?.commandKey);
+        await app.sendPendingNow(held.id);
+        await waitFor(() => app.ensemble.isBusy(), busy => !busy);
+        if (changed) {
+          assert.equal(requests.length, 0);
+          assert.ok(app.store.getSnapshot().activities.some(a => a.status === 'failed' && a.detail?.includes('Command changed')));
+        } else {
+          assert.ok(requests[0]?.messages.some(m => m.role === 'user' && m.text === '/compare row'));
+          assert.ok(requests[0]?.messages.some(m => m.role === 'context' && m.text.includes('Inspect row')));
+        }
+      } finally {await app.close();}
+    } finally {await rm(cwd, {recursive: true, force: true});}
+  }
+});
 
 const ensembleRecords = (request: ModelRequest) => request.messages.filter(message => message.role === 'context' && message.kind === 'task-state' && message.data?.slot === 'ensemble');
 

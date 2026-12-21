@@ -11,15 +11,16 @@
 | See topic order, section owner or cache stability | `boundary.ts:composeActorSystemPrompt()` | `boundary.ts:PromptSection` |
 | See the project rules block an Automa worker appends to its own prompt | `boundary.ts:projectRulesSection()` | `../tools/orchestration/AutomaTool/AutomaTool.ts:workerSystem()` |
 | See how a request assembles its prompt | `../kernel/agent.ts:agentRequestBase()` | `boundary.ts:composeBaseSystemPrompt()`, `src/tools/registry.ts:ToolRegistry.projectPrograms()` (actor-specific listing from a session snapshot when both Script and Read are available, covered by `tests/workbench.test.ts`) |
-| Change shared execution, vision or round-memory text | `charter.ts:SHARED_EXECUTION_RULES` | `src/actors/profiles/<id>/execution.md`, `src/actors/profiles/<id>/compression.md` |
+| Change shared execution (including everyday clarification versus an explicit interview), vision or round-memory text | `charter.ts:SHARED_EXECUTION_RULES` | `src/actors/profiles/<id>/execution.md`, `src/actors/profiles/<id>/compression.md` |
 | Change when to explain a change of direction | `charter.ts:SHARED_EXECUTION_RULES` | `tests/prompts.test.ts`; activity presentation: `../tui/timeline/live-status.ts`, `tests/stage-header-activity.test.ts` |
 | Change when the Director uses Plan or the empty plan reply | `../tools/coordination/PlanTool/prompt.ts:PLAN_DESCRIPTION` | `../actors/profiles/logox/collaboration.md` (dispatch), `runtime/plan.ts:PLAN_EMPTY_CALL`, `tests/plan-app.test.ts` |
 | Change peer messaging etiquette or the shared board handoff convention | `collaboration/common.ts` | `collaboration/index.ts:TEAM_COLLABORATION`, `src/actors/profiles/<id>/collaboration.md` |
 | Change rules for every non-Director actor | `collaboration/companion.ts:COMPANION_COLLABORATION` | `collaboration/index.ts:collaborationFor()` |
 | Change the formal task-report contract | `collaboration/reporting.ts:TASK_REPORT_CONTRACT` | `../context/round-memory.ts:TaskDelivery`, `runtime/director.ts:RUNTIME_RECORD_LABELS` |
-| Change Director wake-up or recovery wording | `runtime/director.ts` | `runtime/recovery.ts`, `../actors/services.ts` |
+| Change Director wake-up or recovery wording | `runtime/director.ts` | `runtime/recovery.ts`, `../actors/services.ts`, `../actors/provider-interruptions.ts` |
+| Change the targeted human Steer notice or pre-dispatch skip receipt | `runtime/interruption.ts:STEER_NOT_DISPATCHED` | `../runtime/steer.ts:skippedForSteer()`, `../actors/delivery-queue.ts:DeliveryQueue.drain()` |
 | Change the live environment or restriction text | `runtime/environment.ts` | `../runtime/context-updates.ts`, `../app/request.ts` |
-| Change the text that re-attaches files after a fold | `compaction.ts:restoredFilesText()` | `../context/file-restore.ts`, `../context/manager.ts:ContextManager.attachFiles()` |
+| Change the verified excerpt and re-read location text after a fold | `compaction.ts:restoredFilesText()` | `../context/file-restore.ts`, `../context/manager.ts:ContextManager.attachFiles()` |
 | Change history summarization instructions | `compaction.ts:HISTORY_MEMO_INSTRUCTION` | `../context/manager.ts:mergeMemo()` |
 
 ## 3. Common Changes
@@ -46,13 +47,13 @@
 - **Exactly six topics, ordered by how likely they are to change**: Persona, Execution Rules, Team Collaboration, then `boundary.ts:PROMPT_CACHE_BOUNDARY`, then Project Guidelines, Tools & Skills, Current Environment. Everything above the boundary is fixed text. Nested headings are demoted (`nested()`) and cannot add a seventh. Enforced by `tests/prompt-composition.test.ts`, `tests/prompt-disclosure-integration.test.ts`.
 - **Companion layer**: `collaboration/index.ts:collaborationFor(ownerId)` returns team rules for every actor and appends `COMPANION_COLLABORATION` for every actor except `logox` (crafted and dynamic actors are companions). The composer receives `ownerId` from `../kernel/agent.ts:agentRequestBase()`. Enforced by `tests/prompts.test.ts`.
 - **One source per shared contract**: `ROUND_SYNOPSIS_CONTRACT`, `TASK_REPORT_CONTRACT` and `HISTORY_MEMO_INSTRUCTION` are each defined once. Enforced by `tests/prompt-architecture.test.ts`.
-- **The `round_memory` section is `charter.ts:ROUND_SYNOPSIS_CONTRACT`**: the final reply ends with a `<synopsis>` block; the closing follow-up that asks for a missing one is `runtime/recovery.ts:SYNOPSIS_FOLLOW_UP`, and `collaboration/reporting.ts:TASK_REPORT_CONTRACT` ends the report with it. No prompt names the retired `_FinishRound`. Enforced by `tests/prompts.test.ts`, `tests/synopsis-flow.test.ts`.
+- **The `round_memory` section is `charter.ts:ROUND_SYNOPSIS_CONTRACT`**: the final reply ends with a `<synopsis>` block; the closing follow-up that asks for a missing one is `runtime/recovery.ts:SYNOPSIS_FOLLOW_UP`, and `collaboration/reporting.ts:TASK_REPORT_CONTRACT` ends the report with it. Both requests share `charter.ts:SYNOPSIS_EXAMPLE` (lead with decisions and limits, distinguish proposals, then evidence or a locator; 200-token target vs 500-token index guard). No prompt names the retired `_FinishRound`. Enforced by `tests/prompts.test.ts`, `tests/synopsis-flow.test.ts`.
 - **Personas do not repeat tool names or collaboration workflow**: Enforced by `tests/prompts.test.ts`, `tests/prompt-composition.test.ts`.
 - **Runtime facts stay in typed history**: both the initial environment baseline (including the actor scratchpad path and the UTC calendar date) and later changes are sent after the system and tool prefix. Enforced by `tests/prompts.test.ts`, `tests/runtime-context-updates.test.ts`.
 - **Report mode follows Director dispatch provenance**, not text claiming it. Enforced by `tests/synopsis-flow.test.ts`.
 - **Tools & Skills is a discovery location only**: native parameter schemas are not system prose, and guidelines never mix into skill discovery. Enforced by `tests/prompt-composition.test.ts`, `tests/prompt-disclosure-integration.test.ts`.
 - **Prompt text and tool descriptions are English**; user guideline contents stay user-authored. *Unenforced*.
-- **Shared change scope, verification and delivery guidance lives in `charter.ts:SHARED_EXECUTION_RULES`**. Role layers carry role-specific design, work and handoff guidance. Runtime repeat, failure and cutoff notes live in `runtime/recovery.ts`. Enforced by `tests/prompts.test.ts`, `tests/tool-repeat-guard.test.ts`, `tests/thinking-cutoff.test.ts`.
+- **Shared change scope, verification and delivery guidance lives in `charter.ts:SHARED_EXECUTION_RULES`**. Role layers carry role-specific design, work and handoff guidance. Runtime repeat, failure and cutoff notes live in `runtime/recovery.ts`. Repeated text does not prove a lack of progress; only announce a stop threshold when the run enforces it. Enforced by `tests/prompts.test.ts`, `tests/tool-repeat-guard.test.ts`, `tests/thinking-cutoff.test.ts`.
 - **No presentation contract**: `charter.ts:SHARED_EXECUTION_RULES` asks for meaningful changes of direction, not a marker or a per-call title. No model-specific prompt branches or retries. Enforced by `tests/prompts.test.ts`, `tests/stage-header-activity.test.ts`.
 
 ## 5. Dependencies

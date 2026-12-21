@@ -253,9 +253,13 @@ test('/status toggle Space 开关、左右排序、鼠标与取消保存互相�
     assert.ok(ui.output.lines.join('\n').includes('[✓]')); assert.ok(ui.output.lines.join('\n').includes('[ ]'));
     await ui.key(' '); await ui.key('\x1b[C'); await ui.key('\x1b'); assert.equal(saved.length, 0);
     open(); await delay(80); await ui.key(' '); await ui.key('\x1b[C'); await ui.key('\r');
-    assert.deepEqual(saved[0], ['model', 'effort', 'permission', 'context', 'cache']);
+    assert.deepEqual(saved[0], ['model', 'effort', 'permission', 'context', 'cache', 'account']);
     open(); await delay(80);
-    await ui.key('\x1b[<0;5;5M'); await ui.key('\r'); assert.ok(!saved[1]!.includes('role'), '鼠标点击toggle开关');
+    const roleRow = ui.output.lines.findIndex(line => line.includes('[✓]') && /\bRole\b/.test(line));
+    assert.ok(roleRow >= 0, ui.output.lines.join('\n'));
+    const mark = ui.output.lines[roleRow]!.indexOf('[✓]') + 1;
+    await ui.key('\x1b[<0;' + (mark + 1) + ';' + (roleRow + 1) + 'M');
+    await ui.key('\r'); assert.ok(!saved[1]!.includes('role'), '鼠标点击toggle开关');
     assert.equal(store.getSnapshot().messages.length, 0, '设置界面不产生任务历史');
     store.message('s', 'logox', 'assistant', '设置返回后仍能复制'); await delay(80);
     await ui.key('\x1b[<0;3;3M\x1b[<32;30;3M\x1b[<0;30;3m');

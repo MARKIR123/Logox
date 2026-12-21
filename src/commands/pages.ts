@@ -157,10 +157,10 @@ export function createPages(deps: PagesDeps) {
   /** The page behind a `Pages` row of /settings; Esc returns to the settings with their drafts. */
   const settingsSubPage = (id: string) => {
     const context = buildContext();
-    if (id === 'statusbar') {
-      const spec = createCommandTabsFor('/statusbar', context);
-      state.activeCommandPage = '/statusbar';
-      return spec ? {title: 'Status bar', tabs: spec.tabs, initialTab: spec.initialTab, actions: pageActions(false)} : null;
+    if (id === 'statusbar' || id === 'providers') {
+      state.activeCommandPage = '/' + id;
+      const spec = createCommandTabsFor(state.activeCommandPage, context);
+      return spec ? {title: id === 'providers' ? 'Providers' : 'Status bar', tabs: spec.tabs, initialTab: spec.initialTab, actions: pageActions(false)} : null;
     }
     if (id === 'permissions') {
       const spec = createCommandTabsFor('/permissions', context);
@@ -210,6 +210,7 @@ export function createPages(deps: PagesDeps) {
     tools: id => toolRegistry.resolveForActor(id, mcpRegistrations(extensions.mcp)), mcp: ownerId => extensions.mcp.folders({sessionId: session, ownerId}),
     skills: actor => resources.skillsFor({actorId: actor.id, skills: actor.skills}),
     archived: actor => resources.archivedFor({actorId: actor.id, skills: actor.skills}), stale: () => resources.curator?.stale() ?? new Set<string>(),
+    retired: (scope, name) => resources.curator?.isRetired(scope, name) ?? false,
     snapshot: () => store.getSnapshot(), usage: id => status.actorUsage(id)}, initial, route);
   const openEnsemble = (initial: string, route: 'skills' | undefined, beforeChange: () => Promise<string | undefined>) => {
     const data = ensembleData(initial, route);
@@ -232,10 +233,29 @@ export function createPages(deps: PagesDeps) {
         if (reason) return {ok: false, message: reason};
         if (!resources.curator) return {ok: false, message: 'Skill archive is not available.'};
         try {
-          await resources.curator.restore(name);
+          // The person's own restore: the one path that also brings back a skill they retired.
+          await resources.curator.restore(name, {explicit: true});
           return {ok: true, message: 'Restored skill ' + name, data: ensembleData(initial)};
         } catch (error) {
           return {ok: false, message: 'Could not restore ' + name + ': ' + (error instanceof Error ? error.message : 'failed')};
+        }
+      },
+      // Retire, share and unshare move one skill file (never overwrite, never across roots); the rebuilt data shows it in its new place.
+      skill: async action => {
+        const reason = await beforeChange();
+        if (reason) return {ok: false, message: reason};
+        const curator = resources.curator;
+        if (!curator) return {ok: false, message: 'Skill archive is not available.'};
+        try {
+          if (action.kind === 'retire') {
+            await curator.retire(action.name, action.path);
+            return {ok: true, message: 'Retired skill ' + action.name + '; only a restore here brings it back', data: ensembleData(initial)};
+          }
+          await curator.move(action.name, action.path, action.kind === 'share' ? 'public' : action.actorId);
+          return {ok: true, message: action.kind === 'share' ? 'Shared skill ' + action.name + ' with every actor' : 'Skill ' + action.name + ' is now only ' + (actors.find(action.actorId)?.name ?? action.actorId) + '\'s',
+            data: ensembleData(initial)};
+        } catch (error) {
+          return {ok: false, message: 'Could not ' + action.kind + ' ' + action.name + ': ' + (error instanceof Error ? error.message : 'failed')};
         }
       },
     });

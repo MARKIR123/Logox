@@ -34,7 +34,7 @@ async function fixture(t: TestContext, respond: Provider['respond']) {
   async function open(state?: Restart, environment: NodeJS.ProcessEnv = env) {
     const native = await createTerminalApplication({cwd, config, provider: finalizingProvider({respond}), sessionId: 'first',
       resourceOptions: {home: cwd, boundary: cwd}, env, authPath: join(cwd, 'auth.json')});
-    const loaded = await loadTerminalExtensions(native, cwd, environment, state ? {[file]: state} : undefined);
+    const loaded = await loadTerminalExtensions(native, cwd, cwd, environment, state ? {[file]: state} : undefined);
     assert.equal(loaded.application.activeSession(), native.activeSession());
     return loaded;
   }

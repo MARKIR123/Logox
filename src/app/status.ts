@@ -38,7 +38,9 @@ export function createSessionStatus(deps: SessionStatusDeps) {
   let subscriptionsDone: Promise<void> = Promise.resolve();
   const refreshSubscriptions = () => {subscriptionsDone = (async () => {
     const found = new Set<string>();
-    for (const name of await registry.auth.providers()) if ((await registry.auth.credential(name))?.type === 'oauth') found.add(name);
+    for (const name of await registry.auth.providers()) {
+      if (name === 'openai-auth' || (await registry.auth.credential(name))?.type === 'oauth') found.add(name);
+    }
     subscriptionProviders.clear(); for (const name of found) subscriptionProviders.add(name);
     bumpStatus();
   })().catch(() => {});};

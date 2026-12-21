@@ -128,7 +128,7 @@ test('narrow planning: priority role > permission > gauge > model > cache > git 
   const ids = ['role', 'model', 'permission', 'context', 'cache', 'git', 'cost'];
   const modules = all(ids);
   const shown = (width: number) => statusbarLayout(status, width, modules, {}).regions.map(region => region.id);
-  assert.deepEqual(statusbarPriority.slice(0, 6), ['role', 'permission', 'context', 'model', 'effort', 'cache']);
+  assert.deepEqual(statusbarPriority.slice(0, 7), ['role', 'permission', 'context', 'model', 'account', 'effort', 'cache']);
   const widths = [200, 100, 80, 70, 60, 50, 40, 34, 30, 24, 20, 16, 12, 9, 7, 5];
   let previous = ids.length;
   for (const width of widths) {

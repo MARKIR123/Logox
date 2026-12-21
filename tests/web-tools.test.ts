@@ -34,6 +34,18 @@ test('WebFetch conversion preserves relative links and can be cancelled during p
   await assert.rejects(converting, /Conversion cancelled/);
 });
 
+test('WebSearch preserves compound search terms on the wire and still bounds oversized input', async () => {
+  const terms = 'site:openai.com OR site:developers.openai.com self improving agents skills evals traces automatic optimization agent feedback examples';
+  const request = webSearchSchema.parse({query: terms});
+  const seen: string[] = [];
+  const result = await executeWebSearch(request, {config: {...DEFAULT_WEB_CONFIG, backend: 'exa'}, exaKey: 'fixture',
+    fetcher: async (_, init) => {seen.push(JSON.parse(String(init?.body)).query); return response({results: [hit]});}}, signal());
+  assert.equal(result.isError, false);
+  assert.deepEqual(seen, [terms]);
+  assert.equal(webSearchSchema.safeParse({query: 'a'.repeat(512)}).success, true);
+  assert.equal(webSearchSchema.safeParse({query: 'a'.repeat(513)}).success, false);
+});
+
 test('native searches use the active provider protocol and keep model usage', async () => {
   const fixtures = [
     {kind: 'deepseek', settings: model('https://api.deepseek.com/v1', 'deepseek-flash'), path: '/v1/tools/search', body: {results: [hit]}, keyHeader: 'authorization'},

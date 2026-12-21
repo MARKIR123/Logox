@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {displayWidth} from '../src/tui/terminal/text.js';
 import {formatToolCardTitle} from '../src/tools/ui-format.js';
 import {searchFacts, toolFixture} from './tool-fixture.js';
+import {grepResult, contentRow} from '../src/tools/GrepTool/results.js';
+import {toolFactsSchema} from '../src/tools/facts.js';
 
 const view = (f: ReturnType<typeof toolFixture>, width = 100, open = true) =>
   f.rows({[f.id]: open}, null, width).filter(row => row.messageId.startsWith(f.id)).map(row => row.text).join('\n');
@@ -48,4 +50,16 @@ test('Index and reuse pointers stay plain, and legacy text never supplies counts
   }
   const reused = toolFixture('Read', {file_path: 'a.ts'}, pointer, 'completed', 0, {read: {kind: 'text', offset: 42, lines: 2, reused: true}});
   assert.match(view(reused), /reused · lines 42–43.*\n\s*See receipt.txt/);
+});
+
+test('Grep: grouped receipts replay the same file groups, context and limits as the live card', () => {
+  const args = {pattern: 'hit', output_mode: 'content', head_limit: 4} as const;
+  const rows = [contentRow('src/alpha.ts', 1, 'before x.ts:99: fake', true), contentRow('src/alpha.ts', 2, 'hit   '),
+    contentRow('src/b.ts', 30, 'hit:4: fake'), contentRow('src/alpha.ts', 42, 'hit🌱')];
+  const result = grepResult(rows, true, args);
+  assert.equal(result.inline?.text, 'src/alpha.ts\n1- before x.ts:99: fake\n2: hit   \nsrc/b.ts\n30: hit:4: fake\nsrc/alpha.ts\n42: hit🌱\n(Search stopped at 4 records.)');
+  assert.deepEqual(result.scriptData, {rows, limited: true});
+  const live = toolFixture('Grep', args, result.text, 'completed', 0, result.facts);
+  const replay = toolFixture('Grep', args, result.inline!.text, 'completed', 0, toolFactsSchema.parse(result.inline!.facts));
+  for (const width of [26, 80, 140]) assert.equal(view(replay, width), view(live, width));
 });

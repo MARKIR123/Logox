@@ -61,6 +61,32 @@ test('ListActors discovers dynamic roles and reports waiting, queued and paused 
   assert.ok(data.actors.every((item: {status: string}) => item.status !== 'idle'));
 });
 
+test('ListActors separates the displayed task model from an idle forecast, including after fallback', () => {
+  const store = new RuntimeStore();
+  const initial = {provider: 'lab', model: 'cedar'}, fallback = {provider: 'lab', model: 'ash'};
+  const roster = {caller: 'logox', getSnapshot: () => store.getSnapshot(), idleModel: () => initial};
+  const row = () => JSON.parse(executeListActors({}, roster).text).actors.find((item: {id: string}) => item.id === 'kalon');
+  assert.equal(row().nextModel, 'lab/cedar');
+  activity(store, 'review', 'kalon', 'running');
+  const unknown = row();
+  assert.equal(unknown.taskModel, undefined);
+  assert.equal(unknown.nextModel, undefined);
+  store.activities.update('s', 'review', {taskModel: {initial, actual: initial, inherited: false, switched: false, phase: 'ready'}});
+  assert.equal(row().taskModel, 'lab/cedar');
+  store.activities.update('s', 'review', {taskModel: {initial, actual: fallback, inherited: false, switched: true, phase: 'ready'}});
+  const switched = row();
+  assert.equal(switched.taskModel, 'lab/ash');
+  assert.equal(switched.switchedFrom, 'lab/cedar');
+  store.activities.update('s', 'review', {status: 'completed'});
+  const idle = row();
+  assert.equal(idle.activityId, 'review');
+  assert.equal(idle.taskModel, 'lab/ash');
+  assert.equal(idle.nextModel, 'lab/cedar');
+  assert.match(executeListActors({}, roster).text, /No change/);
+  activity(store, 'next', 'kalon', 'queued');
+  assert.equal(row().taskModel, undefined, 'never associate the last result with a queued assignment');
+});
+
 test('ListActors includes recent completed tool outcomes without private output, for the Director and for companions alike', () => {
   const store = new RuntimeStore(); activity(store, 'child', 'techne', 'running');
   store.message('s', 'techne', 'assistant', 'Private output', {activityId: 'child', kind: 'tool',

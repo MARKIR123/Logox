@@ -52,6 +52,7 @@ export async function executeWrite(
   scratchDir?: string,
   sessionId?: string,
   inScript = false,
+  onSaved?: (bytes: Buffer) => void,
 ): Promise<ToolResult> {
   return snapshots.withLock(canonicalPath, async () => {
     const size = await stat(canonicalPath).then(info => info.size).catch(error => {
@@ -79,6 +80,7 @@ export async function executeWrite(
     if (after.length > 32 * 1024 * 1024) throw new Error('Content exceeds 32 MiB. Split the output into smaller files or use a file-specific generator.');
 
     await snapshots.apply(canonicalPath, before, after, activityId, signal, ownerId, sessionId);
+    onSaved?.(after);
     const change = recordWrite(canonicalPath, args.content, before ? previous : null);
     return {
       facts: {file: inScript ? withScriptStats(change, previous, args.content) : change},

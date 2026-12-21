@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
-import {outputForCall, cleanScratchpadDir, getActorScratchpadDir, maybePersistLargeOutput, persistedIndex, settleToolResults, summarizeArguments, TOOL_OUTPUT_LIMIT} from '../src/kernel/scratchpad.js';
+import {grepResult, contentRow} from '../src/tools/GrepTool/results.js';
+import {inlineReceipt, outputForCall, cleanScratchpadDir, getActorScratchpadDir, maybePersistLargeOutput, persistedIndex, settleToolResults, summarizeArguments, TOOL_OUTPUT_LIMIT} from '../src/kernel/scratchpad.js';
 
 const lines = (count: number, width = 60) => Array.from({length: count}, (_, index) => `line ${index + 1} `.padEnd(width, '.')).join('\n');
 const section = (text: string, from: string, to: string) => text.slice(text.indexOf(from) + from.length, text.indexOf(to));
@@ -109,6 +110,22 @@ test('a tight budget drops previews before losing saved file or image references
   const [later] = await settleToolResults([{callId: 'one', text: '', images: [{data: 'ZGVm', mimeType: 'image/png'}]}], cwd, 'session', 'techne');
   assert.equal(await readFile(later!.images![0]!.path!, 'utf8'), 'def');
   assert.equal(await readFile(outputs[0]!.images![0]!.path!, 'utf8'), 'abc');
+});
+
+test('Grep indexes keep every saved match independently addressable under either output cap', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-grep-index-'));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  t.after(() => cleanScratchpadDir(cwd, 'session'));
+  for (const count of [100, 800]) {
+    const rows = Array.from({length: count}, (_, i) => contentRow('src/long-path-to-file.ts', i + 1, 'target'.repeat(7)));
+    const result = grepResult(rows, false, {pattern: 'target', output_mode: 'content'});
+    const item = outputForCall({id: 'search', name: 'Grep', arguments: '{}'}, result);
+    const [output] = await settleToolResults([item], cwd, 'session', 'logox', count === 100 ? 3000 : 200_000);
+    assert.ok(output?.file && result.inline);
+    assert.equal(inlineReceipt(result, output), undefined);
+    assert.match(output.text, /src\/long-path-to-file\.ts:1: target/);
+    assert.equal(await readFile(output.file, 'utf8'), result.text);
+  }
 });
 
 test('even the compact index distinguishes receipt offload from a limited or clipped search', async t => {

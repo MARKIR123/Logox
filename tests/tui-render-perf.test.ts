@@ -11,7 +11,10 @@ import {sameTeamInputs} from '../src/runtime/team-events.js';
 import {Steps} from '../src/runtime/steps.js';
 import {touchImages} from '../src/tui/terminal/image-source.js';
 import {RuntimeStore, STREAM_COALESCE_MS} from '../src/runtime/store.js';
-import {buildStageRows, stageScrollerIndex} from '../src/tui/timeline/stage.js';
+import {MessageFrame, messageFrame} from '../src/runtime/message-frame.js';
+import {applyThemePreset, loadThemePresets} from '../src/config/theme-presets.js';
+import {interactionOptionId} from '../src/tui/timeline/fold-id.js';
+import {buildStageDocument, buildStageRows, stageScrollerIndex} from '../src/tui/timeline/stage.js';
 import {layoutMarkdown} from '../src/tui/timeline/markdown.js';
 import {TerminalPlane, STREAM_THEATER_MS, type PlanePerch} from '../src/tui/terminal/terminal-plane.js';
 import {encodeTransparentSixel} from '../src/tui/terminal/sixel.js';
@@ -353,6 +356,101 @@ test('a long autonomous turn resumes before its streaming suffix and keeps one s
     assert.equal(stageScrollerIndex(after)?.rounds[0]?.durationMs, 2200);
   }
   assert.ok(draw().some(row => row.text.includes('Summary looks good.')));
+});
+
+test('buildStageDocument preserves settled prefix across active approvals, questions, concurrent streams and draft edits', t => {
+  loadThemePresets();
+  const store = new RuntimeStore();
+  const sessionId = 'probe-4a-active-approval';
+  for (let r = 0; r < 40; r++) {
+    const aid = 'd' + r;
+    store.activities.create({sessionId, activityId: aid, ownerId: 'logox', kind: 'director',
+      title: 'Round ' + r, status: 'completed', stage: 'Completed', detail: '', startedAt: 1000 + r * 100, finishedAt: 1050 + r * 100});
+    store.message(sessionId, 'logox', 'user', 'User prompt ' + r, {activityId: aid, inputKind: 'human', time: 1000 + r * 100});
+    for (let j = 0; j < 38; j++) {
+      store.message(sessionId, 'logox', 'assistant', 'Historical message ' + r + '-' + j + ' with realistic prose.', {activityId: aid, time: 1001 + r * 100 + j});
+    }
+    store.message(sessionId, 'logox', 'assistant', 'Done round ' + r + '.\n\n<synopsis>Finished ' + r + '</synopsis>', {activityId: aid, time: 1045 + r * 100});
+  }
+  store.activities.create({sessionId, activityId: 'd-live', ownerId: 'logox', kind: 'director',
+    title: 'Live', status: 'running', stage: 'Working', detail: '', startedAt: 9000});
+  store.activities.create({sessionId, activityId: 't-live', ownerId: 'techne', kind: 'actor', inputKind: 'director',
+    rootActivityId: 'd-live', parentActivityId: 'd-live', title: 'Techne task', taskTitle: 'Techne task', status: 'running', stage: 'Working', detail: '', startedAt: 9010});
+  store.activities.create({sessionId, activityId: 'k-live', ownerId: 'kalon', kind: 'actor', inputKind: 'director',
+    rootActivityId: 'd-live', parentActivityId: 'd-live', title: 'Kalon task', taskTitle: 'Kalon task', status: 'running', stage: 'Working', detail: '', startedAt: 9020});
+  store.message(sessionId, 'logox', 'user', 'Do concurrent work', {activityId: 'd-live', inputKind: 'human', time: 9000});
+  store.message(sessionId, 'techne', 'user', 'Task for Techne', {activityId: 't-live', inputKind: 'director', source: 'logox', time: 9010});
+  store.message(sessionId, 'kalon', 'user', 'Task for Kalon', {activityId: 'k-live', inputKind: 'director', source: 'logox', time: 9020});
+  const streamId = store.message(sessionId, 'kalon', 'assistant', 'Streaming output ', {activityId: 'k-live', time: 9030});
+  const perm = store.interactions.open({sessionId, ownerId: 'techne', activityId: 't-live', kind: 'permission',
+    title: 'Run shell', tool: 'Shell', arguments: {command: 'npm test'}, reason: 'Verify tests'});
+  store.flush();
+
+  try {
+    applyThemePreset('logox-dark');
+    let doc = buildStageDocument(store.getSnapshot(), sessionId, 'logox', 100, {'k-live': true}, null);
+    const firstBlock = doc.blocks[0];
+    assert.ok(doc.blocks.length > 1000, 'settled history has 1600+ blocks');
+
+    // Probe 4A: 10 concurrent companion stream chunks during active approval must reuse the mounted RowDocument and prefix with zero MessageFrame.slice() calls.
+    const sliceSpy = t.mock.method(MessageFrame.prototype, 'slice');
+    for (let i = 0; i < 10; i++) {
+      store.appendMessage(streamId, 'chunk-' + i + ' ');
+      store.flush();
+      const snap = store.getSnapshot();
+      const next = buildStageDocument(snap, sessionId, 'logox', 100, {'k-live': true}, null, {}, undefined, {}, doc);
+      assert.equal(next, doc, `concurrent stream chunk ${i} must reuse RowDocument`);
+      assert.equal(next.blocks[0], firstBlock, `concurrent stream chunk ${i} must preserve settled prefix`);
+      assert.equal(messageFrame(snap).materialized, false, 'MessageFrame must not materialize');
+      doc = next;
+    }
+    assert.equal(sliceSpy.mock.callCount(), 0, 'concurrent streaming during active approval must not fall back to full projectMessages');
+    sliceSpy.mock.restore();
+
+    // Draft edits, deny note typing, shortcut focus, hover, resize and theme switch keep the mounted RowDocument and settled prefix.
+    const editResp = {[perm.requestId]: {questionIndex: 0, selected: 1, text: '', error: ''}};
+    const noteResp = {[perm.requestId]: {questionIndex: 0, selected: 2, text: 'Use safer command', noting: true, error: ''}};
+    doc = buildStageDocument(store.getSnapshot(), sessionId, 'logox', 100, {'k-live': true}, null, editResp, undefined, {activeShortcutsId: perm.requestId}, doc);
+    assert.equal(doc.blocks[0], firstBlock);
+    doc = buildStageDocument(store.getSnapshot(), sessionId, 'logox', 100, {'k-live': true}, interactionOptionId(perm.requestId, 1), noteResp, undefined, {activeShortcutsId: perm.requestId}, doc);
+    assert.equal(doc.blocks[0], firstBlock);
+    doc = buildStageDocument(store.getSnapshot(), sessionId, 'logox', 72, {'k-live': true}, null, noteResp, undefined, {activeShortcutsId: perm.requestId}, doc);
+    assert.equal(doc.blocks[0], firstBlock);
+    applyThemePreset('tokyo-night');
+    doc = buildStageDocument(store.getSnapshot(), sessionId, 'logox', 100, {'k-live': true}, null, noteResp, undefined, {activeShortcutsId: perm.requestId}, doc);
+    assert.equal(doc.blocks[0], firstBlock);
+    applyThemePreset('logox-dark');
+    doc = buildStageDocument(store.getSnapshot(), sessionId, 'logox', 100, {'k-live': true}, null, noteResp, undefined, {activeShortcutsId: perm.requestId}, doc);
+    assert.equal(doc.blocks[0], firstBlock);
+
+    // Structural tail updates (external report, active question with custom typing, cancel/answer) keep settled prefix.
+    store.system({id: 'ext-1', sessionId, ownerId: 'logox', time: 9040, presentation: 'timeline', title: 'Audit note',
+      text: 'External report body.', externalReport: {source: 'orca', sender: 'Orca UI', key: 'k-perf'}});
+    const question = store.interactions.open({sessionId, ownerId: 'logox', activityId: 'd-live', kind: 'question', title: 'Pick mode',
+      questions: [{id: 'q0', header: 'Mode', question: 'Which mode?', options: [
+        {id: 'o0', label: 'Fast', description: 'Quick'},
+        {id: 'o1', label: 'Thorough', description: 'Deep'},
+      ]}]});
+    const qResp = {...noteResp, [question.requestId]: {questionIndex: 0, selected: 1, text: 'Custom answer text', error: ''}};
+    doc = buildStageDocument(store.getSnapshot(), sessionId, 'logox', 100, {'k-live': true}, null, qResp, undefined, {}, doc);
+    assert.equal(doc.blocks[0], firstBlock);
+    doc = buildStageDocument(store.getSnapshot(), sessionId, 'logox', 100, {'k-live': true}, null, qResp, undefined, {focusedQuestionId: question.requestId}, doc);
+    assert.equal(doc.blocks[0], firstBlock);
+
+    store.interactions.cancel(perm.requestId);
+    store.interactions.cancel(question.requestId);
+    doc = buildStageDocument(store.getSnapshot(), sessionId, 'logox', 100, {'k-live': true}, null, {}, undefined, {}, doc);
+    assert.equal(doc.blocks[0], firstBlock);
+
+    // A pending interaction targeting a settled prefix activity safely invalidates the prefix.
+    const prefixReq = store.interactions.open({sessionId, ownerId: 'logox', activityId: 'd0', kind: 'permission',
+      title: 'Legacy edit', tool: 'Edit', arguments: {file_path: 'old.ts'}, reason: 'Prefix target'});
+    const rebuilt = buildStageDocument(store.getSnapshot(), sessionId, 'logox', 100, {'k-live': true}, null, {}, undefined, {}, doc);
+    assert.notEqual(rebuilt.blocks[0], firstBlock, 'interaction targeting settled prefix activity must invalidate prefix');
+    assert.ok(rebuilt.findIndex(row => row.messageId === prefixReq.requestId) >= 0);
+  } finally {
+    applyThemePreset('logox-dark');
+  }
 });
 
 test('interleaved streaming projections match a fresh render across actor windows', () => {

@@ -149,9 +149,33 @@ test('a synopsis becomes the round memory: title falls back, text is capped, a r
   assert.equal(synopsisRoundMemory(bare('', 'Only a summary'), 'Round topic')?.title, 'Round topic');
   assert.equal(synopsisRoundMemory(bare('', 'Only a summary'))?.title, 'Round');
   const {estimateText} = await import('../src/context/budget.js');
+  assert.equal(ROUND_SUMMARY_TOKENS, 500);
+  for (const size of [200, 201, 420, 500]) {
+    const body = '记'.repeat(size);
+    assert.equal(synopsisRoundMemory(closed('Answer.', 'Review', body))!.summary, body);
+  }
+  assert.ok(synopsisRoundMemory(closed('Answer.', 'Review', '记'.repeat(501)))!.summary.endsWith('…'));
   const long = synopsisRoundMemory(closed('Answer.', 'T '.repeat(400), 'word '.repeat(2000)))!;
   assert.ok(estimateText(long.title) <= ROUND_TITLE_TOKENS && estimateText(long.summary) <= ROUND_SUMMARY_TOKENS);
   assert.equal(await import('../src/tools/index.js').then(module => module.toolDefinitions.some(tool => tool.name === '_FinishRound')), false, 'the retired round tool is not offered');
+});
+
+test('overlong synopses retain the opening and the closing qualification without joining fragments', async () => {
+  const {synopsisRoundMemory, ROUND_SUMMARY_TOKENS} = await memoryModule();
+  const {estimateText} = await import('../src/context/budget.js');
+  for (const [start, middle, end] of [
+    ['用户要求评估界面。', '已检查界面路径。'.repeat(2), '未批准上线。未改代码。'],
+    ['Draft only. ', 'Inspected src/app.ts. ', 'Not approved for release.'],
+    ['比较了两种方案。', '🧪'.repeat(10), '\n未运行在线验证。'],
+  ] as const) {
+    const summary = synopsisRoundMemory(closed('Reply', 'Review', start + middle.repeat(120) + end))!.summary;
+    assert.ok(summary.startsWith(start.trim()) && summary.endsWith(end.trim()), summary);
+    assert.match(summary, /\[…\]/);
+    assert.ok(estimateText(summary) <= ROUND_SUMMARY_TOKENS && summary.isWellFormed());
+  }
+  // Don't cut the negation off an unbroken final sentence just to save its suffix.
+  const single = 'Do not ' + 'ever '.repeat(520) + 'publish';
+  assert.ok(synopsisRoundMemory(closed('Reply', 'Review', single))!.summary.startsWith('Do not '));
 });
 
 test('memory-only follow-ups keep their tool calls and signatures without exposing text', async () => {

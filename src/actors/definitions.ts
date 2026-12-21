@@ -45,13 +45,22 @@ export type ActorModel = z.infer<typeof actorModelSchema>;
 
 export function mergeActorPromptLayer(base: ActorDefinition, next: ActorDefinition): ActorDefinition {
   if (base.id !== next.id) throw new Error('Cannot merge different actor identities.');
-  const append = (previous: string | undefined, current: string | undefined) => {
+  const append = (previous: string | undefined, current: string | undefined, collaboration = false) => {
     if (!current) return previous;
-    if (!previous || previous === current || current.includes(previous)) return current;
+    if (!previous) return current;
+    const baseText = previous.replaceAll('\r\n', '\n'), layer = current.replaceAll('\r\n', '\n');
+    // An exported profile can already consist entirely of copies of its inherited layer.
+    // Preserve the whole layer if it has even one custom line.
+    if (layer === baseText) return previous;
+    if (collaboration && layer.startsWith(baseText + '\n\n')) {
+      const copies = (layer.length + 2) / (baseText.length + 2);
+      if (Number.isInteger(copies) && (baseText + '\n\n').repeat(copies) === layer + '\n\n') return previous;
+    }
+    if (layer.includes(baseText)) return current;
     return previous + '\n\n' + current;
   };
   const execution = append(base.execution, next.execution);
-  const collaboration = append(base.collaboration, next.collaboration);
+  const collaboration = append(base.collaboration, next.collaboration, true);
   return immutable(actorDefinitionSchema.parse({...next, prompt: append(base.prompt, next.prompt),
     ...(execution ? {execution} : {}), ...(collaboration ? {collaboration} : {})}));
 }

@@ -5,6 +5,8 @@
  * state (what the model was last told about its surroundings); it reads, never writes, the preferred name.
  */
 import {join} from 'node:path';
+import {consultationHandoff} from './consultation.js';
+import {readSkill} from '../tools/SkillTool/SkillTool.js';
 import {boardHandoff} from '../actors/bulletin-handoff.js';
 import {parseAssignmentForDisplay} from '../tools/orchestration/ActorTool/brief.js';
 import type {ActorCatalog} from '../actors/catalog.js';
@@ -31,7 +33,7 @@ import {cacheWait} from '../actors/facts.js';
 import {FALLBACK_CAPABILITIES} from '../providers/capabilities.js';
 import type {ModelPool} from '../providers/model-pool.js';
 import type {ProviderRegistry} from '../providers/registry.js';
-import {PENDING_HANDOFF_HEADER, REVOCATION_RESTRICTION, TOOLS_RESTRICTED_RESULT} from '../prompts/runtime/environment.js';
+import {commandMethod, PENDING_HANDOFF_HEADER, REVOCATION_RESTRICTION, TOOLS_RESTRICTED_RESULT} from '../prompts/runtime/environment.js';
 import {asksFor} from '../runtime/asks.js';
 import {createRuntimeContextMessage, type RuntimeContextMessage} from '../runtime/context-updates.js';
 import {isDirector} from '../runtime/director-id.js';
@@ -224,8 +226,31 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     // Select only from this activity's own prompt or steering, never an old goal, peer report or tool output.
     const goal = !assembly.validationOnly && entries.findLast(entry => entry.activityId === context.activityId && entry.role === 'user' &&
       (entry.inputKind === 'human' || entry.inputKind === 'director'));
+    if (goal && goal.inputKind === 'director' && !entries.some(item => item.activityId === context.activityId && item.role === 'assistant')) {
+      const prior = consultationHandoff(store.getSnapshot(), context);
+      if (prior) contextUpdates.push(createRuntimeContextMessage('task-state', prior, {slot: 'consultation', activityId: context.activityId}));
+    }
     const query = goal && (goal.inputKind === 'director' ? parseAssignmentForDisplay(goal.text) : goal.text.trim());
-    const board = query && !query.startsWith('/') ? await boardHandoff(cwd, query) : undefined;
+    let subject = query;
+    if (goal && context.commandKey && goal.inputKind === 'human' && goal.source !== 'steered') {
+      subject = goal.text.trim().replace(/^\/\S+\s*/, '');
+      if (!history.some(m => m.role === 'context' && m.data?.slot === 'command' && m.data.activityId === context.activityId)) {
+        const method = resources.command(goal.text, policy);
+        if (!method || method.key !== context.commandKey) throw new Error('Command changed or became unavailable. Review it before submitting again.');
+        const {command, skill, template} = method;
+        let body = template;
+        if (skill) {
+          const result = await readSkill(skill, (path, revision, loaded) => tools.onSkillRead?.(path, context, revision, loaded), false, skill.revision);
+          if (result.isError) throw new Error(result.text);
+          body = result.text;
+        }
+        if (!body) throw new Error('Command method unavailable.');
+        contextUpdates.push(createRuntimeContextMessage('task-state', commandMethod(command.name, command.source, command.revision, body),
+          {slot: 'command', name: command.name, path: command.path, source: command.source, revision: command.revision,
+            ...(skill ? {skill: skill.name, skillRevision: skill.revision} : {})}));
+      }
+    }
+    const board = subject && !subject.startsWith('/') ? await boardHandoff(cwd, subject) : undefined;
     if (board) contextUpdates.push(createRuntimeContextMessage('task-state', board.text, {
       slot: 'board:' + board.id, version: board.version, paths: board.paths,
     }));

@@ -211,11 +211,11 @@ test('tabbed page: tab bar is derived from layout, clicks switch tabs, ‹ › c
   for (const y of [0, 3]) {
     const ui = await mount(<Box marginTop={y}><TabbedPage title="Cfg" tabs={tabs} initialTab="one" width={60} height={14} y={y} onClose={() => {}} onSave={(_id, items) => {saved.push(items);}}/></Box>, 60, 20);
     try {
-      const barY = y + 2, x = ui.lines()[barY]!.indexOf('Settings');
-      assert.ok(x > 0, 'tab bar sits two rows under the page top (y=' + y + ')');
+      const barY = y + 1, x = ui.lines()[barY]!.indexOf('Settings');
+      assert.ok(x > 0, 'tab bar sits one row under the page top (y=' + y + ')');
       await ui.click(x + 1, barY);
       assert.match(ui.screen(), /Theme preset +‹ dark ›/);
-      const top = y + 4;
+      const top = y + 3;
       await ui.click(2, top);
       assert.match(ui.screen(), /Theme preset +•‹ light ›/, 'row click advances an enum');
       await ui.click(ui.lines()[top]!.indexOf('‹'), top);
@@ -226,7 +226,7 @@ test('tabbed page: tab bar is derived from layout, clicks switch tabs, ‹ › c
       assert.match(ui.screen(), /❯ UI animations +•\[✓\]/, 'boolean row toggles on click');
       await ui.wheel(5, top, -1);
       assert.match(ui.screen(), /❯ Theme preset/, 'wheel moves the focused row');
-      const footerY = y + panelRows(14).footerY, enter = ui.lines()[footerY]!.indexOf('Enter');
+      const footerY = y + panelRows(14, false, {width: 60, tabDivider: true, tabs: true}).footerY, enter = ui.lines()[footerY]!.indexOf('Enter');
       await ui.click(enter + 1, footerY);
       assert.equal(saved.at(-1)?.find(item => item.id === 'motion')?.enabled, true, 'footer Enter button saves the draft');
     } finally {await ui.close();}
@@ -244,7 +244,7 @@ test('tabbed page: plain pages scroll with the wheel and Esc Back is a button', 
     assert.match(ui.screen(), /row 3\b/, 'wheel scrolls three rows');
     await ui.wheel(5, 4, -1);
     assert.match(ui.screen(), /row 0\b/);
-    const footerY = panelRows(12).footerY, x = ui.lines()[footerY]!.indexOf('Esc Back');
+    const footerY = panelRows(12, false, {width: 50, tabDivider: true}).footerY, x = ui.lines()[footerY]!.indexOf('Esc Back');
     await ui.click(x + 1, footerY);
     assert.equal(closed, 1);
   } finally {await ui.close();}
@@ -314,26 +314,24 @@ test('permissions page: click mode, rule rows, Delete with inline y/n, + Add rul
   } finally {await ui.close();}
 });
 
-test('providers page: footer actions are buttons and the logout confirmation answers by click', async () => {
+test('providers: click a provider, its actions, back and the separate logout confirmation', async () => {
   const actions: string[] = [];
-  const tab: CommandTab = {id: 'providers', title: 'Providers', lines: ['openai: connected']};
+  const tab: CommandTab = {id: 'providers', title: 'Providers', lines: [], rows: [{kind: 'provider', name: 'openai', current: true,
+    status: 'Not tested', baseUrl: 'https://example.invalid', models: []}]};
   const make = (confirm?: {tabId: string; action: string; prompt: string}) => <TabbedPage title="Providers" tabs={[tab]} initialTab="providers" width={90} height={12}
     onClose={() => {actions.push('close');}} onAction={(_id, action) => {actions.push(action);}} {...(confirm ? {confirm} : {})}/>;
   const ui = await mount(make(), 90, 12);
   try {
-    const y = panelRows(12).footerY, line = ui.lines()[y]!;
-    assert.equal(line.trim(), 't Test · r Refresh · x Logout · ←/→ Provider · ↑↓ Scroll · Esc Back');
-    for (const label of ['t Test', 'r Refresh', 'x Logout', '←', '→', 'Esc Back']) await ui.click(line.indexOf(label), y);
-    await ui.click(ui.lines()[1]!.indexOf('×'), 1);
-    assert.deepEqual(actions, ['test', 'refresh', 'logout', 'prev_provider', 'next_provider', 'close', 'close']);
+    const click = (label: string) => ui.click(colOf(ui.lines(), label), rowOf(ui.lines(), label));
+    await click('openai');
+    assert.deepEqual(actions, []);
+    for (const name of ['t Test', 'r Refresh', 'x Log out', 'Esc Tabs', 'Esc Close', '×']) await click(name);
+    assert.deepEqual(actions, ['test:openai', 'refresh:openai', 'logout:openai', 'close', 'close']);
   } finally {await ui.close();}
-  const confirming = await mount(make({tabId: 'providers', action: 'confirm_logout', prompt: 'Log out?'}), 90, 12);
+  const confirming = await mount(make({tabId: 'providers', action: 'confirm_logout:openai', prompt: 'Log out?'}), 90, 12);
   try {
-    const row = rowOf(confirming.lines(), 'Confirm');
-    await confirming.click(confirming.lines()[row]!.indexOf('[y]') + 1, row);
-    assert.equal(actions.at(-1), 'confirm_logout');
-    await confirming.click(confirming.lines()[row]!.indexOf('any other key') + 1, row);
-    assert.equal(actions.at(-1), 'cancel_confirm');
+    for (const label of ['Enter Confirm', 'Esc Cancel']) await confirming.click(colOf(confirming.lines(), label), rowOf(confirming.lines(), label));
+    assert.deepEqual(actions.slice(-2), ['confirm_logout:openai', 'cancel_confirm']);
   } finally {await confirming.close();}
 });
 
@@ -380,11 +378,11 @@ test('hover uses the window colour on tabs, footer buttons, toggle controls and 
     await tints(29, 7);
     const baseline = await tints(30, 7);
     assert.equal(await tints(31, 7), baseline, 'blank cells are not hover targets');
-    assert.ok(await tints(ui.lines()[2]!.indexOf('One') + 1, 2) > baseline, 'inactive tab');
+    assert.ok(await tints(ui.lines()[1]!.indexOf('One') + 1, 1) > baseline, 'inactive tab');
     assert.equal(await tints(30, 7), baseline, 'moving away stops the highlight');
-    const y = panelRows(14).footerY;
+    const y = panelRows(14, false, {width: 60, tabDivider: true, tabs: true}).footerY;
     assert.ok(await tints(ui.lines()[y]!.indexOf('Enter') + 1, y) > baseline, 'footer button');
-    assert.ok(await tints(2 + 56 - 1, 5) > baseline, 'the checkbox of a row');
+    assert.ok(await tints(2 + 56 - 1, 4) > baseline, 'the checkbox of a row');
   } finally {await ui.close();}
   const tab: CommandTab = {id: 'permissions', title: 'Permissions', lines: [], permissions: permissions()};
   const page = await mount(<TabbedPage title="Permissions" tabs={[tab]} initialTab="permissions" width={80} height={24} onClose={() => {}}/>, 80, 24);

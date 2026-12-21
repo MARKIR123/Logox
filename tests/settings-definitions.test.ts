@@ -46,7 +46,7 @@ test('every definition names a known group, a description, a label, a default an
       }
     }
     assert.equal(settingDefinition('theme'), undefined, 'the theme is chosen on its own /theme page, not by an inline row');
-    assert.deepEqual(settingsPages.map(page => page.id), ['theme', 'statusbar', 'permissions', 'models', 'shortcuts']);
+    assert.deepEqual(settingsPages.map(page => page.id), ['theme', 'providers', 'statusbar', 'permissions', 'models', 'shortcuts']);
     assert.equal(settingsPages[0]!.group, 'appearance', 'the Theme row leads the Appearance group');
     for (const page of settingsPages) assert.ok(page.label && page.description.endsWith('.'), page.id + ' description');
     assert.equal(settingText(settingDefinition('diffLayout')!, 'auto'), 'auto (by width)');

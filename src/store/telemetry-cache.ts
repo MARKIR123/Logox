@@ -34,8 +34,8 @@ const cursorSchema = z.object({
   lines: z.number().int().nonnegative(), anchor: z.string(),
 });
 const sourceSchema = z.object({digest: z.string().optional(), cursor: cursorSchema.optional(), shard: shardSchema});
-// Rebuild derived shards with canonical Script tool identities.
-const cacheVersion = 2;
+// Actor × tool counts, text estimates and bounded trace coordinates replace team-only bins.
+const cacheVersion = 3;
 const cacheSchema = z.object({schemaVersion: z.literal(cacheVersion), boundsVersion: z.literal(1), sessionId: z.string(),
   sources: z.record(z.string(), z.unknown())});
 type Source = z.infer<typeof sourceSchema>;
@@ -245,8 +245,9 @@ const MAX_TELEMETRY_SNAPSHOTS = 64;
 const snapshots = new Map<string, Snapshot>();
 // A comparison belongs to one completed snapshot, never to a partial checkpoint.
 // Keep it out of the v1 wire format and release it with the cached summary.
-const previousWeeks = new WeakMap<TelemetrySummaryV1, TelemetrySummaryV1['actors']>();
-export function previousWeekActors(summary: TelemetrySummaryV1) {return previousWeeks.get(summary);}
+const previousWeeks = new WeakMap<TelemetrySummaryV1, TelemetrySummaryV1>();
+export function previousWeekSummary(summary: TelemetrySummaryV1) {return previousWeeks.get(summary);}
+
 function snapshot(options: TelemetryOptions) {
   const {dataDir, home, sessionId, window, ownerIds, now, currentRevisions, skills, config} = options;
   const key = JSON.stringify([dataDir, home, options.cwd, sessionId, window, ownerIds, now, currentRevisions, skills, config?.models, config?.catalogs]);
@@ -307,7 +308,7 @@ async function rebuild(options: TelemetryOptions, view: Snapshot) {
   const summary = project();
   if (query.window?.label === '7d' && !pending && summary.coverage.sessionsIncluded && !sessions.some(s => s.missingFields?.length)) {
     const prior = aggregateTelemetry(sessions, {sessionId: query.sessionId, window: query.window, now: query.now - 7 * 86_400_000});
-    if (prior.coverage.sessionsIncluded) previousWeeks.set(summary, prior.actors);
+    if (prior.coverage.sessionsIncluded && !prior.coverage.missingFields.includes('time')) previousWeeks.set(summary, prior);
   }
   return view.summary = summary;
 }

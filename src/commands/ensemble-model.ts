@@ -28,6 +28,8 @@ export interface EnsembleSources {
   readonly archived?: (actor: ActorDefinition) => readonly SkillResource[];
   /** Names of live skills the curator marked stale. */
   readonly stale?: () => ReadonlySet<string>;
+  /** True for an archived skill the person retired (`SkillCurator.isRetired`). */
+  readonly retired?: (scope: 'user' | 'project', name: string) => boolean;
   readonly snapshot: () => RuntimeSnapshot;
   readonly usage: (ownerId: string) => {input: number; output: number; cost?: string};
   /** Injectable for tests; defaults to `fs.existsSync`. */
@@ -103,8 +105,11 @@ export function skillsFor(actor: ActorDefinition, sources: EnsembleSources, arch
   const stale = archived ? new Set<string>() : sources.stale?.() ?? new Set<string>();
   return (archived ? sources.archived?.(actor) ?? [] : sources.skills(actor)).map(skill => {
     const {scope, folder} = skillScope(skill.path, sources.cwd, sources.home);
-    return {name: skill.name, description: skill.description, path: skill.path, scope, folder,
-      ...(skill.pinned ? {pinned: true as const} : {}), ...(stale.has(skill.name) ? {stale: true as const} : {})};
+    return {name: skill.name, description: skill.description, path: skill.path, scope: skill.source ?? scope, folder,
+      ...(skill.revision ? {revision: skill.revision} : {}),
+      ...(skill.pinned ? {pinned: true as const} : {}), ...(stale.has(skill.name) ? {stale: true as const} : {}),
+      ...(archived && scope !== 'built-in' && sources.retired?.(scope, skill.name) ? {retired: true as const} : {}),
+      ...(skill.declaredActors ? {declaredActors: skill.actors ?? []} : {})};
   }).sort((a, b) => a.scope.localeCompare(b.scope) || a.folder.join('/').localeCompare(b.folder.join('/')) || a.name.localeCompare(b.name));
 }
 

@@ -349,7 +349,11 @@ export async function createSessionHubForHost(host: ProjectHost, terminal?: Term
       for (const activity of app.store.getSnapshot().activities) if (isWorking(activity.status)) app.cancel(activity.activityId);
       for (const job of app.shellJobs.list()) if (job.state === 'running') app.shellJobs.stop(job.id);
     },
-    async persist(id) {await (await ready(id)).persistence.save();},
+    async persist(id) {
+      const entry = await ready(id);
+      await entry.persistence.save();
+      await entry.app!.authentication.accounts?.persist();
+    },
     async touch(id, text) {
       const entry = await ready(id);
       await manager.touch(id, text);

@@ -26,7 +26,7 @@ export function missingPath(args: Record<string, unknown>, rawError: string): st
  */
 export function diagnoseToolError(call: ToolCall, result: ToolResult): ToolResult {
   // Child errors already have diagnostics. Never let text in logs replace a Script's applied-effects receipt.
-  if (!result.isError || result.disposition === 'denied' || canonicalToolName(call.name) === 'Script') return result;
+  if (!result.isError || result.disposition === 'denied' || result.disposition === 'skipped' || canonicalToolName(call.name) === 'Script') return result;
 
   let args: Record<string, unknown> = {};
   try {

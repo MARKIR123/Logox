@@ -80,6 +80,8 @@ export interface SceneAction {
 }
 
 export interface SceneRow extends Row {
+  /** Non-selectable message margin; targets refer to the actual speaker, never to rendered text. */
+  readonly marginTarget?: import('./message-margin.js').MarginTarget;
   readonly color?: string;
   /** One row of a picture that can be drawn as pixels over its half-block cells (see `terminal/image-graphics.ts`). */
   readonly image?: import('../terminal/image-graphics.js').ImageSlot;
@@ -598,11 +600,9 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const value = lines[line]!;
       const padStr = needPad ? ' '.repeat(Math.max(0, f.innerWidth - stringWidth(value.text))) : '';
       const suffixSegments = needPad ? [f.bg ? {text: padStr, bg: f.bg} : {text: padStr}, ...f.rightSegments] : undefined;
-      // A block's one `Copy` sits on its top rule and only the button lights on hover (`ownHover`): the rule stays quiet. A table has no rules: its rows are one
-      // hover region, and `Copy` is drawn over its top border while that region is hovered.
+      // The copy icon stays fixed. Only its hint borrows border cells; the source and selection never change.
       const copyKey = value.copy?.key ?? value.hoverKey, copyId = copyKey !== undefined ? copyTargetId(id, copyKey) : undefined, copyHovered = copyId !== undefined && hoveredFoldId === copyId;
-      const onBorder = Boolean(value.copy?.hover), shown = Boolean(value.copy) && (!onBorder || copyHovered);
-      const pieces = onBorder && shown ? borderWithCopy(value) : value.pieces;
+      const pieces = value.copy && copyHovered ? borderWithCopy(value) : value.pieces;
       const segments: SceneSegment[] = new Array(f.leftSegments.length + pieces.length + (needPad ? 1 + f.rightSegments.length : 0));
       let k = 0;
       for (let i = 0; i < f.leftSegments.length; i++) segments[k++] = f.leftSegments[i]!;
@@ -625,7 +625,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       ) as unknown as SceneRow;
       if (value.hoverKey !== undefined && copyId) {
         const hover = {foldId: copyId, startCol: gutterCols, endCol: gutterCols + stringWidth(value.text)};
-        if (value.copy && shown) {
+        if (value.copy) {
           const startCol = gutterCols + value.copy.startCol, endCol = gutterCols + value.copy.endCol;
           rows.push(patchRow(row, {hover, hits: [{startCol, endCol, action: {kind: 'copy_text', value: value.copy.text, label: value.copy.label}}], ownHover: true}));
         } else rows.push(patchRow(row, {hover, ownHover: true}));

@@ -47,6 +47,32 @@ function estimated(usage) {
   return values.join(' + ') || '—';
 }
 
+function completed(report, id) {
+  const row = report.rows.find(r => r.id === id);
+  if (!row?.key || report.interruptedAt === id || !Number.isFinite(row.score)) return;
+  if (row.status !== undefined && row.status !== 'completed') return;
+  if (report.fingerprint?.taskKeys && report.fingerprint.taskKeys[id] !== row.key) return;
+  return row;
+}
+
+function checkDelta(old, now) {
+  const keys = Object.keys(old.checks ?? {});
+  if (!keys.length || keys.length !== old.total || keys.length !== now.total ||
+      Object.keys(now.checks ?? {}).length !== keys.length ||
+      keys.some(k => typeof old.checks[k] !== 'boolean' || typeof now.checks[k] !== 'boolean')) {
+    return '检查点不全或不一致，未逐项比较';
+  }
+  const groups = {改善:[], 退步:[], 仍失败:[], 持续通过:[]};
+  for (const k of keys) {
+    const label = old.checks[k] ? (now.checks[k] ? '持续通过' : '退步') : (now.checks[k] ? '改善' : '仍失败');
+    groups[label].push(k);
+  }
+  return Object.entries(groups).map(([label, items]) => {
+    const names = label === '持续通过' ? [] : items.map(k => '`' + k + '`');
+    return [label, items.length, ...names].join(' ');
+  }).join('；');
+}
+
 export function compare(before, after) {
   if (before.format !== 1 || after.format !== 1) throw Error('Unsupported growth report format');
   const lines = ['# 成长对比', ''];
@@ -55,22 +81,24 @@ export function compare(before, after) {
     if (before.fingerprint?.[field] !== after.fingerprint?.[field]) lines.push('运行条件有变化（' + field + '），分差同时包含运行条件的影响。');
   }
   lines.push('', '| 题目 | 前次 | 本次 | 分差 | 请求次数 | 估算费用 |', '|---|---:|---:|---:|---:|---:|');
-  const shared = [];
+  const shared = [], details = [];
   const ids = new Set([...(before.selected ?? []), ...(after.selected ?? []), ...[...before.rows, ...after.rows].map(row => row.id)]);
   for (const id of ids) {
-    const old = before.rows.find(r => r.id === id), now = after.rows.find(r => r.id === id);
-    if (!old?.key || old.key !== now?.key || ![old.score,now.score].every(Number.isFinite)) {
+    const old = completed(before,id), now = completed(after,id);
+    if (!old || old.key !== now?.key) {
       lines.push('| ' + id + ' | — | — | 未共同完成或版本不同 | — | — |');
       continue;
     }
     const pair = field => [old, now].map(r => r.usage[field] ?? '—').join(' → ');
     lines.push('| ' + [id, old.score, now.score, (now.score - old.score).toFixed(2), pair('requests'), [old,now].map(r => estimated(r.usage)).join(' → ')].join(' | ') + ' |');
     shared.push([old.score, now.score]);
+    details.push('- ' + id + '：' + checkDelta(old, now));
   }
   if (before.interruptedAt || after.interruptedAt) lines.push('', '运行中断，只对比已完成的题目。');
   if (!shared.length) throw Error('No completed tasks with a common revision');
   const mean = index => (shared.reduce((sum,pair) => sum + pair[index],0) / shared.length).toFixed(2);
   lines.push('', '同版本共同题目 ' + shared.length + '/' + ids.size + ' 道，等权平均分 ' + mean(0) + ' → ' + mean(1));
+  lines.push('', '## 检查点对照', '', ...details);
   return lines.join('\n');
 }
 

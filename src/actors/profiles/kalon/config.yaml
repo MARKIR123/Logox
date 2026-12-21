@@ -20,13 +20,8 @@ context:
   keep_recent_tools: 0
   reserve_tokens: 32768
   low_watermark_ratio: 0.5
-skills:
-  - ui-ux-pro-max
-  - impeccable
-  - ui-styling
-  - minimalist-ui
-  - high-end-visual-design
-  - design-system
+# Role skills come from the package. This list is for additional grants only.
+skills: []
 automa:
   name: atelier hands
   default_style: scout

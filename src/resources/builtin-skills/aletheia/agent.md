@@ -13,10 +13,10 @@ categories:
 - `inspection/`: Verifying claims with evidence, reviewing diffs, judging tests by mutation, building reproduction harnesses, codebase audits, and visual QA.
 
 ## 2. Dynamic Discovery
-Specialized reconnaissance SOPs reside in categorized subdirectories. Inspect domain contents on-demand via `Glob("skills/aletheia/<category>/*.md")` and `Read` the required SOP directly.
+Use Skill search by topic and load by exact name. The resolved path may be in the package, user library or project.
 
 ## 3. Skill Promotion & Storage
 To internalize new external skills or persist reusable inspection workflows:
-1. Follow the public SOP `skills/public/skill-internalization.md`.
+1. Load the public skill `skill-internalization`.
 2. Write newly internalized skills to the appropriate category directory in either `~/.logox/skills/aletheia/` (user global) or `.logox/skills/aletheia/` (project private).
 3. If introducing an entirely new category, register it under `categories` in this `agent.md`.

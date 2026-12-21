@@ -123,6 +123,60 @@ test('a one-line answer and synopsis are stored separately', async () => {
   } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
 });
 
+test('attached synopsis needs no repair and never enters the report or next request', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-attached-synopsis-'));
+  const requests: ModelRequest[] = [];
+  const text = '你怎么看？' + SYNOPSIS.replaceAll('\n', '');
+  const provider: Provider = {async respond(request) {
+    requests.push(request);
+    return {message: {role: 'assistant', text}, stop: 'complete'};
+  }};
+  const config = await loadConfig(cwd, {provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
+  const app = await production({cwd, sessionId: 's', config, provider, env: {}, authPath: join(cwd, 'auth.json'), resourceOptions: {home: cwd, boundary: cwd}});
+  try {
+    await app.ensemble.dispatch('logox', 'Explain').done;
+    assert.equal(requests.length, 1);
+    const round = await app.journal.lastRound('s', 'logox');
+    assert.equal(round?.summary.report, '你怎么看？');
+    assert.equal(round?.memory?.title, 'Wheel alignment');
+    const rows = buildStageRows(app.store.getSnapshot(), 's', 'logox', 90, {}, null).map(row => row.text).join('\n');
+    assert.match(rows, /你怎么看？/);
+    assert.match(rows, /Synopsis · Wheel alignment/);
+    assert.doesNotMatch(rows, /<synopsis|verified 4 phases/);
+    await app.ensemble.dispatch('logox', 'Continue').done;
+    assert.doesNotMatch(JSON.stringify(requests[1]!.messages), /<synopsis|verified 4 phases/);
+    assert.equal(requests.length, 2);
+  } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
+});
+
+test('restoring an attached synopsis with a later memory-only repair shows just the authoritative fold', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-double-synopsis-'));
+  const config = await loadConfig(cwd, {provider: {model: 'fixture'}}, {}, cwd, cwd);
+  const options = {cwd, sessionId: 's', config, env: {}, authPath: join(cwd, 'auth.json'), resourceOptions: {home: cwd, boundary: cwd}};
+  let app = await production(options);
+  try {
+    const id = {version: 1 as const, sessionId: 's', ownerId: 'logox', activityId: 'task'};
+    await app.journal.append({...id, role: 'user', inputKind: 'human', text: 'Review'});
+    const original = '完成。' + SYNOPSIS.replaceAll('\n', '');
+    await app.journal.append({...id, role: 'assistant', text: original, message: {role: 'assistant', text: original}});
+    const repair = '<synopsis title="Repaired">Final summary</synopsis>';
+    await app.journal.append({...id, role: 'assistant', text: repair, message: {role: 'assistant', text: repair, memoryOnly: true}});
+    await app.journal.finishRecord('s', 'logox', 'task', 'completed');
+    const control = {...id, activityId: 'control'};
+    const example = 'Token<synopsis title="example">literal text';
+    await app.journal.append({...control, role: 'user', inputKind: 'human', text: 'Example'});
+    await app.journal.append({...control, role: 'assistant', text: example, message: {role: 'assistant', text: example}});
+    await app.journal.finishRecord('s', 'logox', 'control', 'completed');
+    await app.close(); app = await production(options);
+    const rows = buildStageRows(app.store.getSnapshot(), 's', 'logox', 90, {}, null).map(row => row.text).join('\n');
+    assert.match(rows, /完成。/);
+    assert.match(rows, /Synopsis · Repaired/);
+    assert.ok(rows.includes(example));
+    assert.doesNotMatch(rows.replace(example, ''), /<synopsis|Wheel alignment|verified 4 phases/);
+    assert.ok((await app.journal.load('s', 'logox')).some(e => e.text === original));
+  } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
+});
+
 test('a companion report delivered to the Director carries the answer without the synopsis', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-synopsis-journal-'));
   try {

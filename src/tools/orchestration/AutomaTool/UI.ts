@@ -42,6 +42,7 @@ function automaTitle(call: ToolCall): string {
     if (typeof title === 'string' && clip(title)) return 'Automa · ' + name + clip(title) + background;
   }
   if (jobs.length > 1) return `Automa · ${jobs.length} jobs` + background;
+  if (Array.isArray(args.results) && args.results.length) return 'Automa · reports ' + args.results.filter(id => typeof id === 'string').join(', ');
   if (Array.isArray(args.wait) && args.wait.length) return 'Automa · wait for ' + args.wait.filter(id => typeof id === 'string').join(', ');
   if (Array.isArray(args.release) && args.release.length) return 'Automa · release';
   if (typeof args.description === 'string' && clip(args.description)) return 'Automa · ' + clip(args.description);

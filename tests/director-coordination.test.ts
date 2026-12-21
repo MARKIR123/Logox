@@ -161,7 +161,7 @@ test('a help request reaches a busy Director with the held reports', {timeout: 1
     e.release.techne.resolve(); await done(e.f, 'techne');
     assert.equal(e.f.deliveries.held('logox').length, 1);
     const kalon = e.f.store.activities.list().find(activity => activity.ownerId === 'kalon')!;
-    await e.f.services.execute({id: 'help', name: 'SendMessage', arguments: JSON.stringify({to: 'logox', message: 'Urgent: the API shape changed.', type: 'ask'})}, {...e.director(), ownerId: 'kalon', activityId: kalon.activityId, rootActivityId: kalon.rootActivityId});
+    await e.f.services.execute({id: 'help', name: 'SendMessage', arguments: JSON.stringify({to: 'logox', message: 'Urgent: the API shape changed.', type: 'ask', about: 'work'})}, {...e.director(), ownerId: 'kalon', activityId: kalon.activityId, rootActivityId: kalon.rootActivityId});
     const incoming = await e.director().drainInbox?.();
     assert.equal(incoming?.length, 1);
     assert.ok(incoming![0]!.text.includes('Urgent: the API shape changed.')); assert.ok(incoming![0]!.text.includes('techne full report.'));
@@ -228,21 +228,19 @@ test('a closing Director does not start another step just for a partial batch', 
   } finally {await e.finish();}
 });
 
-test('a teammate message that wakes a reported companion keeps the batch open until the rework ends', {timeout: 10000}, async () => {
+test('a fresh Actor assignment keeps the batch open until the rework ends', {timeout: 10000}, async () => {
   const e = await ensembleOf({busy: true, tasks: [{ownerId: 'techne', prompt: 'a'}, {ownerId: 'kalon', prompt: 'b'}]});
   try {
     const parent = e.f.ensemble.dispatch('logox', 'start', 'logox', {inputKind: 'human'}); await e.assigned.promise;
     e.release.techne.resolve(); await done(e.f, 'techne');
-    const kalon = e.f.store.activities.list().find(activity => activity.ownerId === 'kalon')!;
-    const sent = await e.f.services.execute({id: 'w', name: 'SendMessage', arguments: JSON.stringify({to: 'techne', message: 'Please adjust.', wake: true})},
-      {...e.director(), ownerId: 'kalon', activityId: kalon.activityId, rootActivityId: kalon.rootActivityId, inputKind: 'director' as const});
+    const sent = await e.f.services.execute({id: 'w', name: 'Actor', arguments: JSON.stringify({tasks: [{ownerId: 'techne', prompt: 'Please adjust.'}]})}, e.director());
     assert.equal(sent.isError, false);
-    assert.equal(e.f.store.activities.list().filter(activity => activity.ownerId === 'techne').length, 2, 'the wake opens a rework activity');
+    assert.equal(e.f.store.activities.list().filter(activity => activity.ownerId === 'techne').length, 2, 'the assignment opens a rework activity');
     e.release.kalon.resolve(); await done(e.f, 'kalon');
     assert.equal(e.f.deliveries.held('logox').length, 2, 'the rework keeps the wake batch open');
     e.rework.resolve(); await waitForSnapshot(e.f.store, snapshot => snapshot.activities.filter(activity => activity.ownerId === 'techne').every(activity => activity.status === 'completed'));
     const batch = await e.director().drainInbox?.();
-    assert.equal(batch?.length, 1); assert.equal(count(batch![0]!.text, '[Event '), 2);
+    assert.equal(batch?.length, 1); assert.equal(count(batch![0]!.text, '[Event '), 3);
     e.parentRelease.resolve(); await parent.done;
   } finally {await e.finish();}
 });
@@ -255,7 +253,7 @@ test('an inform to an idle Director waits in its inbox: no wake, held reports st
     const kalon = e.f.store.activities.list().find(activity => activity.ownerId === 'kalon')!;
     const sent = await e.f.services.execute({id: 'fyi', name: 'SendMessage', arguments: JSON.stringify({to: 'logox', message: 'FYI: renamed the helper.'})},
       {...e.director(), ownerId: 'kalon', activityId: kalon.activityId, rootActivityId: kalon.rootActivityId, inputKind: 'director' as const});
-    assert.equal(sent.isError, false); assert.match(sent.text, /without waking it.*"ask" or wake: true/);
+    assert.equal(sent.isError, false); assert.match(sent.text, /without waking it/);
     await e.f.services.flush();
     assert.equal(e.logoxRuns(), 1, 'an inform never wakes the Director');
     assert.equal(e.f.deliveries.held('logox').length, 1, 'an inform never releases held reports');
@@ -500,7 +498,7 @@ test('explicit assistance reaches a busy Director as a priority event without pr
   const f = await fixture(async (_prompt, context) => {director = context; started.resolve(); await release.promise; context.say('Done.');});
   try {
     const parent = f.ensemble.dispatch('logox', 'active', 'logox', {inputKind: 'human'}); await started.promise;
-    const result = await f.services.execute({id: 'help-1', name: 'SendMessage', arguments: JSON.stringify({to: 'logox', message: 'Need a decision on the shared boundary.', summary: 'Boundary help', type: 'ask'})},
+    const result = await f.services.execute({id: 'help-1', name: 'SendMessage', arguments: JSON.stringify({to: 'logox', message: 'Need a decision on the shared boundary.', summary: 'Boundary help', type: 'ask', about: 'work'})},
       {...director, ownerId: 'techne', activityId: 'direct-child', source: 'direct'});
     assert.equal(result.isError, false);
     assert.ok(f.deliveries.pending('logox', parent.activityId).some(item => item.kind === 'help'));

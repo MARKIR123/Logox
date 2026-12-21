@@ -236,7 +236,7 @@ test('The input accepts after and mode and wait forms models write, and the cont
   assert.equal(automaSchema.safeParse({mode: 'later', jobs: [{brief: 'a', scope: 'exact'}]}).success, false);
   assert.equal((normalizeAutomaInput({jobs: [{brief: 'a'}], mode: 'later'}) as Record<string, unknown>).mode, undefined);
   assert.ok(AUTOMA_DESCRIPTION.includes('- `after` orders jobs: a job starts when the jobs it names (by id `T1`…, `#n` or title) are done, and receives their results. Jobs without `after` run in parallel; a job whose prerequisite does not finish is skipped. Ordered jobs may write the same files.'));
-  assert.ok(AUTOMA_DESCRIPTION.includes('- `mode: "background"` returns at once and delivers each result as a message when it is ready, so you can act on the first findings while the rest run. Use it when early results let you move on; use the default when you need all results together. `{"wait": ["T3"]}` waits for specific background jobs.'));
+  assert.ok(AUTOMA_DESCRIPTION.includes('- `mode: "background"` returns at once and delivers each result as a message when it is ready, so you can act on the first findings while the rest run. Use it when early results let you move on; use the default when you need all results together. `{"wait": ["T3"]}` waits for specific background jobs without repeating delivered text.'));
   const lines = AUTOMA_DESCRIPTION.split('\n'), routing = lines.findIndex(line => line.startsWith('- Jobs without `writes`'));
   assert.ok(lines[routing + 1]!.startsWith('- `after` orders jobs') && lines[routing + 2]!.startsWith('- `mode: "background"`'), 'two bullets after the writes bullets');
 });
@@ -329,6 +329,10 @@ test('Background: wait parks until the named jobs ended, returns their blocks, a
     assert.equal(waited.isError, false, waited.text);
     assert.deepEqual(ids(waited.text), ['T1', 'T2']);
     assert.match(waited.text, /status="done"/);
+    await tools.execute(dispatch({mode: 'background', jobs: [job('slow')]}), principal());
+    const mixed = await tools.execute(dispatch({wait: ['T2', 'T4', 'T1']}), principal());
+    assert.match(mixed.text, /already delivered: T2 \(done\), T1 \(done\)/);
+    assert.deepEqual(ids(mixed.text), ['T4']);
     // Another task of the same actor cannot wait for them.
     assert.match((await tools.execute(dispatch({wait: ['T3']}), principal(undefined, {activityId: 'other-task'}))).text, /Unknown background job: T3/);
     await until(() => mailbox.deliveries.length === 1, 3000, 'the result nobody waited for');

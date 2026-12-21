@@ -38,8 +38,9 @@ test('a direct lookup can use Read alone while the Director still sees the condi
     const first = requests[0]!;
     const plan = first.tools.find(tool => tool.name === 'Plan')!.description;
     assert.match(plan, /Add each new request to the open plan.*even a simple one/);
-    assert.match(plan, /first action for multi-step work, delegation or an explicit user request for a plan/);
-    assert.match(plan, /Otherwise skip Plan entirely:.*use the needed tool and answer/);
+    assert.match(plan, /first action for distinct stages of work, delegation or an explicit user request for a plan/);
+    assert.match(plan, /skip Plan.*short investigation.*several checks/);
+    assert.match(plan, /If distinct stages emerge, plan then/);
     assert.doesNotMatch(first.system + '\n' + plan, /when you start doing work/);
     assert.equal(requests.length, 2);
     const results = requests[1]!.messages.filter(message => message.role === 'tool');

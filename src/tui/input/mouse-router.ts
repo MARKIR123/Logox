@@ -115,6 +115,11 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
     } else if (y > 0 && y < timelineHeight - 1) stopEdgeScroll();
   };
   return (event: SgrMouseEvent) => {
+    if (ctx.echoes?.active) {
+      for (const listener of mouseListeners.current) listener(event);
+      return;
+    }
+    if (ctx.messageActions?.mouse(ctx, event)) return;
     if (theater.pointerCaptured()) {
       if (event.action === 'wheel_up' || event.action === 'wheel_down') {
         scroll(event.action === 'wheel_up' ? -3 : 3, readingHeight);
@@ -134,6 +139,8 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
     const theaterHit = theater.hit(event.x, event.y);
     const underCritter = theaterHit?.kind === 'actor';
     const composerBorder = ctx.inputY - 1, pill = ctx.jumpPill?.();
+    const echoes = ctx.echoes?.control;
+    const overEchoes = echoes && event.y === footerStatusY - 1 && event.x >= echoes.x && event.x < echoes.x + echoes.width;
     const overJump = pill && !theaterHit && event.y === composerBorder && event.x >= pill.x && event.x < pill.x + pill.width;
     if (!underCritter) for (const listener of mouseListeners.current) listener(event);
     else if (event.action === 'move' || event.action === 'drag') for (const listener of mouseListeners.current) listener({...event, x: -1, y: -1});
@@ -343,7 +350,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         hoveredStopRef.current = nextStop;
         setHoveredStop(nextStop);
       }
-      const target = overJump ? JUMP_ID : (demoScene || stage) && event.y < timelineHeight
+      const target = overEchoes ? '__echoes__' : overJump ? JUMP_ID : (demoScene || stage) && event.y < timelineHeight
         ? hoveredCardAt(row, event.x)
         : !underCritter && !demoScene && activity && !expanded && event.y >= readingHeight && event.y < readingHeight + activityHeight && event.x < width
           ? activity.activityId : null;
@@ -365,6 +372,12 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
           presentReading();
         }
         else theater.setFull(!theater.full);
+        return;
+      }
+      if (overEchoes) {
+        hoveredFoldIdRef.current = null;
+        setHoveredFoldId(null);
+        ctx.echoes?.activate();
         return;
       }
       if (overJump) {
@@ -458,6 +471,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         const act = actionAt(clickedRow, event.x);
         const current = viewport(messageRows, timelineHeight, anchors.current[currentView] ?? null);
         const point = contentPoint(messageRows, current.start + event.y, event.x);
+        ctx.echoes?.selected(false);
         contentSelection.current = {anchor: point, focus: point};
         gesture.current = {x: event.x, y: event.y, dragged: false, ...(event.ctrl ? {ctrl: true} : {}), ...(act ? {action: act} : {}), ...(clickedRow ? {row: clickedRow} : {})};
         presentReading();
@@ -508,7 +522,8 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         return;
       }
       const copied = copySelection();
-      if (copied) {exitDeadline.current = 0; if (copyToClipboard(ctx, copied)) flash('Copied selection (excluding rail)', 3500, 'success');}
+      ctx.echoes?.selected(Boolean(copied));
+      if (copied) {exitDeadline.current = 0; if (copyToClipboard(ctx, copied)) flash(ctx.echoes?.available ? 'Copied selection · Alt+Q to quote' : 'Copied selection (excluding rail)', 3500, 'success');}
     }
   };
 }

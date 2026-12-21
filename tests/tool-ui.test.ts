@@ -118,6 +118,8 @@ test('distribution asset build preserves user profiles and skills', async () => 
       await put(join(root, 'src', 'actors', 'profiles', actor, 'compression.md'), 'new bundled focus');
     }
     await put(join(root, 'src', 'resources', 'builtin-skills', 'public', 'agent.md'), 'new bundled skill');
+    const command = join('resources', 'builtin-commands', 'sample.md');
+    await put(join(root, 'src', command), 'new bundled command');
     const toolSignpost = '---\ncategories:\n  custom: Custom inspection tools\n---\n';
     await put(join(root, 'src', 'tools', 'AGENTS.md'), toolSignpost);
     const statusbarPalettes = '{"gruvbox":{},"dracula":{}}';
@@ -157,6 +159,7 @@ test('distribution asset build preserves user profiles and skills', async () => 
     await assert.rejects(readFile(join(root, 'dist', 'src', 'tools', 'bin', 'browser-shot.cmd')), {code: 'ENOENT'});
     await assert.rejects(readFile(join(root, 'dist', 'src', 'tools', 'BrowserShot', 'cli.js')), {code: 'ENOENT'});
     assert.equal(await readFile(join(root, 'dist', 'src', 'actors', 'profiles', 'techne', 'compression.md'), 'utf8'), 'new bundled focus');
+    assert.equal(await readFile(join(root, 'dist', 'src', command), 'utf8'), 'new bundled command');
     assert.equal(await readFile(join(root, 'dist', 'src', 'tools', 'AGENTS.md'), 'utf8'), toolSignpost);
     await assert.rejects(readFile(join(root, 'dist', 'src', 'tools', 'AGENT.md')), {code: 'ENOENT'});
     if (notice !== undefined) assert.equal(await readFile(join(root, 'dist', 'src', 'tui', noticeName), 'utf8'), notice);

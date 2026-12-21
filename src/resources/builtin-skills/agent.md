@@ -21,6 +21,7 @@ skills/
 │       ├── deep-research.md        # Framed questions, primary sources, graded synthesis
 │       └── craft-actor.md          # Recruit a team member with the user (question pages)
 ├── kalon/                          # Kalon frontend design, styles, motion & icons
+│   ├── design-principles.md        # Choose a design, repair or review path and verify in context
 │   ├── craft/
 │   │   ├── design-brief-and-direction.md # Brief, domain materials, one committed direction
 │   │   ├── visual-hierarchy-audit.md # Measured hierarchy, spacing, alignment and contrast fixes
@@ -76,6 +77,12 @@ skills/
 │       ├── security-review.md      # Trust boundaries, sources to sinks, confirmed findings
 │       └── visual-qa.md            # State and viewport matrix in a real browser
 └── public/                         # Public cross-cutting utility SOPs
+    ├── skill-internalization.md     # Create, adapt and verify a skill
+    ├── extend-logox.reference.md    # Current workspace recipes
+    ├── grill.reference.md           # Socratic interview on explicit request
+    ├── team.reference.md            # Complementary roles and models
+    ├── ops/
+    │   └── setup-team.reference.md  # Build or revise model preferences
     └── browser-screenshot.md       # Playwright MCP interaction and screenshot procedure
 ```
 
@@ -85,7 +92,7 @@ skills/
 
 1. **Step 1: Path Navigation**:
    - Identify your role and domain. For example, if Kalon needs colour rules: `skills/kalon/craft/`.
-   - If unsure which file exists in a domain, use `Glob("skills/<role>/**/*")` to list available file signposts.
+   - Use Skill search to discover the files visible to you across package, user and project roots.
 2. **Step 2: On-Demand Read**:
    - Once the target SOP is identified, call `Read` on that specific `.md` file path.
    - Do NOT load multiple unrelated SOPs into context at once.
@@ -97,4 +104,4 @@ skills/
 ## 3. Knowledge Promotion
 
 - **Temporary Quirks & Scratchpad**: When encountering new environment quirks or temporary bash recipes during a task, first record them in the project bulletin board (`.logox/bulletin.md`) or session scratchpad.
-- **Formal Skill Promotion**: Once an operational procedure proves stable and reusable across multiple tasks, distill it into a structured Markdown SOP under `skills/<domain>/<name>.md` to permanently expand the ensemble's library.
+- **Formal Skill Promotion**: Load `skill-internalization` to choose a scope. A local procedure does not become a product default automatically. Product work belongs in the repository, not the installed package or the user's home.

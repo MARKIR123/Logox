@@ -20,7 +20,8 @@ test('owners that may run at the same time and share a path, a directory prefix 
   assert.deepEqual(ownsConflicts([task('kalon', {owns: ['art/pelican*']}), task('techne', {owns: ['art/bike*']})], cwd), []);
   assert.equal(ownsConflicts([task('kalon', {owns: ['art/pe*']}), task('techne', {owns: ['art/pelican*']})], cwd).length, 1);
   assert.deepEqual(ownsConflicts([task('techne', {owns: ['a.ts']}), task('techne', {owns: ['a.ts']})], cwd), [], 'one owner never conflicts with itself');
-  assert.deepEqual(ownsConflicts([task('techne', {owns: ['a.ts'], resumeTask: 'r1'}), task('kalon', {owns: ['a.ts']})], cwd), [], 'a resumed task is not new work');
+  assert.deepEqual(ownsConflicts([task('techne', {owns: ['a.ts'], resumeTask: 'r1'}), task('kalon', {owns: ['a.ts']})], cwd),
+    [{a: 'techne', b: 'kalon', path: 'a.ts'}], 'resumed work can also run concurrently with new work');
 });
 
 test('an after relation in either direction, also through another task of the call, orders the tasks: no conflict', () => {

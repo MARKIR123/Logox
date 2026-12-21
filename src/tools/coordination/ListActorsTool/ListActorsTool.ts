@@ -14,6 +14,7 @@ export interface ActorStatusReport {
   id: string; name: string; status: 'busy' | 'idle'; activityStatus?: ActivityStatus;
   stage?: string; activityId?: string; taskTitle?: string; currentTool?: string; tool_id?: string; toolElapsed?: string;
   queuedCount?: number; ownedFiles?: string[]; batchId?: string; recentFiles?: string[];
+  taskModel?: string; switchedFrom?: string; nextModel?: string;
   recentTools?: ReturnType<typeof toolFacts>['recentTools'];
 }
 const DEFAULT_NAMES: Record<string, string> = {logox: 'Logox', techne: 'Techne', aletheia: 'Aletheia', kalon: 'Kalon'};
@@ -29,6 +30,7 @@ export function rosterFingerprint(actors: readonly ActorStatusReport[]): string 
 
 export function executeListActors(_args: ListActorsArgs, context: {
   caller: string; getSnapshot: () => RuntimeSnapshot; roles?: Record<string, {name: string; title?: string}>;
+  idleModel?: ((actorId: string) => {provider: string; model: string} | undefined) | undefined;
   memo?: ListActorsMemo; now?: () => number;
   /** Reads the Director's deliveries so held-report progress ("Reported 1/3; still running: ...") can be shown. */
   deliveries?: () => readonly Delivery[];
@@ -41,10 +43,14 @@ export function executeListActors(_args: ListActorsArgs, context: {
     const activities = snapshot.activities.filter(activity => activity.ownerId === id);
     const active = activities.findLast(activity => isWorking(activity.status)) ??
       activities.find(activity => isQueuedOrPaused(activity.status));
-    const base = {id, name: context.roles?.[id]?.name ?? DEFAULT_NAMES[id] ?? id};
+    const latest = active ?? activities.at(-1);
+    const model = latest?.taskModel;
+    const base = {id, name: context.roles?.[id]?.name ?? DEFAULT_NAMES[id] ?? id,
+      ...(model ? {taskModel: model.actual.provider + '/' + model.actual.model} : {}),
+      ...(model?.switched ? {switchedFrom: model.initial.provider + '/' + model.initial.model} : {})};
     if (!active) {
-      const latest = activities.at(-1);
-      return {...base, status: 'idle', stage: 'idle', ...(latest ? {
+      const next = context.idleModel?.(id);
+      return {...base, status: 'idle', stage: 'idle', ...(next ? {nextModel: next.provider + '/' + next.model} : {}), ...(latest ? {
         activityStatus: latest.status, activityId: latest.activityId, recentTools: toolFacts(snapshot, latest.activityId).recentTools,
       } : {})};
     }

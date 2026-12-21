@@ -129,7 +129,9 @@ test('provider logout from the page needs a confirmation and can be cancelled', 
   try {
     await app.submit('/providers');
     const open = page(app);
-    await app.surfaces.triggerTabAction(open.id, 'providers', 'logout');
+    const target = open.tabs.find(tab => tab.id === 'providers')?.rows?.find(row => row.kind === 'provider');
+    assert.ok(target?.kind === 'provider');
+    await app.surfaces.triggerTabAction(open.id, 'providers', 'logout:' + target.name);
     const asking = page(app);
     assert.match(asking.confirm?.prompt ?? '', /Log out of provider/);
     await app.surfaces.triggerTabAction(open.id, 'providers', 'cancel_confirm');

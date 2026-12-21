@@ -158,7 +158,8 @@ test('an outage failure carries resume advice and diagnostics, and the Director 
     await task.done;
     await waitFor(() => f.services.deliveries.snapshot().length, count => count === 1);
     const delivery = f.services.deliveries.snapshot()[0]!;
-    assert.match(delivery.text, /Options:\n- resume: Actor\(/);
+    assert.equal(delivery.providerInterruption?.category, 'temporary');
+    assert.doesNotMatch(delivery.text, /- resume:/, 'the durable observation must not cache a recovery menu');
     assert.match(delivery.text, /antigravity · gemini-3.8-flash-high · HTTP 503 · request req_42 · 4 attempts/);
     assert.equal(f.services.outageWaiting, true);
     assert.equal(directorRuns(f).length, 0, 'no immediate wake on the dead provider');

@@ -11,10 +11,10 @@ categories:
 - `workflows/`: Orchestration protocols for feature assembly, root-cause diagnosis, safe codebase refactoring, and multi-source research.
 
 ## 2. Dynamic Discovery
-Specialized workflow SOPs reside in categorized subdirectories. Inspect workflow contents on-demand via `Glob("skills/logox/<category>/*.md")` and `Read` the required SOP directly.
+Use Skill search by topic and load by exact name. The resolved path may be in the package, user library or project.
 
 ## 3. Skill Promotion & Storage
 To internalize new external skills or persist reusable coordination workflows:
-1. Follow the public SOP `skills/public/skill-internalization.md`.
+1. Load the public skill `skill-internalization`.
 2. Write newly internalized skills to the appropriate category directory in either `~/.logox/skills/logox/` (user global) or `.logox/skills/logox/` (project private).
 3. If introducing an entirely new category, register it under `categories` in this `agent.md`.

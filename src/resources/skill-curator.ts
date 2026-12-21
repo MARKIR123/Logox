@@ -2,12 +2,11 @@
  * The skill curator: skills nobody uses for a long time are moved out of the way instead of crowding the prompt, and are never deleted.
  * Idle time counts active days (days with a session, `SkillUsage.recordDay`), not calendar days: after `STALE_ACTIVE_DAYS` without a use a
  * skill is stale (shown as such in `/skills` only), after `ARCHIVE_ACTIVE_DAYS` it moves to `<skill root>/.archive/<same relative path>`.
- * A skill that was never used starts its clock the day it is first seen; `pinned: true` in the frontmatter exempts a skill. Built-in skills
- * are archived through their seeded copy in the user root, and seeding skips what is archived (`manager.ts:ensureUserSkillsSeeded`).
+ * A skill that was never used starts its clock the day it is first seen; pinned and package-owned skills are exempt.
  */
 import {relative, isAbsolute} from 'node:path';
 import type {Resources, SkillResource} from './manager.js';
-import {archiveSkillFile, restoreSkillFile, splitArchived} from './skill-archive.js';
+import {archiveSkillFile, moveSkillScope, PERSONAL_FOLDERS, restoreSkillFile, SHARED_FOLDER, splitArchived} from './skill-archive.js';
 import {activeDaysSince, dayOf, type SkillScope, type SkillUsage} from './skill-usage.js';
 
 /** Active days without a use before a skill is marked stale. */
@@ -43,12 +42,26 @@ const later = (a: string | undefined, b: string | undefined) => a === undefined 
 export class SkillCurator {
   private readonly now: () => number;
   private staleNames: ReadonlySet<string> = new Set();
+  /** `<scope>:<name>` of the skills the person retired, as of the last run, retire or restore. */
+  private retiredKeys: ReadonlySet<string> = new Set();
   /** Called after every restore; the application turns the pin suggestion into a notice. */
   onRestored: ((info: SkillRestored) => void) | undefined;
   constructor(private readonly options: SkillCuratorOptions) {this.now = options.now ?? Date.now;}
 
   /** Skills marked stale as of the last run (and still live): shown in `/skills`, nowhere else. */
   stale(): ReadonlySet<string> {return this.staleNames;}
+
+  /** True when the person retired this archived skill in `/skills`: only an explicit restore brings it back. */
+  isRetired(scope: SkillScope, name: string): boolean {return this.retiredKeys.has(scope + ':' + name);}
+  private noteRetired(scope: SkillScope, name: string, retired: boolean): void {
+    const next = new Set(this.retiredKeys);
+    if (retired) next.add(scope + ':' + name); else next.delete(scope + ':' + name);
+    this.retiredKeys = next;
+  }
+  private async scopeOf(path: string): Promise<{readonly scope: SkillScope; readonly root: string} | undefined> {
+    const roots = await this.options.usage.roots();
+    return inside(roots.user, path) ? {scope: 'user', root: roots.user} : inside(roots.project, path) ? {scope: 'project', root: roots.project} : undefined;
+  }
 
   /** Archived skills as of the last reload, minus those restored since. */
   archived(): readonly SkillResource[] {return this.options.resources.archived();}
@@ -91,6 +104,8 @@ export class SkillCurator {
       }
     }
     this.staleNames = new Set(stale);
+    this.retiredKeys = new Set((['user', 'project'] as const).flatMap(scope =>
+      Object.entries(stored.archive[scope]).filter(([, record]) => record.retiredAt !== undefined).map(([name]) => scope + ':' + name)));
     if (archived.length) await resources.reload();
     return Object.freeze({archived, stale, seen: [...seen.user, ...seen.project], failed});
   }
@@ -115,10 +130,50 @@ export class SkillCurator {
   }
 
   /**
+   * The person retires a live skill in `/skills`: it moves into `<root>/.archive/` like an idle one, and its record carries `retiredAt`, so
+   * neither the Skill tool nor `/<name>` restores it; only `restore(name, {explicit: true})` does. `path` names the exact skill file.
+   */
+  async retire(name: string, path: string): Promise<{readonly name: string; readonly scope: SkillScope; readonly path: string}> {
+    const {usage, resources} = this.options;
+    const wanted = name.trim().toLowerCase();
+    // `liveSkills`, not the load's snapshot: a skill restored this session is live and manageable at once.
+    const live = resources.liveSkills().find(item => item.name === wanted);
+    if (!live || relative(live.path, path) !== '') throw new Error('No live skill named ' + name + ' at ' + path);
+    const where = await this.scopeOf(path);
+    if (!where) throw new Error('Only user and project skills can be retired; built-in skills stay');
+    const archivedPath = await archiveSkillFile(where.root, path);
+    const at = this.now();
+    await usage.update(where.scope, current => ({...current, archive: {...current.archive,
+      [wanted]: {archivedAt: at, restores: current.archive[wanted]?.restores ?? 0, retiredAt: at}}}));
+    this.noteRetired(where.scope, wanted, true);
+    await resources.reload();
+    return {name: wanted, scope: where.scope, path: archivedPath};
+  }
+
+  /**
+   * Moves a live project skill between one actor's folder and `public/` (`to` is `public` to share it with every actor, or the actor ID to
+   * make it that actor's own again). Only the project skill root takes part: user and built-in skills, skills whose frontmatter names
+   * `actors:`, links and existing targets are refused (`moveSkillScope`). Reloads resources so every actor sees the change at once.
+   */
+  async move(name: string, path: string, to: string): Promise<{readonly name: string; readonly path: string}> {
+    const {usage, resources} = this.options;
+    const wanted = name.trim().toLowerCase();
+    if (to !== SHARED_FOLDER && !PERSONAL_FOLDERS.includes(to)) throw new Error('Skills can only be personal to logox, kalon, techne or aletheia');
+    // `liveSkills`, not the load's snapshot: a skill restored this session is live and manageable at once.
+    const live = resources.liveSkills().find(item => item.name === wanted);
+    if (!live || relative(live.path, path) !== '') throw new Error('No live skill named ' + name + ' at ' + path);
+    const roots = await usage.roots();
+    if (!inside(roots.project, path)) throw new Error('Only project skills can be shared or made personal; user and built-in skills stay where they are');
+    const moved = await moveSkillScope(roots.project, path, to);
+    await resources.reload();
+    return {name: wanted, path: moved};
+  }
+
+  /**
    * Moves an archived skill back, resets its idle clock and counts the restore. The skill is usable at once; the prompt lists it again
    * after the next reload. Throws when no such archived skill exists or something already stands at its place.
    */
-  async restore(name: string): Promise<SkillResource> {
+  async restore(name: string, options: {readonly explicit?: boolean} = {}): Promise<SkillResource> {
     const {usage, resources} = this.options;
     const wanted = name.trim().toLowerCase();
     const found = resources.archived().find(item => item.name === wanted);
@@ -126,6 +181,11 @@ export class SkillCurator {
     if (resources.snapshot().skills.some(item => item.name === wanted)) throw new Error('A live skill named ' + wanted + ' already exists');
     const root = splitArchived(found.path)?.root, roots = await usage.roots();
     const scope: SkillScope = root !== undefined && relative(roots.user, root) === '' ? 'user' : 'project';
+    // A retired skill stays retired until the person restores it in `/skills`: a Skill load or `/<name>` never brings it back.
+    if (!options.explicit) {
+      const record = (await usage.usage()).archive[scope][wanted];
+      if (record?.retiredAt !== undefined || this.isRetired(scope, wanted)) throw new RetiredSkillError(wanted);
+    }
     const path = await restoreSkillFile(found.path);
     const restored: SkillResource = Object.freeze({...found, path});
     let restores = 0;
@@ -134,9 +194,15 @@ export class SkillCurator {
       restores = (current.archive[wanted]?.restores ?? 0) + 1;
       return {...current, seen: {...current.seen, [wanted]: day}, archive: {...current.archive, [wanted]: {restores}}};
     });
+    this.noteRetired(scope, wanted, false);
     resources.adopt(restored);
     const info: SkillRestored = {skill: restored, restores, pinSuggested: restores >= PIN_SUGGESTION_RESTORES};
     try {this.onRestored?.(info);} catch {}
     return restored;
   }
+}
+
+/** Raised when something other than the person's explicit `/skills` restore tries to bring back a skill they retired. */
+export class RetiredSkillError extends Error {
+  constructor(readonly skill: string) {super('Skill ' + skill + ' is retired; restore it from /skills');}
 }

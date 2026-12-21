@@ -13,7 +13,7 @@ import type {ModelRequest, ModelTurn, Provider, ToolCall} from '../src/runtime/m
 import {Journal} from '../src/store/journal.js';
 import {Tools, toolDefinitions} from '../src/tools/index.js';
 import {READ_UNCHANGED_NOTE} from '../src/tools/ReadTool/prompt.js';
-import {LOOP_REPORT_NOTE, REPEATED_FAILURE_NOTE} from '../src/prompts/runtime/recovery.js';
+import {REPEATED_FAILURE_NOTE} from '../src/prompts/runtime/recovery.js';
 
 const CWD = process.platform === 'win32' ? 'C:\\work' : '/work';
 const call = (name: string, args: object, id = 'c'): ToolCall => ({id, name, arguments: JSON.stringify(args)});
@@ -56,14 +56,26 @@ test('identical calls escalate only at 3, 5 and 8 and reach the stop limit at 12
     return note;
   });
   assert.deepEqual(notes.flatMap((note, index) => note ? [index + 1] : []), [3, 5, 8]);
-  assert.equal(notes[2], `You called Grep ${LOOP_STREAK} times in a row with identical arguments and got the same result. Do not repeat it: change the arguments, use another tool, or report what you have.`);
-  assert.match(notes[4]!, /Grep.*5 times.*"pattern":"a".*not making progress/);
-  assert.equal(notes[7], LOOP_REPORT_NOTE);
+  assert.match(notes[2]!, new RegExp(`Grep.*${LOOP_STREAK} times.*same arguments.*same text`));
+  assert.match(notes[4]!, /Grep.*5 times.*check/i);
+  assert.match(notes[7]!, /8 times/);
   // Key order and spacing of the arguments do not matter; a new streak may remind again.
   assert.equal(guard.loopNote({id: 'x', name: 'grep', arguments: '{"path": "src",  "pattern": "a"}'}, ok('same'), false), undefined, 'still the old streak');
   guard.loopNote(call('Glob', {pattern: '*'}), ok('g'), false);
   const again = [guard.loopNote(grep, ok('same'), false), guard.loopNote(grep, ok('same'), false), guard.loopNote(grep, ok('same'), false)];
   assert.ok(again[2], 'a streak after a different call is a new streak');
+});
+
+test('identical receipts cannot establish whether a script advanced its work', () => {
+  const guard = new RepeatGuard(CWD);
+  const script = call('Script', {code: 'await advancePrivateBatch(); return "ok";'});
+  const unattended = new RepeatGuard(CWD, true);
+  const warnings = Array.from({length: 8}, () => unattended.loopNote(script, ok('ok'), false));
+  assert.match(warnings[7]!, /8 times.*stops at 12/);
+  const notes = Array.from({length: 12}, () => guard.loopNote(script, ok('ok'), false)).filter(Boolean).join('\n');
+  assert.match(notes, /Script.*same text/);
+  assert.doesNotMatch(notes, /advancePrivateBatch|not making progress|do not repeat|stop calling tools/i);
+  assert.equal(guard.atStopLimit, true);
 });
 
 test('paging arguments, new input and successful file operations reset the repeat streak', () => {
@@ -186,9 +198,10 @@ test('interactive repeat notices are part of results and do not force-stop the r
     assert.equal(f.status, 'completed');
     assert.equal(f.requests.length, 14);
     const results = f.requests.at(-1)!.messages.flatMap(message => message.role === 'tool' ? [message.text] : []);
-    assert.match(results[2]!, /You called Glob 3 times in a row/);
-    assert.match(results[4]!, /not making progress/);
-    assert.match(results[7]!, /Stop calling tools in your next reply/);
+    assert.match(results[2]!, /Glob.*3 times in a row/);
+    assert.match(results[4]!, /Glob.*5 times/);
+    assert.match(results[7]!, /8 times/);
+    assert.doesNotMatch(results.join('\n'), /not making progress|stop calling tools|do not repeat|stops at 12/i);
   } finally {await f.cleanup();}
 });
 
@@ -199,7 +212,12 @@ test('a user message received between tool batches restarts the repeat streak', 
   });
   try {
     assert.equal(f.status, 'completed');
-    const results = f.requests.at(-1)!.messages.flatMap(message => message.role === 'tool' ? [message.text] : []);
-    assert.deepEqual(results.flatMap((text, index) => text.includes('You called Glob') ? [index + 1] : []), [5]);
+    // g2 was superseded before dispatch. Its receipt accompanies the Steer once,
+    // so offsets in a later request no longer identify the original calls.
+    const receipt = f.requests[2]!.messages.find(m => m.role === 'tool' && m.callId === 'g2');
+    assert.match(receipt?.text ?? '', /Not dispatched: the user sent a Steer/);
+    const results = f.requests.at(-1)!.messages.filter(message => message.role === 'tool');
+    assert.deepEqual(results.map(m => m.callId), ['g1', 'g3', 'g4', 'g5']);
+    assert.deepEqual(results.filter(m => m.text.includes('You called Glob')).map(m => m.callId), ['g5']);
   } finally {await f.cleanup();}
 });

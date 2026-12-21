@@ -22,7 +22,7 @@ function recipient(call: ToolCall) {
 
 /** The kind of message as the row's first word: `Inform`, `Ask`, `Reply`, `Withdraw`, or `Broadcast` to everyone. */
 function kindWord(args: Record<string, unknown>, all: boolean): string {
-  if (args.type === 'ask') return 'Ask';
+  if (args.type === 'ask') return args.about === 'work' ? 'Ask about work' : 'Ask';
   if (args.type === 'reply') return 'Reply';
   if (args.type === 'withdraw') return 'Withdraw';
   return all ? 'Broadcast' : 'Inform';

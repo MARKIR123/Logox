@@ -14,7 +14,7 @@ import {workbenchFixture} from './workbench-fixture.js';
 import {SkillUsage} from '../src/resources/skill-usage.js';
 import {DIRECTOR_ID as ownerId} from '../src/runtime/director-id.js';
 import {programDigest, ProgramVerifications} from '../src/store/program-usage.js';
-import {readTelemetrySummary, refreshTelemetrySummary, type TelemetryOptions} from '../src/store/telemetry-cache.js';
+import {previousWeekSummary, readTelemetrySummary, refreshTelemetrySummary, type TelemetryOptions} from '../src/store/telemetry-cache.js';
 
 const sessionId = 's1', time = Date.parse('2026-06-01T02:00:00Z');
 const call = {id: 'x', name: 'Read', arguments: '{"file_path":"secret.txt"}'};
@@ -33,6 +33,35 @@ async function project(t: test.TestContext) {
   t.after(async () => {await refreshTelemetrySummary(options); await rm(home, {recursive: true, force: true});});
   return {home, dataDir, state, sessions, dir, options, ledger: join(dir, 'director.jsonl'), cache: join(dir, 'telemetry.json')};
 }
+
+test('windowed actor tools compare complete UTC weeks and bound trace metadata without persisting receipts', async t => {
+  const {options, ledger, cache} = await project(t);
+  const week = {...options, window: {label: '7d' as const}};
+  const day = 86_400_000;
+  const old = {...tool, time: time - 7 * day, step: {...tool.step, state: 'failed', disposition: 'timeout'}};
+  await writeFile(ledger, line(old) + Array.from({length: 12}, (_, i) => line({...tool, time: time - i})).join(''));
+  const now = await refreshTelemetrySummary(week);
+  const current = now.actors[ownerId]!.tools!['tool:Read']!;
+  const prior = previousWeekSummary(now)!;
+  assert.equal(current.topLevelNonScriptCalls, 12);
+  assert.deepEqual(current.recent?.map(t => t.time), [0, 1, 2, 3, 4, 5].map(i => time - i));
+  assert.equal(current.outcomes.timeout, 0);
+  assert.equal(prior.actors[ownerId]?.tools?.['tool:Read']?.outcomes.timeout, 1);
+  assert.equal(prior.assets.tools['tool:Read']?.resultTokens?.samples, 1);
+  assert.equal(current.daily?.length, 1);
+  assert.equal(now.actors[ownerId]?.daily?.length, 1);
+  assert.equal(now.daily?.length, 2);
+  const raw = await readFile(cache, 'utf8');
+  assert.doesNotMatch(raw, /private text|secret.txt|file_path/);
+  const loaded = await refreshTelemetrySummary(week);
+  assert.deepEqual(loaded, now);
+  assert.deepEqual(previousWeekSummary(loaded), prior);
+  assert.equal(previousWeekSummary(await refreshTelemetrySummary(options)), undefined);
+  await appendFile(ledger, line({...tool, time: undefined}));
+  const unknown = await refreshTelemetrySummary(week);
+  assert.equal(previousWeekSummary(unknown), undefined);
+  assert.ok(unknown.coverage.missingFields.includes('time'));
+});
 
 test('telemetry snapshot eviction retains recently used entries', async t => {
   const {options} = await project(t), jobs = new Set<Promise<unknown>>();
@@ -60,7 +89,7 @@ test('switching KPI windows reuses all cached UTC days without writing the calen
   const all = await refreshTelemetrySummary({...options, window: {label: 'all'}});
   assert.deepEqual(all.daily, [120, 12, 0].map(offset => ({day: today - offset, calls: 1, tokens: 0, sessions: 1})));
   const saved = await snapshot(), raw = await readFile(cache, 'utf8');
-  assert.equal(JSON.parse(raw).schemaVersion, 2);
+  assert.equal(JSON.parse(raw).schemaVersion, 3);
   assert.doesNotMatch(raw, /"daily"/);
   for (const label of ['7d', '30d', 'all'] as const) {
     const view = await refreshTelemetrySummary({...options, window: {label}});

@@ -26,6 +26,12 @@ export const deliverySchema = z.strictObject({
   notice: runtimeNoticeSchema.optional(),
   /** What a report is about, for the mailbox row and the Director's report block: the task title and the plan node it carries out (absent on other kinds). */
   title: z.string().optional(), planNode: z.string().optional(),
+  /** Observed at handoff, not a live availability verdict. Project the options only when the Director reads the failure. */
+  providerInterruption: z.strictObject({
+    category: z.enum(['quota', 'temporary', 'authentication', 'model_missing']),
+    resetAt: z.number().positive().max(8640000000000000).optional(),
+    paused: z.array(z.string()).optional(),
+  }).optional(),
   successorId: z.string().optional(), recoveryGrantActivityId: z.string().optional(),
   /** Ordinal of the drain that delivered it (milliseconds, strictly increasing per drain): items delivered together share it, a later drain has a larger one. */
   deliveredAt: z.number().optional(),

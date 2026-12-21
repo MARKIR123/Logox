@@ -2,12 +2,14 @@ import {z} from 'zod';
 import {parseSynopsis} from './synopsis.js';
 import type {ModelMessage} from '../runtime/messages.js';
 import type {RoundStatus} from './contracts.js';
-import {truncateToTokens} from './budget.js';
+import {estimateText, truncateToTokens} from './budget.js';
 import {canonicalToolName} from '../tools/types.js';
 
 /** Estimated-token caps (`budget.ts:estimateText`) on a round's memory; over-long values are truncated, never rejected. */
 export const ROUND_TITLE_TOKENS = 30;
-export const ROUND_SUMMARY_TOKENS = 200;
+export const ROUND_SUMMARY_TOKENS = 500;
+// Mechanical fallbacks quote arbitrary tool output, not a model-written handoff.
+const RUNTIME_SUMMARY_TOKENS = 200;
 
 export const roundMemorySchema = z.strictObject({
   title: z.string().min(1),
@@ -33,13 +35,17 @@ export interface PlanDigestInput {
 }
 /** Estimated-token cap of one plan digest line. */
 export const PLAN_DIGEST_TOKENS = 200;
-/** One line for a whole ended plan segment shown before its round index lines: plan id, title, final status, and each top-level node with its end state and at most its first evidence item. */
-export function formatPlanDigest(plan: PlanDigestInput): string {
+/** One header before the round indexes. A verified path can replace an all-accepted checklist, never exceptions. */
+export function formatPlanDigest(plan: PlanDigestInput, evidencePath?: string): string {
   const nodes = plan.nodes.filter(node => !node.id.includes('.')).map(node => {
     const state = node.accepted ? 'accepted' : node.abandoned ? 'abandoned' : 'open', evidence = node.accepted?.evidence[0];
     return `${node.id} ${truncateToTokens(field(node.title), 20)} (${state}${evidence ? ': ' + truncateToTokens(field(evidence), 25) : ''})`;
   });
-  return truncateToTokens(`Plan ${field(plan.id)} "${truncateToTokens(field(plan.title), 30)}" ${field(plan.status)}${nodes.length ? ': ' + nodes.join('; ') : ''}`, PLAN_DIGEST_TOKENS);
+  const header = `Plan ${field(plan.id)} "${truncateToTokens(field(plan.title), 30)}" ${field(plan.status)}`;
+  const full = truncateToTokens(header + (nodes.length ? ': ' + nodes.join('; ') : ''), PLAN_DIGEST_TOKENS);
+  if (!evidencePath || plan.status !== 'closed' || plan.nodes.some(node => node.abandoned || !node.accepted)) return full;
+  const ref = `${header} · ${evidencePath}`;
+  return estimateText(ref) < estimateText(full) ? ref : full;
 }
 
 /** The bracket marker that opens a runtime-written summary: stopped by user or Director, failed, completed without a synopsis, or a teammate-started activity that was no round of its own. */
@@ -81,7 +87,7 @@ export function ledgerFacts(messages: readonly ModelMessage[]): {files: string[]
 }
 
 /** A summary the runtime writes from the round's ledger entries: changed files, the last Shell command with its exit status, and for a completed round the opening of the delivered answer. A completed `reply` is marked `[reply]` instead of `[runtime]`. */
-export function runtimeRoundSummary(messages: readonly ModelMessage[], status: RoundStatus, reply = false): string {
+export function runtimeRoundSummary(messages: readonly ModelMessage[], status: RoundStatus | 'unknown', reply = false): string {
   const kind = reply && status === 'completed' ? 'reply' : status;
   const {files, commands} = ledgerFacts(messages);
   const command = commands.at(-1);
@@ -90,10 +96,30 @@ export function runtimeRoundSummary(messages: readonly ModelMessage[], status: R
     command ? `Last command "${command.text}" exit ${command.exit}.` : '',
   ].filter(Boolean);
   // A round that completed without a model summary still delivered an answer: its opening is the closest thing to the model's own conclusion.
-  const answer = kind === 'completed' ? messages.findLast(message => message.role === 'assistant' && !message.contextExcluded && !message.memoryOnly &&
+  const answer = kind === 'completed' || kind === 'unknown' ? messages.findLast(message => message.role === 'assistant' && !message.contextExcluded && !message.memoryOnly &&
     !message.textToolCall && message.text.trim()) : undefined;
-  if (answer) facts.push('Answer began: ' + answer.text.replace(/\s+/g, ' ').trim());
-  return truncateToTokens(ROUND_MARKERS[kind] + ' ' + (facts.length ? facts.join(' ') : MARKER_PHRASES[kind]), ROUND_SUMMARY_TOKENS);
+  const opening = answer && parseSynopsis(answer.text).answer.trim();
+  if (opening) facts.push('Answer began: ' + opening.replace(/\s+/g, ' '));
+  if (kind === 'unknown') return truncateToTokens(ROUND_MARKERS.completed + ' Outcome unknown (no matching round record). ' + facts.join(' '), RUNTIME_SUMMARY_TOKENS);
+  return truncateToTokens(ROUND_MARKERS[kind] + ' ' + (facts.length ? facts.join(' ') : MARKER_PHRASES[kind]), RUNTIME_SUMMARY_TOKENS);
+}
+
+/** Keep a short closing qualification intact. An arbitrary suffix could omit a negation. */
+function synopsisExcerpt(raw: string): string {
+  const text = raw.trim();
+  if (estimateText(text) <= ROUND_SUMMARY_TOKENS) return text;
+  // Search only the tail that can fit in half the budget (at most four UTF-16 units per token).
+  const last = text.slice(-2 * ROUND_SUMMARY_TOKENS);
+  for (const match of last.matchAll(/[。！？]+[」』”]?|[.!?]+[”"]?(?=\s)|\n/g)) {
+    const boundary = text.length - last.length + match.index + match[0].length;
+    if (boundary === text.length) break;
+    const tail = ' […] ' + text.slice(boundary).trim();
+    const room = ROUND_SUMMARY_TOKENS - estimateText(tail);
+    if (room >= ROUND_SUMMARY_TOKENS / 2) {
+      return truncateToTokens(text.slice(0, boundary), room).replace(/…$/, '').trimEnd() + tail;
+    }
+  }
+  return truncateToTokens(text, ROUND_SUMMARY_TOKENS);
 }
 
 /** The round memory a `<synopsis>` ending this reply carries, capped; a missing title takes `fallbackTitle`, then `Round`. */
@@ -101,7 +127,7 @@ export function synopsisRoundMemory(text: string, fallbackTitle = ''): RoundMemo
   const {synopsis} = parseSynopsis(text);
   if (!synopsis) return undefined;
   const title = synopsis.title.trim() || fallbackTitle.trim() || 'Round';
-  return {title: truncateToTokens(title, ROUND_TITLE_TOKENS), summary: truncateToTokens(synopsis.summary, ROUND_SUMMARY_TOKENS), source: 'model'};
+  return {title: truncateToTokens(title, ROUND_TITLE_TOKENS), summary: synopsisExcerpt(synopsis.summary), source: 'model'};
 }
 
 /** Assistant text without a synopsis ending it: the block repeats the round, so no later request carries it. A reply left with nothing is dropped. */

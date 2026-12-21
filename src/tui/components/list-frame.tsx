@@ -1,5 +1,6 @@
 import type {ReactNode} from 'react';
 import {Box, Text} from 'ink';
+import {HintText} from './key-hints.js';
 import {palette} from '../appearance/theme.js';
 import {safeText, clipLine} from '../terminal/text.js';
 import {useAccent, useMouse} from '../terminal/mouse.js';
@@ -37,6 +38,6 @@ export function ListFrame({title, columns, rows, footer, y = 0, onRowPick, onWhe
   return <Box flexDirection="column" width={width}>
     <Text wrap="truncate">{ruleRow({width, color: palette.line, title: [{text: safeText(title), color: accent}]}).segments.map((part, at) => <Text key={at} color={part.color} bold={part.bold === true}>{part.text}</Text>)}</Text>
     {rows.map((row, index) => <Box key={index} paddingLeft={inset} paddingRight={inset} width={width}><Text wrap="truncate">{row}</Text></Box>)}
-    {footer && <Text color={palette.muted} wrap="truncate">{' '.repeat(inset)}{clipLine(safeText(footer), Math.max(0, width - inset * 2))}</Text>}
+    {footer && <Box height={1} paddingLeft={inset}><HintText text={clipLine(safeText(footer), Math.max(0, width - inset * 2))}/></Box>}
   </Box>;
 }

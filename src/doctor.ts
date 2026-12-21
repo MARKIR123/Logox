@@ -94,19 +94,19 @@ export async function runDoctorChecks(cwd = process.cwd(), home = homedir()): Pr
 
   // 1. Node.js version
   const nodeVersion = process.version;
-  const major = parseInt(nodeVersion.slice(1).split('.')[0] ?? '0', 10);
-  if (major >= 22) {
+  const [major = 0, minor = 0] = process.versions.node.split('.').map(Number);
+  if (major > 22 || (major === 22 && minor >= 19)) {
     checks.push({
       name: 'Node.js Runtime',
       status: 'pass',
-      message: `${nodeVersion} (>= 22.0.0 supported)`,
+      message: `${nodeVersion} (>= 22.19.0 supported)`,
     });
   } else {
     checks.push({
       name: 'Node.js Runtime',
       status: 'fail',
-      message: `${nodeVersion} is below the required Node.js 22+`,
-      detail: 'Please upgrade Node.js to v22 LTS or v24.',
+      message: `${nodeVersion} is below the required Node.js 22.19.0`,
+      detail: 'Please upgrade to Node.js 22.19.0 or later.',
     });
   }
 

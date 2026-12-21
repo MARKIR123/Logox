@@ -12,7 +12,7 @@ import type {ReadNotice} from '../src/runtime/notices.js';
 import type {AnamnesisData} from '../src/runtime/anamnesis-view.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {anamnesisLayout, initialAnamnesisState, stepAnamnesis} from '../src/tui/panels/anamnesis-layout.js';
-import {roundedCard, roundedGroupCard} from '../src/tui/panels/card-frame.js';
+import {groupSection, roundedCard} from '../src/tui/panels/card-frame.js';
 
 const priceConfig = {
   models: {
@@ -184,10 +184,8 @@ test('Overview tab renders four rounded group cards and clicking a figure opens 
   assert.equal(state.tab, 'overview', 'Overview is the first and default tab');
   const plan = anamnesisLayout({data, state, width: 82, height: 34, y: 0, pointer: null, hoverColor: palette.accent});
   const rendered = plan.rows.map(r => r.map(s => s.text).join('')).join('\n');
-  assert.match(rendered, /╭─ Library ─+╮/);
-  assert.match(rendered, /╭─ Activity ─+╮/);
-  assert.match(rendered, /╭─ Use ─+╮/);
-  assert.match(rendered, /╭─ Cost ─+╮/);
+  for (const title of ['Library', 'Activity', 'Use', 'Cost']) assert.match(rendered, new RegExp('^ *' + title + ' *$', 'm'), title + ' is an unboxed heading');
+  assert.doesNotMatch(rendered, /[╭╮╰╯│]/, 'Overview sections draw no box');
   assert.match(rendered, /2 session · 5 project/);
   assert.match(rendered, /4 uses · 2 sessions/);
   assert.match(rendered, /12\.4k tok · \$0\.0042 \(3\.4% of session\)/);
@@ -225,7 +223,7 @@ test('Overview tab renders four rounded group cards and clicking a figure opens 
   assert.deepEqual(opened.effect, {kind: 'markRead', itemKind: 'skill', id: 'run-fast'});
 });
 
-test('selection on cards follows the pickers: border, cursor and title in accent, NEW! in anamnesis colour, never a background', () => {
+test('selection on cards follows the pickers: border, cursor and title in accent, NEW! in anamnesis colour, never a background; overview sections are unboxed', () => {
   const card = roundedCard({width: 40, title: 'run-fast', description: 'Run one test file', meta: 'techne · project', selected: true, unread: true});
   assert.ok(card.flat().every(seg => !('bg' in seg) || seg.bg === undefined), 'no cell of a selected card has a background');
   assert.equal(card[0]![0]!.color, palette.accent, 'selected+unread top border uses accent');
@@ -234,14 +232,16 @@ test('selection on cards follows the pickers: border, cursor and title in accent
   const title = card[1]!;
   assert.ok(title.some(seg => seg.text === '❯ ' && seg.color === palette.accent));
   assert.ok(title.some(seg => seg.text.startsWith('run-fast') && seg.color === palette.accent));
-  const selectedGroup = roundedGroupCard({width: 40, title: 'Library', rows: [{label: 'Memories', value: '3', selected: true, interactive: true}, {label: 'Skills', value: '2'}]});
-  assert.ok(selectedGroup.flat().every(seg => !('bg' in seg) || seg.bg === undefined), 'no cell of a group card has a background');
-  assert.equal(selectedGroup[0]![0]!.color, palette.accent, 'selected group card top border uses accent');
-  assert.equal(selectedGroup[1]![0]!.color, palette.accent, 'selected group card side border uses accent');
-  assert.equal(selectedGroup.at(-1)![0]!.color, palette.accent, 'selected group card bottom border uses accent');
+  const selectedGroup = groupSection({width: 100, title: 'Library', rows: [{label: 'Memories', value: '3', selected: true, interactive: true}, {label: 'Skills', value: '0', tone: 'muted'}]});
+  assert.ok(selectedGroup.flat().every(seg => !('bg' in seg) || seg.bg === undefined), 'no cell of a section has a background');
+  assert.equal(selectedGroup.length, 4, 'heading, two entries and a blank closing row');
+  assert.ok(selectedGroup[0]!.some(seg => seg.text === 'Library' && seg.color === palette.strong && seg.bold), 'heading is a bold strong label');
   assert.ok(selectedGroup[1]!.some(seg => seg.text === '❯ ' && seg.color === palette.accent));
-  const plainGroup = roundedGroupCard({width: 40, title: 'Cost', rows: [{label: 'Total', value: '$0.00'}]});
-  assert.equal(plainGroup[0]![0]!.color, palette.borderMuted, 'unselected group card border uses borderMuted');
+  assert.ok(selectedGroup[1]!.some(seg => seg.text === '3' && seg.color === palette.accent), 'selected value takes the window colour');
+  assert.ok(selectedGroup[2]!.some(seg => seg.text === '0' && seg.color === palette.muted && !seg.bold), 'zero stays muted');
+  const valueEnd = (row: readonly {text: string}[]) => row.map(seg => seg.text).join('').trimEnd().length;
+  assert.equal(valueEnd(selectedGroup[1]!), 72, 'values align at the section cap on wide panes');
+  assert.ok(selectedGroup.every(row => row.reduce((sum, seg) => sum + seg.text.length, 0) === 100), 'every row fills the width');
 });
 
 test('Overview still counts session harvest outcomes from activity cards after the harvest notice auto-clears', () => {

@@ -54,12 +54,12 @@ export function StatusbarEditor({items, appearance, status, width, height, y, x 
     else onItems(current => current.map((item, index) => index === at - HEAD ? {...item, enabled: !item.enabled} : item));
   };
   useInput((input, key) => {
-    if (!active || isLocked() || key.eventType === 'release' || key.ctrl || key.tab || key.escape || key.return) return;
+    if (!active || isLocked() || key.eventType === 'release' || key.ctrl || key.meta || key.tab || key.escape || key.return) return;
     const at = selectedRef.current;
-    if (key.upArrow) {if (at === 0) onFocusTabs(); else select(at - 1);}
-    else if (key.downArrow) select(Math.min(items.length + HEAD - 1, at + 1));
-    else if (key.leftArrow || input === '[' || input === '<') adjust(at, -1);
-    else if (key.rightArrow || input === ']' || input === '>') adjust(at, 1);
+    if (key.upArrow || input.toLowerCase() === 'w') {if (at === 0) onFocusTabs(); else select(at - 1);}
+    else if (key.downArrow || input.toLowerCase() === 's') select(Math.min(items.length + HEAD - 1, at + 1));
+    else if (key.leftArrow || input.toLowerCase() === 'a' || input === '[' || input === '<') adjust(at, -1);
+    else if (key.rightArrow || input.toLowerCase() === 'd' || input === ']' || input === '>') adjust(at, 1);
     else if (input === ' ') toggle(at);
   });
   // The same row mapping serves clicks, hover and the wheel.

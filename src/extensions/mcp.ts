@@ -1,5 +1,6 @@
 import {ChildBudget} from '../host/child-budget.js';
 import {DIRECTOR_ID} from '../runtime/director-id.js';
+import {skippedForSteer} from '../runtime/steer.js';
 import type {ValidateFunction} from 'ajv';
 import {z} from 'zod';
 import type {ActorContext} from '../actors/ensemble.js';
@@ -236,8 +237,10 @@ export class Mcp {
       if (args.action === 'list' && args.tool && (args.query !== undefined || args.offset !== undefined)) throw new Error('Use either tool or query and offset with list.');
       const existing = this.find(args.server, context);
       if (args.action === 'list' || existing?.client.status() !== 'connected' || !existing.catalog) {
-        if (!await this.approve({source: 'mcp', action: 'list', server: args.server, tool: 'list', callId: call.id,
-          arguments: {}, inputSchema: {type: 'object'}}, context)) return {text: 'MCP catalog read was not permitted. ' + PERMISSION_DENIED, isError: true, disposition: 'denied'};
+        const allowed = await this.approve({source: 'mcp', action: 'list', server: args.server, tool: 'list', callId: call.id,
+          arguments: {}, inputSchema: {type: 'object'}}, context);
+        if (context.steerPending?.()) return skippedForSteer();
+        if (!allowed) return {text: 'MCP catalog read was not permitted. ' + PERMISSION_DENIED, isError: true, disposition: 'denied'};
         context.signal.throwIfAborted();
         if (args.action === 'list') context.startTool?.();
         if (this.closed) throw new Error('MCP closed');
@@ -285,13 +288,15 @@ export class Mcp {
       }
       if (!validator(args.arguments)) throw new Error('MCP arguments do not satisfy the full schema: ' + JSON.stringify(validator.errors));
       const clip = playwright && args.tool === SCREENSHOT && args.arguments.clip !== undefined ? clippedScreenshot(args.arguments, scratch) : undefined;
+      if (context.steerPending?.()) return skippedForSteer();
       const allowed = await this.approve({source: 'mcp', action: 'call', server: args.server, tool: args.tool, callId: call.id,
         arguments: args.arguments, inputSchema: tool.inputSchema}, context);
       context.signal.throwIfAborted();
+      if (context.steerPending?.()) return skippedForSteer();
       if (!allowed) return {text: `Permission denied for ${args.server}/${args.tool}. ${PERMISSION_DENIED}`, isError: true, disposition: 'denied'};
       context.startTool?.();
       const request = clip ? {name: RUN_CODE, arguments: {code: clip.code}} : {name: args.tool, arguments: args.arguments};
-      const invoke = async () => toolResult(await client.request('tools/call', request, context.signal), tool.annotations?.readOnlyHint, context.inScript);
+      const invoke = async () => context.steerPending?.() ? skippedForSteer() : toolResult(await client.request('tools/call', request, context.signal), tool.annotations?.readOnlyHint, context.inScript);
       if (!playwright) return await invoke();
       let queue = this.pageActions.get(client);
       if (!queue) {queue = new Semaphore(() => 1); this.pageActions.set(client, queue);}

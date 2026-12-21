@@ -33,7 +33,7 @@ async function fixture() {
   const flush = async () => {await act(async () => {await instance.waitUntilRenderFlush();});};
   const key = async (text: string) => {await act(async () => {
     input.write(text); await delay(text === '\x1b' ? 40 : 5);
-    if (text === '\r') {
+    if (text === '\r' || text === '\x13') {
       for (let round = 0; round < 200; round++) {
         const surface = app.surfaces.getSnapshot();
         if ((surface?.kind !== 'page' && surface?.kind !== 'settings') || !surface.saving) break;
@@ -112,12 +112,12 @@ test('settings saves appearance and motion through the data-driven page and keep
   try {
     await f.open('/settings');
     const page = f.app.surfaces.getSnapshot(); assert.ok(page?.kind === 'settings');
-    assert.match(f.text(), /Settings/); assert.match(f.text(), /APPEARANCE/); assert.match(f.text(), /Animations/);
+    assert.match(f.text(), /Settings/); assert.match(f.text(), /Appearance · \d+/); assert.match(f.text(), /Animations/);
     await f.key('\x1b[B'); await f.key('\x1b[C');
     await f.key('\x1b[B'); await f.key('\x1b[D');
     assert.match(f.text(), /1? ?unsaved/); assert.match(f.text(), /\[ \]/);
-    await f.key('\r');
-    assert.equal(f.app.surfaces.getSnapshot(), null, 'Enter saves and closes with a receipt');
+    await f.key('\x13');
+    assert.equal(f.app.surfaces.getSnapshot(), null, 'Ctrl+S saves and closes with a receipt');
     assert.ok(f.app.store.getSnapshot().messages.some(message => message.text === 'Settings saved'));
     const ui = JSON.parse(await readFile(f.uiPath, 'utf8'));
     assert.equal(ui.cursor, 'Underline _');
@@ -210,8 +210,9 @@ test('statusbar sub-page of /settings takes the mouse: the row opens it, wheel s
     const click = async (x: number, y: number) => {await f.key(`\x1b[<0;${x + 1};${y + 1}M`); await f.key(`\x1b[<0;${x + 1};${y + 1}m`);};
     await f.key('\x1b[F'); await f.key('\x1b[A'.repeat(3));
     const row = f.text().split('\n').findIndex(line => line.includes('Status bar')); assert.ok(row >= 0, 'Pages row is scrolled into view');
-    await click(5, row);
-    assert.match(f.text(), /Style:/, 'clicking the Status bar row opens the editor');
+    const arrow = f.output.lines[row]!.lastIndexOf('›'); assert.ok(arrow > 0, 'Status bar has an open action');
+    await click(arrow, row);
+    assert.match(f.text(), /Style:/, 'clicking the Status bar action opens the editor');
     const style = f.text().split('\n').findIndex(line => line.includes('Style:'));
     await f.key(`\x1b[<65;11;${style + 1}M`); assert.match(f.text(), /❯ Palette:/, 'wheel down selects the next row');
     await f.key(`\x1b[<64;11;${style + 1}M`); assert.match(f.text(), /❯ Style:/, 'wheel up selects the previous row');

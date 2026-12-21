@@ -37,11 +37,14 @@ async function workspace(options: {policy?: object; peers?: () => boolean; windo
 }
 type Workspace = Awaited<ReturnType<typeof workspace>>;
 /** Five closed rounds of about 1000 tokens each, then the user's next message (an open round). */
-async function history(f: Workspace, rounds = 5) {
+async function history(f: Workspace, rounds = 5, memory: 'large' | 'short' | 'missing' = 'large') {
   for (let index = 1; index <= rounds; index++) {
     const id = {version: 1 as const, sessionId: SESSION, ownerId: OWNER, activityId: 'r' + index, time: T0 - (rounds - index + 1) * 1000};
     await f.journal.append({...id, role: 'user', text: 'task r' + index});
-    await f.journal.append({...id, role: 'assistant', text: ('work on r' + index + ' ').repeat(300) + '\n\n<synopsis title="Round ' + index + '">\nDid r' + index + '; nothing open.\n</synopsis>'});
+    // Enough index material for the overview to beat the free alternative, unless testing the short or missing case.
+    const details = memory === 'large' ? ' source'.repeat(115) : '';
+    const synopsis = memory === 'missing' ? '' : '\n\n<synopsis title="Round ' + index + '">\nDid r' + index + '; nothing open.' + details + '\n</synopsis>';
+    await f.journal.append({...id, role: 'assistant', text: ('work on r' + index + ' ').repeat(300) + synopsis});
     await f.journal.finishRecord(SESSION, OWNER, 'r' + index, 'completed');
   }
 }
@@ -190,6 +193,8 @@ test('Keep full context cancels a pending fold; Restore full context puts the fu
     await staged(kept);
     assert.match(await kept.manager.keepFullContext(identity), /Keeping the full context/);
     kept.clock.now = T0 + 2 * LIFETIME;
+    await kept.manager.roundStart(nextIdentity, base, signal, {keepLast: false});
+    assert.equal(texts(await request(kept)).filter(s => s.startsWith('work on r')).length, 5);
     assert.ok(!texts(await request(kept)).some(text => text.includes('Historical working overview')), 'a kept context is never folded');
     assert.deepEqual(kept.events, ['staged', 'kept']);
     assert.match(await kept.manager.keepFullContext(identity), /No cliff compaction is waiting/);
@@ -203,11 +208,59 @@ test('Keep full context cancels a pending fold; Restore full context puts the fu
     restored.clock.now = T0 + 2 * LIFETIME;
     assert.ok(texts(await request(restored)).some(text => text.includes('Historical working overview')));
     assert.match(await restored.manager.keepFullContext(identity), /No cliff compaction is waiting/, 'after the apply there is nothing left to keep');
+    await restored.journal.finishRecord(SESSION, OWNER, 'next', 'completed');
     assert.match(await restored.manager.restoreFullContext(identity), /Restored the full context/);
+    await restored.manager.roundStart(nextIdentity, base, signal, {keepLast: false});
     assert.deepEqual(texts(await request(restored)).filter(text => text.startsWith('work on r')), full.filter(text => text.startsWith('work on r')), 'the full messages are back');
     assert.deepEqual(restored.events, ['staged', 'applied', 'restored']);
     assert.match(await restored.manager.restoreFullContext(identity), /No applied cliff compaction/, 'a restore happens once');
   } finally {await restored.cleanup();}
+});
+
+test('a large recent tail does not justify asking for an overview of a tiny older round', async () => {
+  const f = await workspace({policy: {keep_recent_rounds: 0}});
+  try {
+    const id = {...identity, version: 1 as const, time: T0, activityId: 'r1'};
+    await f.journal.append({...id, role: 'user', text: 'first'});
+    await f.journal.append({...id, role: 'assistant', text: 'x'.repeat(900)});
+    await f.journal.finishRecord(SESSION, OWNER, 'r1', 'completed');
+    await open(f);
+    await f.journal.append({...id, activityId: 'next', role: 'assistant', text: 'recent '.repeat(1900)});
+    assert.equal(await f.manager.cliffPlan(identity, await request(f)), undefined);
+  } finally {await f.cleanup();}
+});
+
+test('a cheap round index beats a model rewrite of bulky raw history at the cliff', async () => {
+  const f = await workspace();
+  try {
+    await history(f, 5, 'short'); await open(f);
+    assert.equal(await f.manager.cliffPlan(identity, await request(f)), undefined);
+  } finally {await f.cleanup();}
+});
+
+test('an overview must beat the saved index, not only the raw transcript', async () => {
+  const f = await workspace();
+  try {
+    await history(f); await open(f);
+    const req = await request(f);
+    const plan = await f.manager.cliffPlan(identity, req);
+    assert.ok(plan);
+    assert.equal(await f.manager.stageFold(identity, plan, 'z'.repeat(1800), req, T0), undefined);
+    assert.deepEqual(f.events, []);
+  } finally {await f.cleanup();}
+});
+
+test('a positive but marginal overview is not staged', async () => {
+  const f = await workspace({policy: {keep_recent_rounds: 0}});
+  try {
+    await history(f, 1, 'missing'); await open(f);
+    await f.journal.append({...nextIdentity, version: 1, time: T0, role: 'assistant', text: 'recent '.repeat(1900)});
+    const req = await request(f);
+    const plan = await f.manager.cliffPlan(identity, req);
+    assert.ok(plan, 'a large older round can pay for a fold');
+    assert.equal(await f.manager.stageFold(identity, plan, 'x'.repeat(2600), req, T0), undefined, 'positive but below five points');
+    assert.deepEqual(f.events, []);
+  } finally {await f.cleanup();}
 });
 
 test('an unusable overview is not staged: empty, longer than allowed, or not smaller than what it replaces', async () => {

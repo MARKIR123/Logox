@@ -70,7 +70,7 @@ async function fixture(checker: ((input: BriefCheckInput, context: ActorContext)
     return results;
   };
   const started = () => store.activities.list().filter(activity => activity.ownerId !== 'logox').map(activity => activity.ownerId).sort();
-  return {dispatch, dispatchSequence, started, async close() {await ensemble.close(); await services.flush(); await rm(directory, {recursive: true, force: true});}};
+  return {dispatch, dispatchSequence, started, ensemble, async close() {await ensemble.close(); await services.flush(); await rm(directory, {recursive: true, force: true});}};
 }
 
 test('briefCheckNeeded runs only for multi-task batches with dependencies or shared paths, never for single-companion, independent parallel, or resumeTask dispatches', () => {
@@ -123,6 +123,19 @@ test('single tasks (even long ones) and independent parallel batches start at on
     assert.equal(seen.length, 0);
     assert.doesNotMatch(independent.text, /Brief check/);
     assert.deepEqual(f.started(), ['kalon', 'techne', 'techne']);
+  } finally {await f.close();}
+});
+
+test('Steer during a brief check lets the check finish but does not dispatch the old assignments', async () => {
+  const f = await fixture(async (_, context) => {
+    await f.ensemble.injectTaskMessage('logox', 'Wait for revised instructions.', 'steered', undefined, 'queue',
+      {activityId: context.activityId, inputKind: 'human'});
+    return {status: 'clear'};
+  });
+  try {
+    const result = await f.dispatch({tasks: dependent()});
+    assert.deepEqual(f.started(), []);
+    assert.equal(result.unexecuted, true);
   } finally {await f.close();}
 });
 

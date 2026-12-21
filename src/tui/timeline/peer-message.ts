@@ -23,9 +23,9 @@ export function incomingEnvelopes(message: Pick<Message, 'id' | 'text' | 'ownerI
     peer: wake ? parseWakeEnvelope(envelope) : parsePeerEnvelope(envelope), interrupt: kind === 'collaboration_interrupt'}));
 }
 
-/** The dim words after the sender and recipient: `report` or `ask`, then `interrupt` (a broadcast says so by its recipient, `→ all`). */
+/** The dim words after the sender and recipient: `report`, `ask` or `reply`, then `interrupt` (a broadcast says so by its recipient, `→ all`). */
 export function peerTags(peer: PeerEnvelope, interrupt = false): string[] {
-  return [...(peer.report ? ['report'] : peer.ask ? ['ask'] : []),
+  return [...(peer.report ? ['report'] : peer.ask ? ['ask'] : peer.reply ? ['reply'] : []),
     ...(interrupt || peer.interrupt ? ['interrupt'] : [])];
 }
 
@@ -81,6 +81,8 @@ export interface PeerBlock {
   readonly fold?: boolean | undefined;
   /** One row per item (the Inbox list): no lead-in row under a folded header. */
   readonly compact?: boolean | undefined;
+  /** Share header space between sender and subject; recover clipped fields when expanded. */
+  readonly fitSender?: boolean;
   /** Draw as a report receipt (`ReportReceipt`) instead of a chat block. */
   readonly report?: ReportReceipt | undefined;
 }
@@ -105,8 +107,13 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   const glyph = style?.symbol ?? '◇';
   const headerFrame = nested ? inset(displayWidth(glyph) >= 2 ? glyph : glyph + ' ', color) : outer;
   const frame = nested ? inset('│ ', quietRail(color)) : outer;
+  const name = style?.name ?? block.from;
+  // Long sender labels must leave room for the subject and the fold mark.
+  const flexible = block.fitSender;
+  const nameRoom = headerFrame.innerWidth - FOLD_MARK_COLS;
+  const shown = flexible ? clipLine(name, Math.max(1, nameRoom - (block.summary ? Math.min(10, Math.floor(nameRoom / 2)) : 0))) : name;
   const pieces: SceneSegment[] = block.speaker?.name === '' ? [] : [
-    {text: style?.name ?? block.from, color, bold: true, selectionKey: block.id + ':name', selectionOffset: 0},
+    {text: shown, color, bold: true, selectionKey: block.id + ':name', selectionOffset: 0},
   ];
   if (block.to && pieces.length) {
     const target = block.to === 'all' ? undefined : ownerStyle(block.to, roles);
@@ -129,12 +136,14 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   if (block.report) pieces.push({text: SEPARATOR, color: palette.muted, separator: true}, {text: 'Report', ...hoverStyle(lit, color, {color: palette.fg}), bold: true});
   block.tags.filter(tag => !(block.report && tag === 'report')).forEach(push);
   const status = block.report?.status.text;
+  const overflow = shown !== name ? [name] : [];
   if (title) {
     // Reserve the actual docked status before fitting the report title.
     const taken = pieces.reduce((sum, piece) => sum + displayWidth(piece.text), 0) + (pieces.length ? SEPARATOR.length : 0);
     const room = block.fold || block.report ? frame.innerWidth - taken - FOLD_MARK_COLS - (status ? displayWidth(status) + 1 : 0)
       : Math.max(8, frame.innerWidth - 24 - FOLD_MARK_COLS);
     const fitted = complete ? title : clipLine(title.replace(/\s+/g, ' '), room);
+    if (flexible && fitted !== title) overflow.push(title);
     if (fitted) push(fitted);
   }
   if (folding) pieces.push(foldMark(block.expanded, lit, color));
@@ -143,13 +152,19 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   if (status && headCols + 1 + displayWidth(status) <= headerFrame.innerWidth) pieces.push({text: ' '.repeat(headerFrame.innerWidth - headCols - displayWidth(status))}, {text: status, color: block.report!.status.color});
   const headerAt = builder.rows.length;
   builder.pushFramedLine(block.id, color, pieces, headerFrame);
-  if (!nested) builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: glyph});
+  if (!nested) builder.rows[headerAt] = patchRow(builder.rows[headerAt]!, {railGlyph: glyph,
+    ...(!block.speaker && style && (block.to || block.report) ? {marginTarget: {
+      kind: 'peer' as const, id: block.id, owner: block.from, text: block.body,
+    }} : {})});
   if (!folding) {
     if (!complete && block.attachments?.length) pushImageProse(builder, peerBodyId(block.id), block.body, block.attachments, color, frame);
     else if (!complete && block.body.trim()) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color, short ? palette.muted : palette.fg);
     return;
   }
-  if (block.expanded) builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color);
+  if (block.expanded) {
+    if (overflow.length) builder.pushProse(block.id + '-subject', overflow.join(SEPARATOR), color, 'header', frame);
+    builder.pushMarkdown(peerBodyId(block.id), block.body, color, frame, color);
+  }
   // Folded, a faint lead-in row says how it starts (the first body line the title does not already say), so a message is never just a subject line.
   // A report's is its `⎿` row: the first sentence and the recorded facts.
   const lead = block.expanded || block.speaker || block.report || block.compact ? undefined : block.body.split('\n').map(line => line.trim()).filter(Boolean).find(line => line !== title?.trim());

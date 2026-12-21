@@ -69,7 +69,9 @@ export const automaArgs = z.strictObject({
   parallel: z.number().int().min(1).max(32).optional().describe('Omit unless you need fewer at once'),
   release: z.array(z.string().min(1)).min(1).max(32).optional().describe('Rare: ids of finished workers to end now; they also end with your task'),
   mode: z.enum(AUTOMA_MODES).optional().describe('`wait` (default) returns when every job has ended; `background` returns at once and delivers each result as a message'),
-  wait: z.array(z.string().min(1)).min(1).max(64).optional().describe('Alone: ids of your background jobs to wait for; their results come back as this call\'s result'),
+  wait: z.array(z.string().min(1)).min(1).max(64).optional().describe('Alone: wait for background jobs; already delivered jobs return only their status'),
+  compact: z.boolean().optional().describe('For batches you verify separately: shorten done reports, keeping summaries, unchecked items and measured changes. Errors stay full.'),
+  results: z.array(z.string().trim().min(1)).min(1).max(32).optional().describe('Alone: latest full reports by retained worker id or name, without running again. Read before continuing or releasing.'),
   continueAct: z.boolean().optional().describe('Rare, Director only: true when this first dispatch of a new round is the same piece of work as the last act on the team stage (a follow-up fix, the next step the user asked for in discussion): the act reopens instead of a new one starting. Ignored mid-act and for other callers'),
 });
 
@@ -78,7 +80,7 @@ export const automaSchema = automaArgs;
 
 const PLACEHOLDER = /^(?:|n\/?a|na|none|null|nil|undefined|no|false|new|fresh|omit(?:ted)?|unused|default|auto|default_preset|-+|\/|\.|\.\w+|_+\w*_+|<.*>)$/i;
 const JOB_KEYS = new Set(Object.keys(automaJobSchema.shape));
-const TOP_KEYS = new Set(['context', 'jobs', 'style', 'parallel', 'release', 'mode', 'wait', 'continueAct']);
+const TOP_KEYS = new Set(Object.keys(automaArgs.shape));
 
 function cleanList(value: unknown, keep?: RegExp): unknown {
   if (typeof value === 'string') value = [value];
@@ -266,6 +268,7 @@ export interface DispatchOptions {
   readonly jobs: readonly (PlannedJob & {readonly id: string})[];
   readonly parallel: number;
   readonly swarmName: string;
+  readonly compact?: boolean | undefined;
   /** The Director's dispatch reopens the previous act of the team stage (`src/runtime/team-acts.ts`); published on the swarm, never set for another caller. */
   readonly continueAct?: boolean | undefined;
   readonly signal: AbortSignal;
@@ -432,24 +435,30 @@ interface ResultParts {
   denied?: string | undefined;
   /** One runtime line after the measured ones; for what the dispatcher should know about the worker itself. */
   note?: string | undefined;
+  toolError?: boolean;
 }
 
 /** The runtime's result block for one job; everything the worker wrote is escaped, everything measured is added by the runtime. */
-export function resultBlock(head: {id: string; name?: string | undefined; title: string; status: JobStatus; elapsedMs: number; model: string; stop?: StopReasonCode | undefined; kind?: 'fork' | undefined; cache?: number | undefined}, parts: ResultParts): string {
+interface ResultHead {id: string; name?: string | undefined; title: string; status: JobStatus; elapsedMs: number; model: string; stop?: StopReasonCode | undefined; kind?: 'fork' | undefined; cache?: number | undefined}
+
+export function resultBlock(head: ResultHead, parts: ResultParts, compact = false): string {
   const list = (label: string, items: readonly string[] | undefined) => items?.length ? [label + ':', ...items.map(item => '- ' + escapeBlock(item))] : [];
   // `status` is what the worker reported; `stop` says how the run ended and is shown only when it was not an ordinary completion.
   const stop = head.stop && head.stop !== 'completed' ? ` stop="${head.stop}"` : '';
   // A fork says so, and what share of its first request's input was read from the provider's cache.
   const kind = head.kind ? ` kind="${head.kind}"` : '', cache = head.cache !== undefined ? ` cache="${head.cache}%"` : '';
   const named = head.name ? ` name="${attribute(head.name)}"` : '';
-  return [`<automa-result id="${attribute(head.id)}"${named}${kind} title="${attribute(head.title)}" status="${head.status}"${stop} took="${took(head.elapsedMs)}" model="${attribute(head.model)}"${cache}>`,
+  compact = compact && head.status === 'done' && !stop && !head.kind && !parts.toolError && !parts.denied && !parts.note && !parts.question;
+  const detail = compact ? ` status="done" model="${attribute(head.model)}" compact="true"`
+    : `${kind} title="${attribute(head.title)}" status="${head.status}"${stop} took="${took(head.elapsedMs)}" model="${attribute(head.model)}"${cache}`;
+  return [`<automa-result id="${attribute(head.id)}"${named}${detail}>`,
     'Summary: ' + escapeBlock(parts.summary),
-    ...list('Evidence', parts.evidence), ...list('Not verified', parts.notVerified),
+    ...list('Evidence', compact ? undefined : parts.evidence), ...list('Not verified', parts.notVerified),
     ...(parts.question ? ['Question: ' + escapeBlock(parts.question)] : []),
-    ...(parts.acceptance?.length ? ['Acceptance: ' + parts.acceptance.map(escapeBlock).join('; ')] : []),
-    ...(parts.changed ? ['Changed (measured): ' + parts.changed] : []),
+    ...(!compact && parts.acceptance?.length ? ['Acceptance: ' + parts.acceptance.map(escapeBlock).join('; ')] : []),
+    ...(parts.changed ? ['Changed (measured): ' + escapeBlock(parts.changed)] : []),
     ...(parts.ran ? ['Ran: ' + escapeBlock(parts.ran)] : []),
-    ...(parts.denied ? ['Denied: ' + parts.denied] : []),
+    ...(parts.denied ? ['Denied: ' + escapeBlock(parts.denied)] : []),
     ...(parts.note ? ['Note: ' + escapeBlock(parts.note)] : []),
     '</automa-result>'].join('\n');
 }
@@ -492,6 +501,8 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
   };
 
   const receipts: string[] = new Array(jobs.length).fill('');
+  // Dependencies, the journal, cards and the worker shelf always use the original.
+  const replies: string[] = [];
   /** A fork's cache share of its first response's input, in percent (`cache` of its result block); only where the provider caches prefixes. */
   const cacheShare: (number | undefined)[] = jobs.map(() => undefined);
   const statuses: AutomaJobState['state'][] = jobs.map(() => 'queued');
@@ -506,12 +517,20 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
   const finishCore = async (index: number, status: JobStatus, started: number, model: string, parts: ResultParts, route?: AutomaRoute, how: {error?: unknown; stalled?: boolean} = {}, shelve?: Omit<IdleWorker, 'last'>) => {
     const planned = jobs[index]!, id = planned.id, elapsed = Date.now() - started, stop = stopOf(status, how);
     finished[index] = true;
-    const receipt = resultBlock({id, name: planned.job.name, title: planned.job.title, status, elapsedMs: elapsed, model, stop, ...(planned.fork ? {kind: 'fork' as const} : {}),
-      ...(cacheShare[index] !== undefined ? {cache: cacheShare[index]} : {})}, {...parts, acceptance: planned.job.acceptance});
-    receipts[index] = receipt; statuses[index] = status;
+    const head: ResultHead = {id, name: planned.job.name, title: planned.job.title, status, elapsedMs: elapsed, model, stop,
+      ...(planned.fork ? {kind: 'fork'} : {}), ...(cacheShare[index] !== undefined ? {cache: cacheShare[index]} : {})};
+    const fields = {...parts, acceptance: planned.job.acceptance};
+    const receipt = resultBlock(head, fields);
+    receipts[index] = replies[index] = receipt; statuses[index] = status;
     // Shelved before anything hears of the result, so a dispatcher that answers it at once can continue the worker.
     // (A worker that could not be parked simply cannot be continued.)
-    if (shelve) await options.workers.retain({...shelve, last: {status, block: receipt}}).catch(() => {});
+    if (shelve) {
+      const saved = await options.workers.retain({...shelve, last: {status, block: receipt}}).then(() => true, () => false);
+      if (options.compact && saved) {
+        const short = resultBlock(head, fields, true);
+        if (short.length < receipt.length) replies[index] = short;
+      }
+    }
     options.onEnd?.({index, status, summary: parts.summary, question: parts.question});
     const {startedAt: _startedAt, tool: _tool, ...settled} = states[index]!;
     const shown = route ?? workerRoute(planned);
@@ -526,7 +545,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
     await journal(index, 'end', {id, ...(planned.job.name ? {name: planned.job.name} : {}), state: status, status, stop, elapsedMs: elapsed, receipt, model, route: shown, scope: planned.job.scope ?? 'bounded', vision: Boolean(planned.job.vision),
       ...(options.background ? {background: true} : {})});
   };
-  const outcomeOf = (index: number): JobOutcome => ({id: jobs[index]!.id, ...(jobs[index]!.job.name ? {name: jobs[index]!.job.name} : {}), title: jobs[index]!.job.title, status: statuses[index] as JobStatus, block: receipts[index]!});
+  const outcomeOf = (index: number): JobOutcome => ({id: jobs[index]!.id, ...(jobs[index]!.job.name ? {name: jobs[index]!.job.name} : {}), title: jobs[index]!.job.title, status: statuses[index] as JobStatus, block: replies[index]!});
 
   /** The jobs that follow this one, directly or not, that have not ended, nearest first. */
   const downstream = (index: number): number[] => {
@@ -616,7 +635,8 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
     states[index] = {...states[index]!, state: 'running', startedAt: started};
     publish();
     await journal(index, 'start', {id, ...(planned.job.name ? {name: planned.job.name} : {}), title: planned.job.title, brief: planned.job.brief, grant, workerId, ...(planned.job.route ? {requestedRoute: planned.job.route} : {}), ...(idle ? {continued: id} : {})});
-    const measured = async () => ({changed: changeLine(written, options.root), ran: await ranLine(ran, options), denied: refused.join(', ')});
+    let toolError = false;
+    const measured = async () => ({toolError: toolError || ran.some(r => r.outcome !== 'exit 0'), changed: changeLine(written, options.root), ran: await ranLine(ran, options), denied: refused.join(', ')});
     let change: string | undefined, fingerprint: string | undefined;
     try {
       // A fork never routes: it runs on its dispatcher's own model and effort, and sees images when that model did.
@@ -651,6 +671,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
       const finishDeclared = forkBase?.frame.tools.some(tool => tool.name === FINISH_TOOL_NAME) ?? true;
       let plainEnd = false;
       const observe = (call: ToolCall, result: ToolResult) => {
+        if (result.isError) toolError = true;
         if (result.isError && result.disposition === 'denied') refused.push(callTitle(call));
         if (/^(?:shell|bash)$/i.test(call.name) && result.disposition !== 'denied') {
           let command = '';
@@ -795,7 +816,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
     // Said once per dispatch, never per job: how many of its jobs had to wait for a running slot, and the limit behind it.
     const limits = [...queuedForSlot > 0 && options.slots?.capacity ? [queuedJobsLine(queuedForSlot, jobs.length, options.slots.capacity)] : [],
       ...queuedForFork > 0 && options.fork?.slots.capacity ? [queuedForksLine(queuedForFork, jobs.filter(planned => planned.fork).length, options.fork.slots.capacity)] : []];
-    return {text: [header, ...limits, ...receipts, TRUST_LINE].join('\n\n'), isError: done === 0 && count('blocked') === 0, ...(count('denied') === jobs.length ? {disposition: 'denied' as const} : {})};
+    return {text: [header, ...limits, ...replies, TRUST_LINE].join('\n\n'), isError: done === 0 && count('blocked') === 0, ...(count('denied') === jobs.length ? {disposition: 'denied' as const} : {})};
   };
   return {initial, done: run(), markDelivered: ids => {
     let changed = false;

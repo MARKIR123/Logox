@@ -4,6 +4,7 @@ import {mkdtemp, mkdir, writeFile, rm, symlink, readFile} from 'node:fs/promises
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {Resources} from '../src/resources/manager.js';
+import {executeSkill} from '../src/tools/SkillTool/SkillTool.js';
 import {agentRequestBase} from '../src/kernel/agent.js';
 import {createTestApplication as createApplication, projectData} from './runtime-fixture.js';
 import {loadConfig} from '../src/config/config.js';
@@ -11,6 +12,25 @@ import {ProjectExtensions} from '../src/extensions/runtime.js';
 import type {ModelRequest, Provider} from '../src/runtime/messages.js';
 import {commandSuggestions} from '../src/tui/commands/completion.js';
 import {waitForSnapshot} from './runtime-fixture.js';
+
+test('skill discovery and search include the continuation of a YAML description', async () => {
+  const f = await fixture();
+  try {
+    const folder = join(f.cwd, '.logox', 'skills', 'public');
+    const first = 'Use when a UI fix must work on an existing saved conversation,';
+    const rest = 'document, or other record after reopening, not just on newly created content.';
+    for (const [name, prefix] of [['plain', ' '], ['block', ' |-\n  ']] as const) {
+      await f.put(join(folder, name + '.md'), '---\ndescription:' + prefix + first + '\n  ' + rest + '\n---\nPrivate steps');
+    }
+    const resources = new Resources(f.cwd, {home: f.home, boundary: f.root});
+    await resources.reload();
+    const visible = (actorId: string) => resources.skillsFor({actorId});
+    for (const name of ['plain', 'block']) assert.equal(visible('techne').find(s => s.name === name)?.description, first + ' ' + rest);
+    const result = await executeSkill({action: 'search', query: 'reopening'}, 'techne', {visible, uses: async () => ({})}, () => {});
+    assert.match(result.text, /^plain · /m);
+    assert.match(result.text, /^block · /m);
+  } finally {await f.cleanup();}
+});
 
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), 'logox-resources-'));
@@ -92,7 +112,8 @@ test('正式任务、compact 共用资源；reload 更新提示与命令但保�
       await app.submit('/review 当前变更'); await waitForSnapshot(app.store, state => state.activities.some(item => item.status === 'completed'));
       while (app.ensemble.isBusy()) await new Promise<void>(resolve => setImmediate(resolve));
       assert.ok(requests[0]?.system.includes('规则第一版'));
-      assert.equal(requests[0]?.messages.findLast(message => message.role === 'user')?.text, '审查 当前变更');
+      assert.equal(requests[0]?.messages.findLast(message => message.role === 'user')?.text, '/review 当前变更');
+      assert.ok(requests[0]?.messages.some(message => message.role === 'context' && message.data?.slot === 'command' && message.text.includes('审查 当前变更')));
       const before = await app.journal.load(app.sessionId, 'logox');
       await f.put(join(f.cwd, 'AGENTS.md'), '规则第二版');
       await f.put(join(f.cwd, '.logox', 'config.toml'), '[broken');

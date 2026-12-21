@@ -48,6 +48,7 @@ export interface HostSessionOptions {
 /** Everything one session needs from the project, plus the session factory. */
 export class ProjectHost {
   private closed = false;
+  private welcomed = false;
   private closeTask: Promise<void> | undefined;
   /** Diagnostics emitted before a session exists (extensions, usage). */
   noticeSink: (text: string) => void = () => {};
@@ -124,13 +125,16 @@ export class ProjectHost {
         text => host?.noticeSink(text) ?? notices.push(text), shared.childBudget);
       const tools = observeTools(new Tools(cwd, undefined, permissions, {home, dataDir}), projectExtensions.hooks);
       const skillUsage = new SkillUsage({home, cwd, dataDir, resources: projectExtensions.resources});
-      tools.onSkillRead = (path, context) => skillUsage.read(path, {sessionId: context.sessionId, activityId: context.activityId, actorId: context.ownerId});
+      tools.onSkillRead = (path, context, evidence, skill, complete) => skillUsage.read(path,
+        {sessionId: context.sessionId, activityId: context.activityId, actorId: context.ownerId}, evidence, skill, complete);
       tools.mcpReadOnly = (server, name, scope) => projectExtensions.mcp.readOnlyHint(server, name, scope);
       tools.shellAutoBackgroundMs = () => config.kernel.shell_auto_background_seconds * 1000;
       const curator = projectExtensions.resources.curator = new SkillCurator({usage: skillUsage, resources: projectExtensions.resources,
         onError: error => host?.noticeSink('Skill curator: ' + (error instanceof Error ? error.message : 'failed'))});
       tools.skills = {visible: actorId => projectExtensions.resources.skillsFor({actorId}), uses: skills => skillUsage.entriesFor(skills),
-        archived: actorId => projectExtensions.resources.archivedFor({actorId}), restore: name => curator.restore(name)};
+        // A skill the person retired in `/skills` is neither listed nor restored here: only their explicit restore there brings it back.
+        archived: actorId => projectExtensions.resources.archivedFor({actorId}).filter(skill => !curator.isRetired(skill.source === 'user' ? 'user' : 'project', skill.name)),
+        restore: name => curator.restore(name)};
       projectExtensions.resources.usage = skills => skillUsage.entriesFor(skills);
       const {statusbar, statusbarIssue} = shared;
       await Promise.all([
@@ -172,7 +176,10 @@ export class ProjectHost {
       const run = await this.extensions.resources.curator?.run();
       if (run?.archived.length) this.noticeSink('Archived ' + run.archived.length + ' unused skill' + (run.archived.length === 1 ? '' : 's') + ': ' + run.archived.join(', ') + '. Restore them from /skills.');
     } catch (error) {this.noticeSink('Skill curator: ' + (error instanceof Error ? error.message : 'failed'));}
-    return this.factory({...this.options, cwd: this.cwd, config: this.config, sessionId: options.sessionId, dataDir: this.dataDir,
+    // A fresh session created from an open workspace is a deliberate blank canvas, not another project arrival.
+    const arrival = !this.welcomed && options.interactive !== false && this.options.interactive !== false;
+    this.welcomed = true;
+    return this.factory({...this.options, arrival, cwd: this.cwd, config: this.config, sessionId: options.sessionId, dataDir: this.dataDir,
       registry: this.registry, evals: this.evals, tools: this.tools, preferences: this.preferences, permissions: this.permissions, usage: this.usage,
       extensions: this.extensions, actors: this.actors, sessionCommand: options.sessionCommand, beforeTask: options.beforeTask,
       renameTitle: async (title, source) => {
@@ -195,6 +202,7 @@ export class ProjectHost {
       try {await this.permissions.flushStats();} catch (error) {failures.push(error);}
       this.permissions.dispose();
       if (!this.options.shared) try {await this.shared.close();} catch (error) {failures.push(error);}
+      try {await this.skillUsage.idle();} catch (error) {failures.push(error);}
       try {await this.usage.flush();} catch (error) {failures.push(error);}
       if (this.ownsExtensions) try {await this.extensions.close();} catch (error) {failures.push(error);}
       try {await this.registry.close();} catch (error) {failures.push(error);}

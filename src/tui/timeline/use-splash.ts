@@ -42,11 +42,14 @@ export function useSplash({welcome, width, timelineHeight, roles, themeVersion, 
   return useMemo(() => {
     // `Start page` off keeps the plain welcome text.
     if (!active || !welcome) return undefined;
-    const lines = safeText(welcome.text).replace(/\t/g, '  ').split('\n');
+    const raw = safeText(welcome.text).replace(/\t/g, '  ');
+    const splitAt = raw.indexOf('\n\n');
+    const info = (splitAt >= 0 ? raw.slice(0, splitAt) : raw).split('\n');
+    const details = splitAt >= 0 ? raw.slice(splitAt + 2).split('\n') : undefined;
     const light = lightX !== undefined && lightY !== undefined && lightIntensity !== undefined
       ? {x: lightX, y: lightY, intensity: lightIntensity}
       : undefined;
-    return splashLines({width, height: timelineHeight, title: welcome.systemTitle, info: lines, version: APP_VERSION,
+    return splashLines({width, height: timelineHeight, title: welcome.systemTitle, info, ...(details ? {details} : {}), version: APP_VERSION,
       emblem: uiSettings().emblem, tagline: taglineFor(uiSettings().tagline),
       colors: {blue: roles.logox?.color ?? palette.accent, bone: palette.fg, title: palette.accent, muted: palette.muted, line: palette.line},
       ...(light ? {light} : {})});

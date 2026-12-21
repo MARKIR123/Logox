@@ -10,6 +10,48 @@ import {createTestApplication as createApplication} from './runtime-fixture.js';
 import {loadConfig} from '../src/config/config.js';
 import {waitForSnapshot} from './runtime-fixture.js';
 import type {ModelRequest} from '../src/runtime/messages.js';
+import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {randomUUID} from 'node:crypto';
+
+test('reopening a failed continuation keeps the failure on its own activity, never at the next submission', async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-round-replay-'));
+  const config = await loadConfig(cwd, {provider: {model: 'fixture'}, models: {'openai/fixture': {context_window: 131072}}}, {}, cwd, cwd);
+  const options = {cwd, config, resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json'),
+    provider: {async respond() {return {message: {role: 'assistant' as const, text: 'Latest reply'}, stop: 'complete' as const};}}};
+  let app = await createApplication(options);
+  try {
+    const id = app.sessionId, journal = app.journal;
+    const ownerId = 'logox', first = randomUUID(), second = randomUUID(), orphan = randomUUID();
+    let time = Date.now() - 10000;
+    for (const activityId of [first, second, orphan]) {
+      const text = activityId === first ? 'Original work' : activityId === second ? 'Continuation' : 'Standalone';
+      await journal.append({version: 1, sessionId: id, ownerId, activityId, role: 'user', text, inputKind: 'human', time: time++,
+        ...(activityId === second ? {roundId: first} : {}), message: {role: 'user', text}});
+      if (activityId !== orphan) await journal.checkpoint(id, {activityId, ownerId, prompt: text, source: 'direct', time: time++,
+        ...(activityId === first ? {status: 'completed'} : {status: 'failed', error: 'Connection interrupted'})});
+      if (activityId !== first) await journal.finishRecord(id, ownerId, activityId, 'failed');
+    }
+    // Already persisted by a previous broken replay. Must not anchor a fresh card in a later round.
+    await journal.appendSystem({version: 1, id: randomUUID(), sessionId: id, ownerId, time: time++, kind: 'model_error',
+      activityId: first, presentation: 'timeline', text: 'Execution failed: Goal: Original work'});
+    await app.close();
+    app = await createApplication({...options, sessionId: id});
+    const events = () => app.store.getSnapshot().messages.filter(m => m.systemEventKind === 'model_error');
+    const before = events().length;
+    await app.submit('Fresh request');
+    await waitForSnapshot(app.store, s => s.activities.length >= 4 && ['completed','failed'].includes(s.activities.at(-1)!.status));
+    const snap = app.store.getSnapshot();
+    assert.equal(snap.activities.at(-1)?.status, 'completed', snap.activities.at(-1)?.detail);
+    const rows = buildStageRows(snap, id, 'logox', 160, {}, null).map(r => r.text).join('\n');
+    assert.equal(events().length, before, 'no fresh announcement of replayed failures');
+    assert.equal(snap.activities.find(a => a.activityId === first)?.status, 'completed');
+    assert.equal(snap.activities.find(a => a.activityId === orphan)?.status, 'failed');
+    assert.doesNotMatch(rows, /Execution failed: Goal: Original work/);
+    assert.match(rows, /Connection interrupted/);
+    assert.ok(rows.indexOf('Connection interrupted') < rows.indexOf('Fresh request'));
+    assert.doesNotMatch(rows.slice(rows.indexOf('Fresh request')), /Request failed|Failed; needs further handling/);
+  } finally {await app.close(); await rm(cwd, {recursive: true, force: true});}
+});
 
 test('系统历史缓冲空白、首次正式任务保存；事件重启去重且不进入模型账本', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'logox-system-history-'));

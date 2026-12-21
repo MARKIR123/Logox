@@ -19,7 +19,7 @@ import {copyToClipboard, pasteClipboard} from '../terminal/clipboard.js';
 import type {SceneRow} from '../timeline/scene.js';
 import {stageFoldAt, stageFoldOpen} from '../timeline/stage.js';
 import {imagePathAt} from '../timeline/image-thumb.js';
-import {activateImage, applyTitle} from '../timeline/timeline-click.js';
+import {activateImage, applyTitle, inspectTool} from '../timeline/timeline-click.js';
 import {draftSelection, emptyDraft, erase, insert, move, moveToLineEdge, moveVertical, moveWord, navigateDraft, removeDraftSelection, selectedText} from './editor.js';
 import type {ShellContext} from './shell-context.js';
 import {scrolledUp} from '../timeline/timeline-overlay.js';
@@ -47,7 +47,8 @@ export function useKeyboard(ctx: ShellContext): void {
       setScene, setSelectedActivityId, setSelectedRequestId, snapshot, stage, steerInput, stopActor, store, suggestionIndex,
       suggestions, surface, switchView, timelineHeight, theater, planSidebar, anchors, composerBlurred, setComposerBlurred, keepTimeline} = ctx;
     plane?.noteInput();
-    if (key.eventType === 'release') return;
+    if (key.eventType === 'release' || ctx.echoes?.active) return;
+    if (ctx.messageActions?.key(ctx, input, key)) return;
     if (closing) {
       if (key.ctrl && input === 'c' && key.eventType !== 'repeat') interrupt();
       return;
@@ -73,6 +74,8 @@ export function useKeyboard(ctx: ShellContext): void {
     exitDeadline.current = 0; if (notice) setNotice('');
     if (loginState && (!loginFolded || key.ctrl && input === 'k' || key.escape)) return;
     if (surface) return;
+    if (ctx.echoes?.available && (key.ctrl || key.meta) && input === 'f') {ctx.echoes.open(); return;}
+    if (ctx.echoes?.canQuote && key.meta && input === 'q') {ctx.echoes.quote(); return;}
     if (stage && !demoScene && key.ctrl && input === 'r') {
       if (ctx.openWorkspaceBrowser) void ctx.openWorkspaceBrowser().catch(error => flash(String(error), 2500, 'error'));
       else sendSceneInput('/resume');
@@ -176,6 +179,10 @@ export function useKeyboard(ctx: ShellContext): void {
     if (key.ctrl && input === 'p' && pending.length) {
       const next = pending[(pending.findIndex(item => item.requestId === request?.requestId) + 1) % pending.length];
       if (next) ctx.focusRequest(next);
+      return;
+    }
+    if (stage && key.meta && input === 'g' && focus === 'input' && !editingCustom) {
+      inspectTool(ctx, stageFoldAt(messageRows, ctx.selectedFold.current, cardCursor));
       return;
     }
     if (stage && key.ctrl && (input === 'n' || input === 'o')) {

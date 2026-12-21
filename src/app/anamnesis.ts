@@ -15,6 +15,7 @@ import {LearnedReadState, memoryReadKey, skillReadKey} from '../anamnesis/read-s
 import {SkillStore, type LearnedSkillRecord} from '../anamnesis/skills.js';
 import type {AnamnesisOverview} from '../runtime/anamnesis-view.js';
 import type {NoticeInput, ReadNotice} from '../runtime/notices.js';
+import {foldParts, updateFold} from './notices.js';
 import {builtinSkillsRoot, type Resources} from '../resources/manager.js';
 import type {SkillUsage} from '../resources/skill-usage.js';
 import {AnamnesisRunner} from '../anamnesis/runner.js';
@@ -49,6 +50,7 @@ export interface AnamnesisSettings {recap: boolean; dream: boolean}
 const settingsSchema = z.strictObject({version: z.literal(1), recap: z.boolean().optional(), dream: z.boolean().optional()});
 
 export interface AnamnesisAppDeps {
+  snapshots?: Pick<import('../tools/snapshots.js').Snapshots, 'withLock'>;
   renameTitle?: import('../anamnesis/service.js').RenameTitle | undefined;
   session: string; cwd: string; homeDir: string; stateDir: string;
   /** Project data directory (`~/.logox/projects/<key>/`), where `anamnesis-read.json` lives; defaults to `dirname(stateDir)`. */
@@ -62,11 +64,9 @@ export interface AnamnesisAppDeps {
   settled(who: KeepAliveWho): boolean;
   configureMeter(ownerId: string): Promise<void>;
   contexts: ContextManager;
-  /** Posts a persistent read notice (the harvest's `Harvested 23:39 · recap · 2 memories`); the board exists after this module is built, so it is only called later. */
+  /** Stores the harvest receipt; only actionable parts surface on the notification board. */
   postNotice(input: NoticeInput): void;
-  /** Dismisses one persistent read notice (used to clear a harvest notice once all items it introduced are read). */
-  dismissNotice?(id: string): void;
-  /** Live read notices of the current session (for harvest notice auto-clear and Overview figures). */
+  /** Complete session receipts for Overview, including quiet harvests. */
   sessionNotices?(): readonly ReadNotice[];
   /** Project skill usage store: supplies reuse evidence and use counts for learned skills. */
   skillUsage?: SkillUsage | undefined;
@@ -79,7 +79,7 @@ const clock = (at: number): string => {const date = new Date(at); return String(
 export async function createAnamnesis(deps: AnamnesisAppDeps) {
   const {session, cwd, homeDir, stateDir, config, store, journal, actors, registry, contexts} = deps, options = deps.options ?? {};
   const dataDir = deps.dataDir ?? dirname(stateDir);
-  const memory = new MemoryStore(cwd, homeDir);
+  const memory = new MemoryStore(cwd, homeDir, deps.snapshots);
   const readState = new LearnedReadState(dataDir, options.wall);
   const watermarks = new WatermarkStore(join(stateDir, 'sessions', session));
   const preferenceFile = new StateFile(join(homeDir, '.logox', 'anamnesis.json'), settingsSchema);
@@ -127,7 +127,7 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     {user: join(homeDir, '.logox', 'skills'), project: join(cwd, '.logox', 'skills'), builtin: builtinSkillsRoot(), cwd},
     options.today,
     deps.skillUsage ? {
-      sessions: name => deps.skillUsage!.sessionsFor('project', name),
+      projectDeliveries: (name, revision) => deps.skillUsage!.projectDeliveries(name, revision),
       recordSession: (name, sessionId) => deps.skillUsage!.recordSession('project', name, sessionId),
     } : undefined,
   );
@@ -158,7 +158,7 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     start: (who, target) => startHarvest(who, target),
   });
   const nameOf = (ownerId: string) => actors.find(ownerId)?.name ?? ownerId;
-  // Harvests that finish close together share one notice (replaced by id): `Harvested 23:39 · Logox, Techne · recap · 3 memories · 1 skill · compacted 52% → 21%  [Keep full context]`.
+  // Coalesce complete receipts for Overview; the board projects only unresolved actions.
   type FoldStatus = 'pending' | 'applied' | 'kept' | 'discarded' | 'restored';
   interface Finished {report: HarvestReport; runId: string; fold?: {status: FoldStatus; before: number; after: number; window: number}}
   interface Group {id: string; last: number; items: Finished[]}
@@ -182,60 +182,26 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     };
     const recap = items.find(item => item.report.recap);
     const count = (n: number, one: string, more: string) => n + ' ' + (n === 1 ? one : more);
+    // Both outcomes stay on the card; only an unsaved write requires attention.
+    const writeback = (key: 'conflicts' | 'unsaved', label: (n: number) => string) => {
+      const hit = items.filter(item => item.report[key]?.length), n = hit.reduce((sum, item) => sum + item.report[key]!.length, 0);
+      return n ? [{text: label(n), ...(key === 'conflicts' ? {quiet: true} : {}), action: {kind: 'jump-activity' as const, activityId: hit[hit.length - 1]!.runId}}] : [];
+    };
     const folded = items.filter(item => item.fold), several = folded.length > 1;
-    const percent = (tokens: number, window: number) => Math.round(tokens / window * 100) + '%';
-    const foldParts = folded.flatMap(item => {
-      const fold = item.fold!, who = several ? ' (' + item.report.ownerName + ')' : '', label = (several ? item.report.ownerName + ' ' : '') + 'compacted ' + percent(fold.before, fold.window) + ' → ' + percent(fold.after, fold.window);
-      const button = (text: string, op: 'keep' | 'restore') => ({text: text + who, button: true as const, action: {kind: 'command' as const, name: 'fold', args: op + ' ' + item.report.owner}});
-      if (fold.status === 'pending') return [{text: label}, button('Keep full context', 'keep')];
-      if (fold.status === 'applied') return [{text: label}, button('Restore full context', 'restore')];
-      return [{text: (several ? item.report.ownerName + ': ' : '') + (fold.status === 'kept' ? 'full context kept' : fold.status === 'restored' ? 'full context restored' : 'compaction not applied')}];
-    });
+    const controls = folded.flatMap(item => foldParts(item.report.owner, several ? item.report.ownerName : '', item.fold!));
     deps.postNotice({kind: 'read', tone: 'info', id: current.id, parts: [
       {text: 'Harvested ' + clock(at)},
       ...(many || items.some(item => !isDirector(item.report.owner)) ? [{text: names.join(', ')}] : []),
-      ...(recap ? [{text: 'recap', action: {kind: 'jump-activity' as const, activityId: recap.runId}}] : []),
+      ...(recap ? [{text: 'recap', quiet: true, action: {kind: 'jump-activity' as const, activityId: recap.runId}}] : []),
       ...(memoryIds.length ? [{text: count(memoryIds.length, 'memory', 'memories'), action: {kind: 'open-anamnesis' as const, tab: 'memory' as const, items: memoryIds, counts: memoryCounts}}] : []),
       ...(skillIds.length ? [{text: count(skillIds.length, 'skill', 'skills'), action: {kind: 'open-anamnesis' as const, tab: 'skills' as const, items: skillIds, counts: skillCounts}}] : []),
-      ...foldParts]});
-  };
-  const maybeClearHarvestNotices = async (): Promise<void> => {
-    const active = (deps.sessionNotices?.() ?? []).filter(notice => notice.id.startsWith('harvest:'));
-    if (!active.length) return;
-    const [seen, memories, learned] = await Promise.all([readState.readSet(), memory.list(), skills.listLearned()]);
-    const liveMemories = new Set(memories.map(record => record.scope + '/' + record.name));
-    const liveSkills = new Set(learned.map(skill => skill.name.toLowerCase()));
-    for (const notice of active) {
-      let tracked = 0, hasUnread = false;
-      for (const part of notice.parts) {
-        if (part.action?.kind !== 'open-anamnesis') continue;
-        const introduced = part.action.counts
-          ? (part.action.tab === 'memory'
-            ? (part.action.counts.created ?? 0) + (part.action.counts.updated ?? 0)
-            : (part.action.counts.created ?? 0) + (part.action.counts.patched ?? 0) + (part.action.counts.promoted ?? 0))
-          : part.action.items.length;
-        if (introduced <= 0) continue;
-        tracked += introduced;
-        for (const id of part.action.items) {
-          if (part.action.tab === 'memory') {
-            const slash = id.indexOf('/');
-            if (slash <= 0 || !liveMemories.has(id)) continue;
-            const scope = id.slice(0, slash) as MemoryScope, name = id.slice(slash + 1);
-            if (!seen.has(memoryReadKey(scope, name))) {hasUnread = true; break;}
-          } else {
-            const lower = id.toLowerCase();
-            if (!liveSkills.has(lower)) continue;
-            if (!seen.has(skillReadKey(lower))) {hasUnread = true; break;}
-          }
-        }
-        if (hasUnread) break;
-      }
-      if (tracked > 0 && !hasUnread) deps.dismissNotice?.(notice.id);
-    }
+      ...writeback('conflicts', n => 'kept ' + count(n, 'newer edit', 'newer edits')),
+      ...writeback('unsaved', n => count(n, 'memory', 'memories') + ' not saved'),
+      ...controls]});
   };
   const announce = (finished: Finished, startedAt: number): void => {
     const {report} = finished;
-    if (!report.recap && !report.changes.length && !report.skills.length && !report.fold) return;
+    if (!report.recap && !report.changes.length && !report.skills.length && !report.fold && !report.unsaved?.length && !report.conflicts?.length) return;
     if (!group || report.at - group.last > NOTICE_COALESCE_MS) group = {id: 'harvest:' + session + ':' + startedAt, last: report.at, items: []};
     if (report.fold) finished.fold = {status: 'pending', ...report.fold};
     group.items.push(finished); group.last = report.at;
@@ -253,10 +219,18 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     render(group, report.at);
   };
   // The context manager tells what became of a staged compaction; the notice that offered it changes its button.
-  contexts.foldListener = (identity, event) => {
+  contexts.foldListener = (identity, event, {before, after, window}) => {
     const entry = folds.get(identity.ownerId);
-    if (!entry?.item.fold || event === 'staged') return;
-    entry.item.fold.status = event;
+    if (event === 'staged') return;
+    if (!entry?.item.fold) {
+      // After reopening, there is no in-memory group. Follow only existing, undismissed controls.
+      for (const record of deps.sessionNotices?.() ?? []) {
+        const next = updateFold(record, identity.ownerId, {status: event, before, after, window});
+        if (next !== record) deps.postNotice(next);
+      }
+      return;
+    }
+    entry.item.fold = {status: event, before, after, window};
     render(entry.group, entry.item.report.at);
   };
   /** One harvest or manual fork in flight as the timing sees it: `finished` also posts the notice. */
@@ -311,7 +285,7 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     readSet: (): Promise<ReadonlySet<string>> => readState.readSet(),
     /** Path of the project-local read-state file (never in the project tree). */
     readStatePath: readState.path,
-    /** Marks a memory (`<scope>/<name>`) or learned skill (`<name>`) read and clears any harvest notice whose items are all read. */
+    /** Marks a memory or learned skill read. This never acknowledges a failed write or compaction. */
     async markRead(kind: 'memory' | 'skill', id: string): Promise<void> {
       if (kind === 'memory') {
         const slash = id.indexOf('/');
@@ -321,14 +295,12 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
       } else {
         await readState.markRead(skillReadKey(id.toLowerCase()));
       }
-      await maybeClearHarvestNotices();
     },
     /** Deletes one record file; false when it did not exist. Rebuilds the prompt section so edits/deletes take effect. */
     async forget(scope: MemoryScope, name: string): Promise<boolean> {
       const removed = await memory.delete(name, scope);
       if (removed) {
         await readState.markUnread([memoryReadKey(scope, name)]).catch(() => {});
-        await maybeClearHarvestNotices();
       }
       return removed;
     },
@@ -338,7 +310,6 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
       if (!curator) throw new Error('Skill archive is not available.');
       const archived = await curator.archive(name, filePath);
       await readState.markUnread([skillReadKey(archived.name)]).catch(() => {});
-      await maybeClearHarvestNotices();
       return archived;
     },
     /** User-initiated promote (project → user): moves a project memory record into user memory and reloads the cached prompt section. */
@@ -351,7 +322,6 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
         await readState.markUnread([memoryReadKey('project', outcome.name)]).catch(() => {});
       }
       await refreshMemory();
-      await maybeClearHarvestNotices();
       return {ok: true, message: 'Promoted ' + outcome.name + ' to user memory.'};
     },
     /** User-initiated demote (user → project): moves a user memory record back into this project's memory and reloads the cached prompt section. */
@@ -364,7 +334,6 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
         await readState.markUnread([memoryReadKey('user', outcome.name)]).catch(() => {});
       }
       await refreshMemory();
-      await maybeClearHarvestNotices();
       return {ok: true, message: 'Demoted ' + outcome.name + ' to project memory.'};
     },
     /** User-initiated promote (project → user): bypasses harvest reuse gate, still refuses bodies naming project paths. */

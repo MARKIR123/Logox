@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {setImmediate as yieldTurn} from 'node:timers/promises';
 import {z} from 'zod';
 import {modelMessageSchema, turnUsageSchema, type ModelMessage} from '../runtime/messages.js';
-import {attachmentsSchema, taskOriginSchema, stepSchema} from '../runtime/contracts.js';
+import {attachmentsSchema, commandKeySchema, taskOriginSchema, stepSchema} from '../runtime/contracts.js';
 import {inputKindSchema, runtimeNoticeSchema} from '../runtime/provenance.js';
 import {deliverySchema, type Delivery} from '../runtime/delivery.js';
 import {systemEventSchema, type SystemEvent} from '../runtime/system-events.js';
@@ -37,7 +37,7 @@ export function storedMessage(entry: HistoryEntry): ModelMessage {
   if (entry.role === 'context') throw new Error('Runtime history requires its typed context message.');
   return {role: entry.role === 'tool' ? 'user' : entry.role, text: entry.text};
 }
-const heldInputSchema = z.strictObject({attachments: attachmentsSchema, id: z.string().min(1), sessionId: z.string(), ownerId: z.string(), windowId: z.string(), text: z.string(), time: z.number()});
+const heldInputSchema = z.strictObject({commandKey: commandKeySchema, attachments: attachmentsSchema, id: z.string().min(1), sessionId: z.string(), ownerId: z.string(), windowId: z.string(), text: z.string(), time: z.number()});
 export type HeldInput = z.infer<typeof heldInputSchema>;
 const branchSchema = z.strictObject({version: z.literal(1), id: z.string().regex(/^(?:[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?$/), sessionId: z.string(),
   hidden: z.record(z.string(), z.array(z.number().int().nonnegative())), excludedTasks: z.array(z.string()).default([])});
@@ -47,14 +47,6 @@ export const taskSchema = z.strictObject({activityId: z.string(), ownerId: z.str
   ...taskOriginSchema.shape,
   handoff: deliverySchema.optional(),
   error: z.string().max(2048).optional()});
-export const collaborationSchema = z.strictObject({
-  id: z.string().uuid(), sessionId: z.string(), activityId: z.string(), requester: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/),
-  target: z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/), reason: z.string().min(1).max(2000),
-  relatedActivities: z.array(z.string()).optional(),
-  status: z.enum(['pending', 'approved', 'rejected', 'closed', 'interrupted']),
-  messages: z.array(z.strictObject({from: z.string(), text: z.string().min(1).max(2000), activityId: z.string()})).max(6),
-});
-export type CollaborationRecord = z.infer<typeof collaborationSchema>;
 export type TaskCheckpoint = z.infer<typeof taskSchema>;
 const pendingSchema = z.strictObject({sessionId: z.string(), target: z.string(), activities: z.array(z.string())})
   .refine(value => value.activities.includes(value.target), 'Rewind range does not include the target');
@@ -262,11 +254,9 @@ export class Journal implements HistoryStore {
       } catch {}
       retained.push({owner, rounds, context});
     }
-    const collaborations = activities ? (await this.collaborations(sessionId)).filter(record => !activities.includes(record.activityId) && !record.messages.some(message => activities.includes(message.activityId)) && !record.relatedActivities?.some(activity => activities.includes(activity))) : [];
     const deliveries = activities ? (await this.loadDeliveries(sessionId)).filter(item =>
       ![item.sourceActivityId, item.rootActivityId, item.targetActivityId, item.recipientActivityId].some(activity => activity && activities.includes(activity))) : [];
     await atomicWrite(this.path(sessionId, '$deliveries') + '.' + id + '.queue.json', Buffer.from(JSON.stringify(deliveries)));
-    await atomicWrite(this.path(sessionId, '$collaboration') + '.' + id + '.records.json', Buffer.from(JSON.stringify(collaborations)));
     // Write candidate files first; a single final replace changes every actor's effective branch.
     for (const {owner, rounds, context} of retained) {
       const prefix = this.path(sessionId, owner) + '.' + id;
@@ -442,19 +432,6 @@ export class Journal implements HistoryStore {
     await mkdir(join(this.directory, sessionId), {recursive: true});
     await atomicWrite(file, Buffer.from(JSON.stringify(parsed, null, 2)));
   }
-  async collaborations(sessionId: string): Promise<CollaborationRecord[]> {
-    const raw = await this.read(await this.statePath(sessionId, '$collaboration', 'records'));
-    if (raw === undefined) return [];
-    const records = z.array(collaborationSchema).parse(JSON.parse(raw)), branch = await this.branch(sessionId);
-    if (records.some(record => record.sessionId !== sessionId || record.requester === record.target ||
-      record.messages.some(message => ![record.requester, record.target].includes(message.from)))) throw new Error('Invalid collaboration record identity');
-    return records.filter(record => !branch.excludedTasks.includes(record.activityId) && !record.messages.some(message => branch.excludedTasks.includes(message.activityId)) && !record.relatedActivities?.some(activity => branch.excludedTasks.includes(activity)));
-  }
-  async saveCollaborations(sessionId: string, records: readonly CollaborationRecord[]): Promise<void> {
-    const parsed = z.array(collaborationSchema).parse(records);
-    if (parsed.some(record => record.sessionId !== sessionId)) throw new Error('Invalid collaboration session identity');
-    await atomicWrite(await this.statePath(sessionId, '$collaboration', 'records'), Buffer.from(JSON.stringify(parsed)));
-  }
   async append(raw: HistoryEntry): Promise<void> {
     const entry = entrySchema.parse({...raw, time: raw.time ?? Date.now()});
     const file = this.path(entry.sessionId, entry.ownerId);
@@ -523,6 +500,18 @@ export class Journal implements HistoryStore {
     const entries = await this.load(sessionId, ownerId);
     const last = (await this.rounds(sessionId, ownerId, entries)).at(-1);
     return last && entries.slice(last.end).every(entry => entry.role === 'tool') ? last : undefined;
+  }
+  /** Lightweight peek of the newest saved round metadata without loading the raw JSONL ledger. */
+  async latestRoundMeta(sessionId: string, ownerId: string): Promise<{title?: string | undefined; status: RoundStatus} | undefined> {
+    const file = await this.statePath(sessionId, ownerId, 'rounds');
+    const raw = await this.read(file);
+    if (raw === undefined) return undefined;
+    try {
+      const records = await parseRecords(roundSchema, JSON.parse(raw));
+      const last = records.at(-1);
+      if (!last) return undefined;
+      return {status: last.status, ...(last.memory?.title ? {title: last.memory.title} : {})};
+    } catch {return undefined;}
   }
   async finishRecord(sessionId: string, ownerId: string, activityId: string, status: RoundStatus, placement: RoundPlacement = {kind: 'round'}): Promise<RoundRecord> {
     const entries = await this.load(sessionId, ownerId);

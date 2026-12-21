@@ -150,11 +150,16 @@ export function viewport(rows: RowSource, height: number, anchor: Anchor | null)
   const top = anchor?.messageId === '__top__';
   const hit = anchor && !top ? anchorRow(rows, anchor) : -1;
   const maxStart = Math.max(0, rows.length - height);
-  let start = top ? Math.max(0, Math.min(maxStart, anchor.line)) :
+  let start = top ? Math.max(0, anchor.line) :
     hit < 0 ? maxStart : Math.max(0, hit - (anchor?.screenOffset ?? 0));
   if (rows instanceof RowDocument) {
     const overscan = rows.viewportOverscan();
-    if (top || hit >= 0) start += rows.materializeWindow(start, height, overscan);
+    if (top && start >= rows.length) {
+      rows.materializeWindow(rows.length, 0, height + overscan);
+      if (start < rows.length) start += rows.materializeWindow(start, height, overscan);
+    } else if (top || hit >= 0) {
+      start += rows.materializeWindow(start, height, overscan);
+    }
     if ((!top && hit < 0) || start + height >= rows.length) {
       rows.materializeWindow(rows.length, 0, height + overscan);
       start = Math.max(0, rows.length - height);

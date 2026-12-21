@@ -11,7 +11,9 @@ import {stopReasonSchema} from './stop-reason.js';
 const id = z.string().trim().min(1);
 /** Positions are in the human-visible text, before any model-only delivery notice. */
 export const attachmentsSchema = z.array(z.strictObject({start: z.number().int().nonnegative(), number: z.number().int().positive()})).readonly().optional();
-export const taskOriginSchema = z.object({attachments: attachmentsSchema, parentActivityId: id.optional(), rootActivityId: id.optional(), batchId: id.optional(),
+/** Only an admitted slash invocation has this key. Do not infer one from pending or restored text. */
+export const commandKeySchema = z.string().min(1).max(200).optional();
+export const taskOriginSchema = z.object({commandKey: commandKeySchema, attachments: attachmentsSchema, parentActivityId: id.optional(), rootActivityId: id.optional(), batchId: id.optional(),
   /** Actor task handles belong to a dispatcher. Dispatch order survives restoration in a different ledger order. */
   actorDispatch: z.object({dispatcher: id, taskId: id.optional(), order: z.number().int().nonnegative()}).optional(),
   /** The plan node this task carries out (`src/runtime/plan.ts`); the plan holds the link, the activity keeps the origin. */
@@ -151,8 +153,10 @@ export interface Message {
   readonly systemPresentation?: SystemPresentation;
   readonly systemEventKind?: SystemEvent['kind'];
   readonly systemTitle?: string;
+  readonly externalReport?: NonNullable<SystemEvent['externalReport']>;
   readonly systemReplay?: boolean;
   readonly networkNotice?: NetworkNotice;
+  readonly reentry?: boolean;
   /** The interrupted step ID marks partial prose in place, separate from the replacement answer. */
   readonly droppedByAttempt?: string;
   /** On a released report (`[Report from …]`): the activity it reports on, whose state and recorded changes the receipt shows and whose card it links to. */
@@ -272,6 +276,7 @@ export interface PendingInput {
   readonly windowId: string;
   readonly text: string; readonly time: number;
   readonly attachments?: z.infer<typeof attachmentsSchema>;
+  readonly commandKey?: z.infer<typeof commandKeySchema>;
   /** Loaded from a previous process: it stays held until the human sends or discards it, and never auto-delivers. */
   readonly restored?: true;
 }

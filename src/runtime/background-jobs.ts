@@ -38,8 +38,8 @@ export interface BackgroundJob {
   /** The runtime's `<automa-result>` block. */
   block?: string;
   delivered: boolean;
-  /** A `wait` call is waiting for this job: its result is returned there and never sent as a message. */
-  claimed?: boolean;
+  /** Active waits suppress automatic delivery until the last one cancels or a wait takes the result. */
+  claims?: number;
 }
 
 /** One background dispatch. */
@@ -54,7 +54,7 @@ interface Group extends BackgroundDispatch {
   readonly sink: BackgroundSink;
   readonly pending: BackgroundJob[];
   timer: ReturnType<typeof setTimeout> | undefined;
-  sending: boolean;
+  sending: BackgroundJob[] | undefined;
   closed: boolean;
 }
 
@@ -71,7 +71,7 @@ export class BackgroundBoard {
   /** Registers a dispatch whose jobs start as `waiting`, `queued` or `running`. */
   start(scope: BackgroundScope, controller: AbortController, jobs: readonly {id: string; name?: string | undefined; title: string; state: Exclude<BackgroundState, 'ended'>}[], sink: BackgroundSink): BackgroundDispatch {
     const group: Group = {scope, controller, sink, jobs: new Map(jobs.map(job => [job.id, {id: job.id, ...(job.name ? {name: job.name} : {}), title: job.title, state: job.state, delivered: false}])),
-      pending: [], timer: undefined, sending: false, closed: false};
+      pending: [], timer: undefined, sending: undefined, closed: false};
     this.groups.add(group);
     this.changed();
     return group;
@@ -87,7 +87,7 @@ export class BackgroundBoard {
       const job = group.jobs.get(result.id);
       if (!job || job.state === 'ended') continue;
       job.state = 'ended'; job.status = result.status; job.block = result.block;
-      if (!job.delivered && !job.claimed) group.pending.push(job);
+      if (!job.delivered && !job.claims) group.pending.push(job);
     }
     this.changed();
     if (group.closed || !group.pending.length) return;
@@ -100,20 +100,21 @@ export class BackgroundBoard {
   private async flushGroup(group: Group): Promise<void> {
     if (group.sending || group.closed || !group.pending.length) return;
     if (group.timer) {clearTimeout(group.timer); group.timer = undefined;}
-    group.sending = true;
     const batch = group.pending.splice(0);
+    group.sending = batch;
     let sent = false;
     try {sent = await group.sink.deliver(batch.map(job => job.block ?? '').join('\n\n'), batch.map(job => job.id));} catch {sent = false;}
-    finally {group.sending = false;}
+    finally {group.sending = undefined;}
     if (group.closed) return;
     if (sent) {
-      // A result read through `wait` while this message was on its way counts as delivered either way.
       for (const job of batch) job.delivered = true;
       group.sink.delivered?.(batch.map(job => job.id));
     } else {
-      group.pending.unshift(...batch.filter(job => !job.delivered));
-      group.timer ??= setTimeout(() => {group.timer = undefined; void this.flushGroup(group);}, RETRY_MS);
-      group.timer.unref?.();
+      group.pending.unshift(...batch.filter(job => !job.claims));
+      if (group.pending.length) {
+        group.timer ??= setTimeout(() => {group.timer = undefined; void this.flushGroup(group);}, RETRY_MS);
+        group.timer.unref?.();
+      }
     }
     this.changed();
     if (group.pending.length && !group.timer) void this.flushGroup(group);
@@ -156,41 +157,43 @@ export class BackgroundBoard {
     return open;
   }
 
-  /** Resolves when every named job has ended; rejects with the signal's reason. Never sends a request. */
-  async untilEnded(jobs: readonly BackgroundJob[], signal: AbortSignal): Promise<void> {
-    while (jobs.some(job => job.state !== 'ended')) await this.nextChange(60_000, signal);
-  }
-
-  /** A `wait` call starts waiting for these jobs: they leave the delivery batch and are not delivered by message, whenever they end. */
-  claim(jobs: readonly BackgroundJob[]): void {
-    for (const job of jobs) {
-      job.claimed = true;
-      for (const group of this.groups) {const at = group.pending.indexOf(job); if (at >= 0) group.pending.splice(at, 1);}
+  /** Reserve before parking. An in-flight message has first refusal; concurrent waits share
+   * reservations, but only the first to take a result receives its block. */
+  async wait(jobs: readonly {group: BackgroundDispatch; job: BackgroundJob}[], signal: AbortSignal): Promise<ReadonlySet<BackgroundJob>> {
+    const items = jobs as readonly {group: Group; job: BackgroundJob}[];
+    for (const {group, job} of items) {
+      job.claims = (job.claims ?? 0) + 1;
+      const at = group.pending.indexOf(job);
+      if (at >= 0) group.pending.splice(at, 1);
     }
-  }
-
-  /** The `wait` call ended without taking the jobs (cancelled): results already in are delivered by message after all. */
-  unclaim(jobs: readonly {group: BackgroundDispatch; job: BackgroundJob}[]): void {
-    for (const {group, job} of jobs) {
-      if (!job.claimed) continue;
-      job.claimed = false;
-      if (job.state === 'ended' && !job.delivered && !(group as Group).closed) {(group as Group).pending.push(job); void this.flushGroup(group as Group);}
+    try {
+      for (;;) {
+        signal.throwIfAborted();
+        if (items.some(({group}) => group.closed)) throw new Error('The dispatcher task ended.');
+        if (!items.some(({group, job}) => job.state !== 'ended' || group.sending?.includes(job))) break;
+        await this.nextChange(60_000, signal);
+      }
+      const taken = new Set<BackgroundJob>();
+      const byGroup = new Map<Group, string[]>();
+      for (const {group, job} of items) {
+        if (job.delivered) continue;
+        job.delivered = true;
+        taken.add(job);
+        byGroup.set(group, [...byGroup.get(group) ?? [], job.id]);
+      }
+      for (const [group, ids] of byGroup) group.sink.delivered?.(ids);
+      if (taken.size) this.changed();
+      return taken;
+    } finally {
+      // Cancellation returns completed jobs to their original batch, except those still in flight.
+      const resume = new Set<Group>();
+      for (const {group, job} of items) {
+        if (--job.claims! || group.closed || job.delivered || job.state !== 'ended' || group.sending?.includes(job)) continue;
+        group.pending.push(job);
+        resume.add(group);
+      }
+      for (const group of resume) void this.flushGroup(group);
     }
-  }
-
-  /** The named jobs' results are taken by a `wait` call: they leave the delivery batch and count as delivered. */
-  take(jobs: readonly {group: BackgroundDispatch; job: BackgroundJob}[]): void {
-    const byGroup = new Map<Group, string[]>();
-    for (const {group, job} of jobs) {
-      if (job.state !== 'ended' || job.delivered) continue;
-      job.delivered = true;
-      const owner = group as Group;
-      const at = owner.pending.indexOf(job);
-      if (at >= 0) owner.pending.splice(at, 1);
-      byGroup.set(owner, [...byGroup.get(owner) ?? [], job.id]);
-    }
-    for (const [group, ids] of byGroup) group.sink.delivered?.(ids);
-    this.changed();
   }
 
   /** The dispatcher's task ended, however it ended: its background jobs are cancelled and nothing is delivered any more. */

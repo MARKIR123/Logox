@@ -8,6 +8,7 @@ import {palette} from '../appearance/theme.js';
 import {clipEllipsis, clipLine, displayWidth, safeText} from '../terminal/text.js';
 import {inRegion, useAccent, useMouse, usePointer, type Pointer, type Region} from '../terminal/mouse.js';
 import {paneTiers} from './split-pane.js';
+import {HintText} from './key-hints.js';
 
 export function panePadding(width: number): number {return width >= 8 ? 2 : 0;}
 interface FrameOptions {
@@ -140,9 +141,7 @@ export function PanelFrame(props: FrameLayoutInput & {
     {tabDivider && <TabDividerRule columns={columns} color={accent} lights={tabLights} motion={motion} padding={padding}/>}
     <Box height={bodyHeight} flexShrink={0} overflow="hidden" flexDirection="column" paddingX={bleed ? 0 : padding}>{children}</Box>
     {context !== undefined && <Box height={1} flexShrink={0} paddingX={padding}><Text color={palette.muted} wrap="truncate">{context}</Text></Box>}
-    <Box height={1} flexShrink={0} paddingX={padding}><Text color={palette.muted} wrap="truncate">{parts
-      ? parts.map((part, index) => <Text key={index} {...(part === hovered && hoverColor ? {color: hoverColor, bold: true} : {})}>{part.text}</Text>)
-      : clipLine(footer, columns)}</Text></Box>
+    <Box height={1} flexShrink={0} paddingX={padding}><HintText text={clipLine(footer, columns)} parts={parts} hovered={hovered} hoverColor={hoverColor}/></Box>
     {bottomRule && rule}
   </Box>;
 }

@@ -23,11 +23,15 @@ export type ReadFact = z.infer<typeof readFactSchema>;
 const searchFactSchema = z.strictObject({
   mode: z.enum(['glob', 'files_with_matches', 'count', 'content']), files: count, matches: count,
   context: count, clipped: count, limited: z.boolean(), limit: count.positive(),
+  /** Stored inline content uses file headings; live cards and saved indexes do not. */
+  grouped: z.literal(true).optional(),
 });
 export type SearchFact = z.infer<typeof searchFactSchema>;
 export const toolFactsSchema = z.strictObject({
   read: readFactSchema.optional(), search: searchFactSchema.optional(), indexed: z.literal(true).optional(),
   file: fileChangeSchema.optional(), command: commandSchema.optional(),
+  /** A direct, read-only answer returned with the ask, without an actor turn or a pending wait. */
+  consultation: z.strictObject({answer: z.string(), model: z.string()}).optional(),
   /** ShellJob observation: the originating Shell call, not this query. */
   launchId: z.string().optional(),
   /** Start of a follow-up command's receipt, relative to the original result. */
@@ -57,7 +61,9 @@ export function jobFact(job: BackgroundJob): CommandFact {
 export function withCommand(file: ToolResult, shell: ToolResult): ToolResult {
   const prefix = file.text + '\n';
   const command = shell.facts?.command ?? {state: shell.disposition ?? 'error'};
-  return {...shell, ...(file.workspaceWrite ? {workspaceWrite: true} : {}), fileWritten: true,
+  // Even if Steer prevented the command, the file operation itself ran.
+  const {unexecuted: _commandNotRun, ...outcome} = shell;
+  return {...outcome, ...(file.workspaceWrite ? {workspaceWrite: true} : {}), fileWritten: true,
     facts: {...file.facts, command, commandStart: prefix.length}, text: prefix + shell.text};
 }
 

@@ -33,6 +33,8 @@ export function moveWord(draft: Draft, direction: -1 | 1): Draft {
   return placeCursor(draft, cursor);
 }
 
+export interface HistoryPosition {readonly current: number; readonly total: number}
+
 /** A window's accepted inputs and an exact scratch draft to return to after browsing. */
 export class InputHistory {
   private entries: Pick<Draft, 'text' | 'attachments'>[] = [];
@@ -46,6 +48,13 @@ export class InputHistory {
       this.entries.push({text, ...(attachments?.length ? {attachments} : {})});
     }
     this.index = undefined;
+  }
+  /** A caret move or selection keeps the recalled entry. Editing its contents makes it a draft. */
+  position(draft: Draft): HistoryPosition | undefined {
+    if (this.index === undefined) return;
+    const entry = this.entries[this.index]!;
+    if (entry.text !== draft.text || entry.attachments !== draft.attachments) return;
+    return {current: this.entries.length - this.index, total: this.entries.length};
   }
   browse(current: Draft, direction: -1 | 1): Draft {
     if (!this.entries.length || this.index === undefined && direction > 0) return current;

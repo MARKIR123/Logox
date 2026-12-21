@@ -14,6 +14,17 @@ export function reportProgress(reported: readonly string[], running: readonly st
     (waitsForHuman ? '; held until the human speaks again' : '');
 }
 export const DIRECTOR_FAILURE = 'An Actor task ended abnormally. Inspect what it left before choosing an option. Denied permissions stay denied.';
+
+/** The event records what happened, not an enduring assessment of an actor or its login. */
+export function historicalFailure(category: string, time: number, now: number, resetAt?: number): string {
+  const minutes = Math.floor(Math.max(0, now - time) / 60000);
+  const age = minutes >= 60 ? `${Math.floor(minutes / 60)}h ${minutes % 60}m` : minutes ? `${minutes}m` : '<1m';
+  const reset = resetAt ? ` Reported reset ${new Date(resetAt).toISOString()} ${resetAt > now ? 'is still ahead; do not retry early' : 'has passed, not proof of recovery'}.` : '';
+  return `Historical failure (${category}, ${age} ago); current availability unknown.${reset}`;
+}
+export const CHECK_PROVIDER_SETUP = 'Check the prior configuration or sign-in problem before resuming; elapsed time alone does not fix it.';
+export const NO_RECOVERY_TARGET = 'No confirmed unfinished assignment here. Check current work before acting; do not duplicate it.';
+export const RESUME_ORIGINAL = 'If the current instructions continue this work, inspect effects and resume the original assignments below before taking over. Keep completed work and denials. No probes, automatic account changes or retry loops.';
 /** One verb of the recovery menu and the exact call (or instruction) that performs it. */
 export interface RecoveryOption {readonly verb: string; readonly call: string}
 export const RECOVERY_OPTIONS_HEADER = 'Options:';

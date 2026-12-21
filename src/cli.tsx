@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {loadTerminalExtensions} from './terminal-extensions.js';
 import {enableCompileCache} from 'node:module';
-import {readBuild, receiveTarget, replaceTerminal, runTerminal, type ResumeTarget} from './terminal-launch.js';
+import {guardTerminalHandoff, readBuild, receiveTarget, replaceTerminal, runTerminal, type ResumeTarget} from './terminal-launch.js';
 import {parseArgs} from 'node:util';
 import {setUiNodeEnv} from './project-env.js';
 import {HEADLESS_HELP, isHeadlessArgv} from './headless-cli.js';
@@ -160,6 +160,7 @@ async function main(): Promise<void> {
   let next: ResumeTarget | undefined;
   const terminal = interactive ? withBuildReload(application!, extensions?.version ?? readBuild, () => {
     next = {projectRoot: application!.activeSession().projectRoot, sessionId: application!.sessionId, ...(extensions ? {extensions: extensions.snapshot()} : {})};
+    guardTerminalHandoff();
     instance.unmount();
   }, readBuild) : application;
   if (prior) application!.activeSession().systemNotice('New build loaded. Session restored. Prompt cache may be cold.', 'command_result');

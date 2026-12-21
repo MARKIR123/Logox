@@ -132,14 +132,16 @@ export class RuntimeStore {
     this.publish('messages');
     return id;
   }
-  system(event: Pick<SystemEvent, 'id' | 'sessionId' | 'ownerId' | 'text' | 'time' | 'activityId' | 'presentation' | 'title' | 'networkNotice'> &
+  system(event: Pick<SystemEvent, 'id' | 'sessionId' | 'ownerId' | 'text' | 'time' | 'activityId' | 'presentation' | 'title' | 'networkNotice' | 'externalReport' | 'reentry'> &
     Partial<Pick<SystemEvent, 'kind'>>, replay = false): void {
     if (this.messageIndex.has(event.id)) return;
     const {id, sessionId, ownerId, text, time, activityId, presentation, title} = event;
     const entry = immutable({id, sessionId, ownerId, text, time, role: 'system' as const, systemReplay: replay,
       ...(activityId ? {activityId} : {}), ...(presentation !== undefined ? {systemPresentation: presentation} : {}),
       ...(title !== undefined ? {systemTitle: title} : {}), ...(event.kind !== undefined ? {systemEventKind: event.kind} : {}),
-      ...(event.networkNotice ? {networkNotice: event.networkNotice} : {})});
+      ...(event.externalReport ? {externalReport: event.externalReport} : {}),
+      ...(event.networkNotice ? {networkNotice: event.networkNotice} : {}),
+      ...(event.reentry ? {reentry: true} : {})});
     const lastTime = this.messages.at(-1)?.time ?? -Infinity;
     this.dirty.add(this.messages.length);
     this.messages.push(entry);
@@ -214,7 +216,7 @@ export class RuntimeStore {
     this.publish('messages');
   }
   /** Messages waiting for a busy target (shown above the composer, never in the timeline). */
-  addPending(input: Pick<PendingInput, 'sessionId' | 'ownerId' | 'windowId' | 'text'> & Partial<Pick<PendingInput, 'id' | 'time' | 'restored' | 'attachments'>>): string {
+  addPending(input: Pick<PendingInput, 'sessionId' | 'ownerId' | 'windowId' | 'text'> & Partial<Pick<PendingInput, 'id' | 'time' | 'restored' | 'attachments' | 'commandKey'>>): string {
     const id = input.id ?? randomUUID();
     this.pending = immutable([...this.pending, immutable({time: Date.now(), ...input, id})]);
     this.publish('pending');

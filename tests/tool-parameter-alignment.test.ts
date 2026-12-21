@@ -47,6 +47,7 @@ test('invalid arguments give the model concrete fields, JSON syntax, and Shell t
   assert.match(error('Read', '{"file_path":"input.txt",}'), /complete JSON object.*no trailing comma/);
   assert.match(error('Read', '{"file_path":"input.txt","offset":"10","unused":true}'), /offset.*wrong type.*number.*"unused".*Remove/s);
   assert.match(error('Shell', '{"command":"npm test","timeout":600000}'), /timeout.*seconds.*600.*run_in_background.*ShellJob/);
+  assert.match(error('WebSearch', JSON.stringify({query: '  ' + 'x'.repeat(525) + '  '})), /query is too long .525\/512 characters/);
   for (const wait of [90, 'none']) {
     assert.match(error('ShellJob', JSON.stringify({id: 'job-1', wait})), /Omit wait to read status and output.*true.*"unlimited".*"90s"/);
   }

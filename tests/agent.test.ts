@@ -268,20 +268,25 @@ test('达到循环额度由用户续做或停止，不自动假装完成', async
   } finally {await f.cleanup();}
 });
 
-test('未识别的暂时故障只在可见增量之前重试，已显示的中断回复保存到历史', async () => {
+test('暂时故障在可见增量前后都按 max_retries 有界重试，最后一次的中断回复保存到历史并带失败标记', {timeout: 10000}, async () => {
   let count = 0;
   const f = await fixture({async respond(_request, onDelta) {
     count++;
     if (count === 1) throw new ProviderError('busy', true);
-    onDelta({kind: 'text', text: '半段回复'});
+    onDelta({kind: 'text', text: '半段回复' + count});
     throw new ProviderError('dropped', true);
   }});
   try {
     const handle = f.app.ensemble.dispatch('logox', '连接');
     await handle.done;
-    assert.equal(count, 2);
+    assert.equal(count, 4, 'one first attempt plus the default three retries, never more');
     assert.equal(f.app.store.activities.get('test', handle.activityId)?.status, 'failed');
-    assert.equal((await f.app.journal.load('test', 'logox')).at(-1)?.text, '半段回复');
+    const ledger = await f.app.journal.load('test', 'logox');
+    const replies = ledger.filter(entry => entry.message?.role === 'assistant' && entry.message.text.startsWith('半段回复'));
+    assert.deepEqual(replies.map(entry => entry.message?.role === 'assistant' && !!entry.message.contextExcluded), [true, true, false]);
+    assert.equal(replies.at(-1)?.text, '半段回复4');
+    assert.equal(ledger.at(-1)?.message?.role, 'context');
+    assert.match(ledger.at(-1)?.text ?? '', /^\[Reply cut off by a model failure\]/);
   } finally {await f.cleanup();}
 });
 
@@ -387,7 +392,7 @@ test('文件搜索使用实际 rg，忽略敏感文件，达到全局上限后�
     assert.equal(tools.length, 2);
     assert.match(tools[0]!.text, /public.txt/);
     assert.ok(!tools[0]!.text.includes('secret.txt'));
-    assert.match(tools[1]!.text, /needle/);
+    assert.equal(tools[1]!.text, 'public.txt\n1: needle one\n2: needle two\n(Search stopped at 2 records.)');
     assert.ok(!tools[1]!.text.includes('private'));
     assert.equal(tools[1]!.text.split('\n').filter(line => line.includes('needle')).length, 2);
     observed = true; return assistant();
@@ -399,6 +404,9 @@ test('文件搜索使用实际 rg，忽略敏感文件，达到全局上限后�
     await writeFile(join(f.cwd, 'public.txt'), 'needle one\nneedle two\nneedle three\n');
     await f.app.ensemble.dispatch('aletheia', '搜索').done;
     assert.equal(observed, true);
+    const entry = (await f.app.journal.load('test', 'aletheia')).find(item => item.message?.role === 'tool' && item.message.name === 'grep');
+    assert.equal(entry?.step?.facts?.search?.grouped, true);
+    assert.match(entry!.text, /^public\.txt\n1: needle one/);
     assert.equal(f.app.store.interactions.list().length, 0);
   } finally {await f.cleanup();}
 });

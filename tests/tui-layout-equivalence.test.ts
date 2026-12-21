@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {viewport} from '../src/tui/timeline/viewport.js';
 import {overlayView} from '../src/tui/timeline/timeline-overlay.js';
-import type {RowDocument} from '../src/tui/timeline/row-document.js';
+import {RowDocument, type TimelineBlock} from '../src/tui/timeline/row-document.js';
 import {buildStageDocument, buildStageRows, stageScrollerIndex} from '../src/tui/timeline/stage.js';
 import {presentedSegments} from '../src/tui/timeline/row-presentation.js';
 import {encodeRow} from '../src/tui/terminal/terminal-plane.js';
@@ -321,4 +321,56 @@ test('selectionCells and markdown sourceCells stay accurate for drag selection a
   const lines = layoutMarkdown('Hello **中文** `x`', 40);
   const serialized = JSON.parse(JSON.stringify(lines));
   assert.ok(Array.isArray(serialized[0].cells) && serialized[0].cells.length > 0, 'JSON serialization preserves cells');
+});
+
+test('__top__ anchor resolves identically before and after measuring underestimated deferred tail blocks', () => {
+  const store = new RuntimeStore();
+  const sessionId = 'top-anchor-deferred-approval';
+  for (let i = 0; i < 45; i++) store.message(sessionId, 'logox', 'assistant', 'history row ' + i);
+  const ticket = store.interactions.open({
+    kind: 'permission', sessionId, ownerId: 'techne', activityId: 'a',
+    title: 'Write file', tool: 'Write', arguments: {}, reason: 'Approval needed',
+  });
+  const snap = store.getSnapshot();
+  const full = buildStageRows(snap, sessionId, 'logox', 78, {}, null, {}, undefined, {activeShortcutsId: ticket.requestId});
+  const approvalIndex = full.findIndex(r => r.messageId === ticket.requestId);
+  assert.ok(approvalIndex > 0);
+  const anchor = {messageId: '__top__', line: approvalIndex - 1};
+  const expected = viewport(full, 20, anchor);
+
+  // Cold unmeasured RowDocument: deferred interaction block starts with estimatedHeight < actualHeight.
+  const doc = buildStageDocument(snap, sessionId, 'logox', 78, {}, null, {}, undefined, {activeShortcutsId: ticket.requestId});
+  assert.ok(doc.length < full.length, 'unmeasured document underestimates deferred interaction block');
+  const first = viewport(doc, 20, anchor);
+  const second = viewport(doc, 20, anchor);
+  assert.equal(first.start, expected.start, 'first viewport call must not prematurely clamp against underestimated doc.length');
+  assert.equal(second.start, first.start, 'repeated viewport calls must be idempotent');
+  assert.deepEqual(first.rows.map(r => r.text), expected.rows.map(r => r.text));
+  assert.deepEqual(second.rows.map(r => r.text), expected.rows.map(r => r.text));
+
+  // Synthetic case: __top__ anchor past initial estimatedLength when tail grows past anchor.line, and past trueLength.
+  const flat: SceneRow[] = [
+    ...Array.from({length: 90}, (_, i): SceneRow => ({
+      messageId: 'm' + i, line: 0, text: 'row ' + i, tone: 'body', railColor: '', gutterCols: 0, softWrap: false, noSelect: false,
+    })),
+    ...Array.from({length: 40}, (_, line): SceneRow => ({
+      messageId: 'tail', line, text: 'tail ' + line, tone: 'body', railColor: '', gutterCols: 0, softWrap: false, noSelect: false,
+    })),
+  ];
+  const makeDoc = () => new RowDocument([
+    ...flat.slice(0, 90).map((row, i): TimelineBlock => ({
+      id: 'b' + i, messageId: row.messageId, roundIndex: 0, estimatedHeight: 1, materialize: () => [row],
+    })),
+    {id: 'tail', messageId: 'tail', roundIndex: 0, estimatedHeight: 6, materialize: () => flat.slice(90)},
+  ], 80);
+  for (const line of [80, 98, 120, 9999]) {
+    const a = {messageId: '__top__', line};
+    const d = makeDoc();
+    const v1 = viewport(d, 20, a);
+    const v2 = viewport(d, 20, a);
+    const ref = viewport(flat, 20, a);
+    assert.equal(v1.start, ref.start, `unmeasured __top__ line=${line} matches flat start`);
+    assert.equal(v2.start, v1.start, `unmeasured __top__ line=${line} is idempotent`);
+    assert.deepEqual(v1.rows.map(r => r.text), ref.rows.map(r => r.text));
+  }
 });

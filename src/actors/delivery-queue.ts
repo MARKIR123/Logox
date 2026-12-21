@@ -107,6 +107,8 @@ export class DeliveryQueue {
       return item;
     });
   }
+  /** Render time-sensitive advice into the receiving ledger only. Redelivery recomputes from the immutable observation. */
+  onProviderFailures?: (items: readonly Delivery[]) => Promise<ReadonlyMap<string, string>>;
   drain(ownerId: string, activityId: string, boundary: 'step' | 'close' = 'step'): Promise<{messages: ModelMessage[]; humanInputs: string[]; userOrDirector: boolean; notes: readonly Delivery[]; reports: readonly ReportBlock[]; notices: readonly {readonly notice: RuntimeNotice; readonly source: string; readonly text: string}[]}> {
     return this.run(async () => {
       // A hold coalesces wakes, not reads. At close a partial batch alone must not force another model request.
@@ -120,13 +122,15 @@ export class DeliveryQueue {
       const groups: Delivery[][] = fresh.filter(item => item.kind === 'human_steer' || item.notice).map(item => [item]);
       const coordination = fresh.filter(item => item.kind !== 'human_steer' && !item.notice);
       if (coordination.length) groups.push(coordination);
+      const failures = coordination.filter(item => item.kind === 'failure' && item.providerInterruption);
+      const advice = failures.length && isDirector(ownerId) ? await this.onProviderFailures?.(failures) : undefined;
       const messages: ModelMessage[] = [], notices: {notice: RuntimeNotice; source: string; text: string}[] = [];
       for (const group of groups) {
         const first = group[0]!;
         const human = first.kind === 'human_steer';
         const source = group.length === 1 ? first.source : 'coordination';
         const kind = human ? 'human' : group.every(item => item.inputKind === first.inputKind) ? first.inputKind : 'actor';
-        const body = (group.some(item => item.kind === 'report') ? DIRECTOR_RESULTS_READY + '\n\n' : '') + group.map(item => formatEventHeader(item) + '\n' + item.text).join('\n\n');
+        const body = (group.some(item => item.kind === 'report') ? DIRECTOR_RESULTS_READY + '\n\n' : '') + group.map(item => formatEventHeader(item) + '\n' + (advice?.get(item.id) ?? '') + item.text).join('\n\n');
         const text = human ? first.text : body;
         // The ledger stores exactly what the model saw (notice included) so resume reproduces it; the timeline strips the notice with `steeredText()`.
         const modelText = human ? steeredModelText(text) : text;

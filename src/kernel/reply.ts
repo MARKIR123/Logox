@@ -3,7 +3,7 @@ import type {Step} from '../runtime/contracts.js';
 import {ECHO_REMINDER, ECHO_STOP_ERROR, LOOP_STOP_ERROR, SYNOPSIS_CLOSING_TOOL_RESULT, TEXT_CALL_RECOVERED_NOTE} from '../prompts/runtime/recovery.js';
 import {LOOP_STREAK} from './repeat-guard.js';
 import {isTextToolCall} from './turn-outcome.js';
-import {hasQueuedInput, type ModelTurnResult} from './model-turn.js';
+import {hasQueuedInput, modelFailureNotice, type ModelTurnResult} from './model-turn.js';
 import {createRuntimeContextMessage} from '../runtime/context-updates.js';
 import {parseSynopsis, synopsisBlock} from '../context/synopsis.js';
 import {isDirector} from '../runtime/director-id.js';
@@ -167,6 +167,7 @@ export async function settleReply(run: AgentRun, kind: TurnOutcome, reply: Reply
     }
     case 'abnormal_stop':
       await persist(turn.message, thinkingStep);
+      if (turn.message.text.trim()) await persist(modelFailureNotice(run.context.activityId));
       throw new Error('The model did not finish this turn normally (missing a valid stop reason or tool calls)');
   }
 }

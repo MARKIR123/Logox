@@ -1,6 +1,6 @@
 # AGENTS.md — LOGOX Signpost
 
-LOGOX is a full-screen terminal coding assistant (Node.js, TypeScript, React/Ink) that replaces the legacy Python project. A Director (Logox) works directly on trivial tasks and orchestrates a persistent ensemble of companion actors (Techne, Kalon, Aletheia) for substantive work. Phase roadmap: Basic Features -> Anamnesis Dreaming -> Persistent Subagents. This file is the entry map for external coding agents and is also loaded by Logox as project rules, so it stays short.
+LOGOX is a Persistent Workspace for LLM. Its current interface is a full-screen terminal coding assistant (Node.js, TypeScript, React/Ink). A Director (Logox) works directly on trivial tasks and orchestrates a persistent ensemble of companion actors (Techne, Kalon, Aletheia) for substantive work. For priorities see [the roadmap](docs/ROADMAP.md#接手索引); if available, docs/development/STATUS.md adds local decision sources. Plans are not authorization. This file is the entry map for external coding agents and is also loaded by Logox as project rules, so it stays short.
 
 ## 1. Navigation Protocol (FSP)
 

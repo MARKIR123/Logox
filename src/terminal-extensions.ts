@@ -96,8 +96,8 @@ export async function loadTerminalExtensions(native: Terminal, home: string, cwd
   const definitions: CommandDefinition[] = [{name: 'plugins', description: 'Inspect terminal plugins and commands', usage: '/plugins', argument: 'none'}];
   for (const [name, command] of commands) definitions.push({name, description: command.description, usage: '/' + name, argument: 'none'});
   const application: Terminal = Object.create(native);
-  application.commandContext = () => {
-    const base = native.commandContext();
+  application.commandContext = actorId => {
+    const base = native.commandContext(actorId);
     return {...base, terminalCommands: definitions,
       customCommands: (base.customCommands ?? []).filter(c => c.name !== 'plugins' && !commands.has(c.name))};
   };

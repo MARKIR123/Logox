@@ -91,6 +91,35 @@ test('comparison uses only matching per-task revisions, even after a suite expan
   await assert.rejects(loadSuite('t02,t02'));
 });
 
+test('comparison names regressions even when the total rises or stays flat', async () => {
+  const solved = await recall.evaluate(recall.reference);
+  function report(...misses) {
+    const checks = {...solved.checks};
+    for (const id of misses) checks['session-3/' + id] = false;
+    return {format:1,rows:[{...solved,checks,status:'completed',usage:{},score:100*(1-misses.length/solved.total)}]};
+  }
+  const a = report('J','K','O','P'), b = report('J','L','O'), c = report('I','J','P');
+  assert.ok(compare(a,b).includes('改善 2 `session-3/K` `session-3/P`；退步 1 `session-3/L`；仍失败 2 `session-3/J` `session-3/O`；持续通过 11'));
+  assert.ok(compare(b,c).includes('改善 2 `session-3/L` `session-3/O`；退步 2 `session-3/I` `session-3/P`；仍失败 1 `session-3/J`；持续通过 11'));
+});
+
+test('comparison excludes unfinished rows and never treats a missing check as failure', () => {
+  const row = {id:'t02',key:'v',score:0,status:'completed',checks:{one:true,two:false},total:2,usage:{}};
+  const a = {format:1,rows:[row,{...row,id:'t04'}],fingerprint:{model:'a'}};
+  const b = {...a,fingerprint:{model:'b'},rows:[row,{...row,id:'t04',checks:{one:false,two:true}}]};
+  for (const partial of [{...b,interruptedAt:'t04'}, {...b,rows:[row,{...b.rows[1],status:'failed'}]}]) {
+    const result = compare(a,partial);
+    assert.match(result,/运行条件有变化（model）/);
+    assert.match(result,/1\/2 道/);
+    assert.doesNotMatch(result,/- t04：/);
+  }
+  for (const checks of [undefined,{one:false},{one:false,two:null},{one:false,other:true}]) {
+    const result = compare(a,{...b,rows:[row,{...b.rows[1],checks}]});
+    assert.match(result,/- t04：检查点不全或不一致/);
+    assert.doesNotMatch(result,/退步 1/);
+  }
+});
+
 test('Quick and Full support explicit task selections', async () => {
   const ids = async (...args) => (await loadSuite(...args)).map(task => task.id);
   assert.deepEqual(await ids(undefined,'quick'),['t04','t09']);
@@ -265,6 +294,11 @@ test('headless CLI with loopback model, paired snapshots, report and offline rep
   assert.match(JSON.stringify(receipt),/undefined-undefined-denied-denied/);
   const folder = result.stdout.match(/Results: (.+)/)[1].trim();
   const summary = JSON.parse(await readFile(join(folder,'eval-summary.v1.json'),'utf8'));
+  const delta = await readFile(join(folder,'comparison.md'),'utf8');
+  assert.match(delta,/改善 0；退步 0；仍失败 \d+ .*持续通过 \d+/);
+  const offline = await runCommand(process.execPath,[cli,'compare',join(folder,'fresh'),join(folder,'personal')]);
+  assert.equal(offline.code,0,offline.stderr);
+  assert.equal(offline.stdout.trim(),delta.trim());
   assert.equal(summary.personal.importedAssets.find(a => a.kind === 'program').assetId,'program:sentinel');
   assert.equal(summary.actualRunUsage.inputTokens,60);
   assert.equal(summary.actualRunUsage.outputTokens,16);

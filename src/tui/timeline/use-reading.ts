@@ -30,6 +30,7 @@ export interface ReadingInput {
   contentSelection: MutableRefObject<ContentSelection | null>;
   hoveredFoldIdRef: MutableRefObject<string | null>;
   view: OverlaidView;
+  decorateView?: ((view: OverlaidView) => OverlaidView) | undefined;
   updateJump?: ((unseen: number | undefined) => void) | undefined;
   /** Per window: the row count when the person left the bottom (the jump pill's "new" count). */
   baselines: MutableRefObject<Record<string, number>>;
@@ -68,7 +69,7 @@ export function copySelectedRows(rows: RowSource, selection: ContentSelection | 
 }
 
 export function useReading({plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, surface, welcome, width, layout, contentSelection,
-  hoveredFoldIdRef, view, updateJump, baselines, selection, setAnchor, side, band, perch, welcomeRows, planOverlay = false, focused = false,
+  hoveredFoldIdRef, view, decorateView, updateJump, baselines, selection, setAnchor, side, band, perch, welcomeRows, planOverlay = false, focused = false,
   scrollerWidth = 0, scrollerHeight = timelineHeight, scrollerHoverRef, scrollerIndex, windowColor}: ReadingInput) {
   const [, refreshReading] = useState(0);
   const rowsRef = useRef<RowSource>(messageRows);
@@ -177,7 +178,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     const current = timelineView(rows, timelineHeight, width, anchors.current[currentView] ?? null, baselines, currentView, windowColor);
     remember(rows, current);
     updateJump?.(current.overlay.unseen);
-    transfer(rows, current, selectionInViewport(selectionRange(rows, contentSelection.current), current.start), streaming ? 'stream' : 'manual');
+    transfer(rows, decorateView?.(current) ?? current, selectionInViewport(selectionRange(rows, contentSelection.current), current.start), streaming ? 'stream' : 'manual');
     return current;
   };
   const presentReading = () => {presentRows(rowsRef.current);};

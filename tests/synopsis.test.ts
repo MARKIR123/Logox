@@ -31,6 +31,23 @@ test('the block is read leniently: tag spelling, title forms, a missing closing 
   assert.deepEqual(untitled.synopsis, {title: '', summary: 'Did it.\nTitle: not a title line'}, 'only a leading title line names the block');
 });
 
+test('a complete titled suffix can be attached directly to prose without a newline', () => {
+  for (const answer of ['你怎么看？', '**完成。**', ANSWER, 'Done']) {
+    const suffix = BLOCK.replaceAll('\n', '');
+    assert.deepEqual(parseSynopsis(answer + suffix), {answer, synopsis: SYNOPSIS});
+    for (let n = 0; n <= suffix.length; n++) assert.equal(visibleWhileStreaming(answer + suffix.slice(0, n)), answer);
+    assert.equal(visibleWhileStreaming(answer + suffix + ' more'), answer + suffix + ' more');
+  }
+});
+
+test('attached tags need a complete terminal block, not examples or unfinished markup', () => {
+  for (const text of ['Example: ' + BLOCK, '示例：' + BLOCK, 'Use `' + BLOCK + '`',
+    'Example<synopsis>quoted</synopsis>', 'Note<synopsis title="x">incomplete',
+    'Text' + BLOCK + ' after', '~~~xml\nExample' + BLOCK, 'Done<synopsis title="x"></synopsis>']) {
+    assert.deepEqual(parseSynopsis(text), {answer: text});
+  }
+});
+
 test('an empty block is removed from the answer but carries no synopsis', () => {
   assert.deepEqual(parseSynopsis(ANSWER + '\n<synopsis title="x">\n  \n</synopsis>'), {answer: ANSWER});
 });

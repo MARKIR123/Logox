@@ -5,7 +5,8 @@
  * uses the `❯` cursor and accent colour with no background; an item is activated by a click or Enter. `use-team-sidebar.ts` hosts the pages next to Team.
  */
 import stringWidth from 'string-width';
-import type {ActStatus, ProgrammeAct} from '../../runtime/team-acts.js';
+import type {ActStatus} from '../../runtime/team-acts.js';
+import {executionStatus, type PlanAct} from './plan-goals.js';
 import {PLAN_GLYPHS, planStatusColor} from '../appearance/plan-status.js';
 import {formatDuration} from '../../commands/tasks-page.js';
 import {faintColor} from '../appearance/colors.js';
@@ -65,13 +66,14 @@ const rule = (content: number): Line => [seg('─'.repeat(Math.max(0, content)),
 export const PLAN_PROGRAMME_ID = 'programme';
 export const PLAN_ACT_PREFIX = 'act:';
 export const PLAN_TASK_PREFIX = 'task:';
+export const PLAN_EXECUTION = 'execution';
+export const PLAN_WORK_PREFIX = 'work:';
 export const PLAN_EMPTY_TEXT = 'No plan yet';
 
 export interface PlanPageInput {
-  /** The acts projected by `programme(acts)` (`src/runtime/team-acts.ts`): the same source the Programme page uses. */
-  readonly acts: readonly ProgrammeAct[];
-  /** Show the stage's act, falling back to the newest act. */
-  readonly stageAct: number;
+  readonly act: PlanAct | undefined;
+  readonly count: number;
+  readonly expanded?: boolean;
   /** Resolves an owner id to a display name. */
   readonly name: (ownerId: string) => string;
 }
@@ -83,18 +85,17 @@ function actStatusColor(status: ActStatus): string {
     default: return palette.muted;
   }
 }
-/** A single page of the Programme. Only the title opens the full-session overview. */
+/** The selected act's goals. The title still opens the full Programme. */
 export function planModel(input: PlanPageInput, content: number): ListModel {
-  const {acts, stageAct, name} = input;
-  const act = acts[stageAct] ?? acts.at(-1);
+  const {act, count, name} = input;
   const summary = split(content, [act ? seg(act.title, palette.strong, {bold: true}) : seg(PLAN_EMPTY_TEXT, palette.muted)],
     [seg(COMPOSER_EXPAND_LABEL, palette.muted)], 1);
   const head: Line[] = [summary];
   const items: ListItem[] = [];
   let pager: ListModel['pager'];
   if (act) {
-    const {index, progress, status} = act, count = acts.length;
-    const counter = progress.done + '/' + progress.total;
+    const {index, progress, status} = act;
+    const counter = progress.total ? progress.done + '/' + progress.total : '';
     const full = 'Act ' + (index + 1) + ' of ' + count;
     const label = count === 1 ? 'Act 1' : full.length + 6 + counter.length <= content ? full : (index + 1) + '/' + count;
     pager = {index, count, label};
@@ -104,8 +105,8 @@ export function planModel(input: PlanPageInput, content: number): ListModel {
     ];
     const room = content - label.length - (count > 1 ? 4 : 0) - counter.length;
     const state = progress.failed ? progress.failed + ' failed' : status;
-    const detail = room >= state.length + 3 ? [seg('  ' + state, actStatusColor(status))] : [];
-    const bar = room - (detail.length ? state.length + 2 : 0) >= 11 ? 8 : 0;
+    const detail = progress.total && room >= state.length + 3 ? [seg('  ' + state, actStatusColor(status))] : [];
+    const bar = progress.total && room - (detail.length ? state.length + 2 : 0) >= 11 ? 8 : 0;
     const meter = meterBarSegments({ratio: progress.total ? progress.done / progress.total : 0, cells: bar, tone: 'success'});
     head.push([seg('  ', palette.fg), ...split(content, [...nav, ...detail], [
       ...meter.map(({text, tone}) => seg(text + (tone === 'line' ? ' ' : ''), palette[tone])),
@@ -137,6 +138,26 @@ export function planModel(input: PlanPageInput, content: number): ListModel {
           [seg(detailIndent + fit(parts.join(' · '), Math.max(1, content - detailIndent.length)), palette.muted)],
         ],
       });
+    }
+    const work = act.execution ?? [];
+    if (work.length) {
+      const workers = work.every(item => item.kind === 'automa');
+      const label = work.length + (workers ? work.length === 1 ? ' worker' : ' workers' : ' assignments');
+      const failed = work.filter(item => ['failed', 'interrupted'].includes(executionStatus(item))).length;
+      const live = work.filter(item => ['running', 'waiting'].includes(executionStatus(item))).length;
+      const state = [failed ? failed + ' failed' : '', live ? live + ' active' : ''].filter(Boolean).join(' · ');
+      items.push({id: PLAN_EXECUTION, lines: [
+        split(content, [seg((input.expanded ? '▾ ' : '▸ ') + 'Execution', palette.fg)], [seg(label, palette.muted)]),
+        [seg(fit('  ' + (state || (input.expanded ? 'Hide details' : 'Show details')), content), failed ? palette.error : live ? palette.accent : palette.muted)],
+      ]});
+      if (input.expanded) for (const item of work) {
+        const status = executionStatus(item);
+        items.push({id: PLAN_WORK_PREFIX + item.id, lines: [
+          split(content, [seg('  ' + PLAN_GLYPHS[status] + ' ', planStatusColor(status)), seg(item.assignment.title || item.title, palette.fg)],
+            [seg(status, planStatusColor(status))], 1),
+          [seg(fit('    ' + [name(item.ownerId), item.workerName ?? item.jobId, item.durationMs === undefined ? '' : formatDuration(item.durationMs)].filter(Boolean).join(' · '), content), palette.muted)],
+        ]});
+      }
     }
   }
   return {

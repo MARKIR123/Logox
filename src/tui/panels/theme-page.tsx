@@ -86,25 +86,25 @@ export function ThemePage({themes, current, backgrounds = {}, width, height, y =
 
   useInput((input, key) => {
     if (key.eventType === 'release' || saving) return;
-    if (key.escape || (onCloseSettings && key.leftArrow)) {run({kind: 'cancel'}); return;}
+    if (key.escape) {run({kind: 'cancel'}); return;}
     if (key.ctrl || key.meta) return;
-    if (key.upArrow || (key.tab && key.shift)) {run({kind: 'move', delta: -1}); return;}
-    if (key.downArrow || key.tab) {run({kind: 'move', delta: 1}); return;}
+    if (key.upArrow || input.toLowerCase() === 'w' || (key.tab && key.shift)) {run({kind: 'move', delta: -1}); return;}
+    if (key.downArrow || input.toLowerCase() === 's' || key.tab) {run({kind: 'move', delta: 1}); return;}
     if (key.pageUp || key.pageDown) {run({kind: 'page', delta: key.pageUp ? -1 : 1}); return;}
     if (key.home || key.end) {run({kind: 'edge', to: key.home ? 'first' : 'last'}); return;}
-    if (input === 'b' || input === 'B') {run({kind: 'toggle_bg'}); return;}
-    if (key.return || input === ' ') run({kind: 'choose', index: -1});
+    if (input === 'b' || input === 'B' || input === ' ') {run({kind: 'toggle_bg'}); return;}
+    if (key.return) run({kind: 'choose', index: -1});
   });
 
   const actions: readonly FooterAction[] = error || notice || saving ? [] : plan.footer.actions.map(part => ({label: part.label, run: () => run(part.command)}));
-  const footerView = footerParts(plan.footer.text, actions, width, y, height);
+  const footerView = footerParts(plan.footer.text, actions, width, y, height, false, {width, tabDivider: true});
   const hoveredFooter = hitFooter(footerView, pointer);
   useMouse(event => {
     if (saving || event.x < 0 || event.x >= width || event.y < y || event.y >= y + height) return;
     const wheel = event.action === 'wheel_up' ? -1 : event.action === 'wheel_down' ? 1 : 0;
     if (wheel) {
       if (inArea(latest.current.sampleArea, event.x, event.y)) update({sampleScroll: Math.max(0, view.current.sampleScroll + wheel * SAMPLE_WHEEL_ROWS)});
-      else run({kind: 'move', delta: wheel});
+      else if (inArea(latest.current.listArea, event.x, event.y)) run({kind: 'move', delta: wheel});
       return;
     }
     const hit = latest.current.hits.find(candidate => inRegion(event, candidate.region));
@@ -116,9 +116,9 @@ export function ThemePage({themes, current, backgrounds = {}, width, height, y =
     if (hit) run(hit.command);
   });
 
-  const frame = panelRows(height);
+  const frame = panelRows(height, false, {width, tabDivider: true});
   const back = () => run({kind: 'cancel'});
-  return <PanelFrame title="Theme" top={y} {...(onCloseSettings ? {onBack: back, backLabel: 'Settings'} : {})} onClose={onCloseSettings ?? back}
+  return <PanelFrame tabDivider title="Theme" top={y} {...(onCloseSettings ? {onBack: back, backLabel: 'Settings'} : {})} onClose={onCloseSettings ?? back}
     width={width} height={height} footer={plan.footer.text} parts={footerView} hovered={hoveredFooter} hoverColor={windowColor} bleed
     header={<Text wrap="truncate">{plan.header.map((seg, index) => <Text key={index} color={seg.color} bold={seg.bold === true}>{seg.text}</Text>)}</Text>}>
     <Box flexDirection="column" height={frame.bodyHeight} flexShrink={0} overflow="hidden">

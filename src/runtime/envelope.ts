@@ -1,6 +1,6 @@
-const peerLabels = {message: 'Message', broadcast: 'Broadcast', interrupt: 'Interrupt', report: 'Report'} as const;
+const peerLabels = {message: 'Message', reply: 'Reply', broadcast: 'Broadcast', interrupt: 'Interrupt', report: 'Report'} as const;
 type PeerKind = Exclude<keyof typeof peerLabels, 'report'>;
-const PEER_START = /^\[(Message|Broadcast|Interrupt|Report) from /i;
+const PEER_START = /^\[(Message|Reply|Broadcast|Interrupt|Report) from /i;
 const EVENT_START = '[Event ';
 const QUESTION_START = '[Question for you';
 
@@ -9,7 +9,7 @@ function headingField(text: string | undefined): string {
   return (text ?? '').replace(/[\]\r\n]+/g, ' ').replace(/\s{2,}/g, ' ').trim();
 }
 
-/** [Message|Broadcast|Interrupt from <sender>[ · <summary>]] followed by LF and the verbatim body. */
+/** [Message|Reply|Broadcast|Interrupt from <sender>[ · <summary>]] followed by LF and the verbatim body. */
 export function formatPeerEnvelope(input: {kind: PeerKind; from: string; summary?: string | undefined}, body: string): string {
   const summary = headingField(input.summary);
   return '[' + peerLabels[input.kind] + ' from ' + input.from + (summary ? ' · ' + summary : '') + ']\n' + body;
@@ -128,6 +128,7 @@ export interface PeerEnvelope {
   readonly summary?: string;
   readonly broadcast: boolean;
   readonly ask: boolean;
+  readonly reply?: true;
   readonly interrupt: boolean;
   readonly report: boolean;
   readonly body: string;
@@ -140,7 +141,7 @@ export function parsePeerEnvelope(text: string): PeerEnvelope {
   const afterPeer = candidate ? afterHeadingLine(rest, candidate.end) : undefined;
   const header = afterPeer === undefined ? undefined : candidate;
   rest = afterPeer ?? rest;
-  const question = questionHeading(rest);
+  const question = header?.kind === 'reply' ? undefined : questionHeading(rest);
   const afterQuestion = question ? afterHeadingLine(rest, question.end) : undefined;
   rest = afterQuestion ?? rest;
   const report = header?.kind === 'report';
@@ -148,12 +149,13 @@ export function parsePeerEnvelope(text: string): PeerEnvelope {
   const body = rest.replace(/^(?:[ \t]*\r?\n)+/, '').trimEnd();
   return {
     ...(header?.from ? {from: header.from} : {}), ...(summary ? {summary} : {}),
+    ...(header?.kind === 'reply' ? {reply: true} : {}),
     broadcast: header?.kind === 'broadcast', ask: afterQuestion !== undefined, interrupt: header?.kind === 'interrupt',
     report, body: report ? reportText(body) : body,
   };
 }
 
-/** The team feed reads Message, Broadcast and Interrupt lines. A help event without a peer heading can start with a title. */
+/** The team feed reads Message, Reply, Broadcast and Interrupt lines. A help event without a peer heading can start with a title. */
 export function parseTeamEnvelope(text: string): {from?: string; title?: string; body: string} {
   const lines = text.split('\n');
   const event = parseEventHeader(lines[0] ?? '');
@@ -163,7 +165,7 @@ export function parseTeamEnvelope(text: string): {from?: string; title?: string;
   const header = peerHeader(line);
   const hasPeer = header !== undefined && header.kind !== 'report' && !line.slice(header.end).trim();
   if (hasPeer) {lines.shift(); from = header.from; title = header.summary?.trim() || undefined;}
-  while (lines.length) {
+  while (lines.length && !(hasPeer && header.kind === 'reply')) {
     const first = lines[0]!.trim(), question = questionHeading(first);
     if (!question || first.slice(question.end)) break;
     lines.shift();
@@ -172,8 +174,10 @@ export function parseTeamEnvelope(text: string): {from?: string; title?: string;
   return {...(from ? {from} : {}), ...(title ? {title} : {}), body: lines.join('\n').trim()};
 }
 
-/** A wake uses the team feed's projection; a question line anywhere in the event makes it an ask. */
+/** A reply can quote a question. Other wakes use the team feed and can carry a question after a title. */
 export function parseWakeEnvelope(text: string): PeerEnvelope {
+  const peer = parsePeerEnvelope(text);
+  if (peer.reply) return peer;
   const {from, title, body} = parseTeamEnvelope(text);
   return {...(from ? {from} : {}), ...(title ? {summary: title} : {}), broadcast: false, interrupt: false,
     report: false, ask: text.split('\n').some(line => questionHeading(line.trim()) !== undefined), body};
@@ -184,14 +188,14 @@ export function parseInformEnvelope(text: string): {from?: string; title?: strin
   const rest = text.trimStart(), candidate = peerHeader(rest);
   const header = candidate?.kind === 'report' ? undefined : candidate;
   const body = header ? rest.slice(header.end).replace(/^[ \t]*\r?\n?/u, '') : rest;
-  const question = questionHeading(body), title = header?.summary?.trim();
+  const question = header?.kind === 'reply' ? undefined : questionHeading(body), title = header?.summary?.trim();
   return {...(header ? {from: header.from} : {}), ...(title ? {title} : {}), body: (question ? body.slice(question.end) : body).trim()};
 }
 
-/** Titles come from a Message or Broadcast heading at the exact start of the input. */
+/** Titles come from a Message, Reply or Broadcast heading at the exact start of the input. */
 export function peerEnvelopeSummary(text: string): string | undefined {
   const header = peerHeader(text);
-  return header?.kind === 'message' || header?.kind === 'broadcast' ? header.summary?.trim() || undefined : undefined;
+  return header?.kind === 'message' || header?.kind === 'reply' || header?.kind === 'broadcast' ? header.summary?.trim() || undefined : undefined;
 }
 
 /** The team feed skips any input starting with the report marker, even an incomplete heading. */
@@ -203,5 +207,5 @@ export function isReportEnvelope(text: string): boolean {
 export function isEchoedEnvelope(text: string): boolean {
   if (/^\s*Goal:\s/.test(text)) return true;
   const kind = peerStart(text.trimStart().replace(/^Goal:\s*/i, ''), true)?.kind;
-  return kind === 'message' || kind === 'interrupt';
+  return kind === 'message' || kind === 'reply' || kind === 'interrupt';
 }

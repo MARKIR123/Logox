@@ -1,6 +1,10 @@
 import type {ZodIssue} from 'zod';
 import {SHELL_JOB_WAIT_INVALID} from './ShellJobTool/prompt.js';
 
+// The TUI shows the batch outcome, not the repair instructions sent to the model.
+export const BATCH_REFUSAL = '. To prevent partial side effects, the whole batch was not executed. Submit the corrected call and any other still-needed calls.';
+export const RETRY_INVALID_CALL = ' Fix the arguments and reissue only this call.';
+
 export const PERMISSION_DENIED = 'Operation denied. Leave this action stopped. Use an approved alternative, or explain the blocked action to the user if it is required.';
 /** `advice` (an automatic approval denial) replaces the generic "leave it stopped" tail with what to do instead. */
 export const permissionDenied = (note?: string, reason?: string, advice?: string): string =>
@@ -43,6 +47,10 @@ export function argumentFixes(tool: string, issues: readonly ZodIssue[], input?:
       case 'too_big':
       case 'too_small': {
         if (tool === 'Shell' && field === 'timeout') return 'timeout is outside the supported range. Use seconds between 0.001 and 600, or use run_in_background: true for a long command and wait with ShellJob.';
+        if (issue.code === 'too_big' && issue.origin === 'string' && issue.inclusive && typeof value === 'string') {
+          const length = tool === 'WebSearch' && field === 'query' ? value.trim().length : value.length;
+          return field + ' is too long (' + length + '/' + issue.maximum + ' characters).';
+        }
         const units = issue.origin === 'string' ? ' characters' : issue.origin === 'array' || issue.origin === 'set' ? ' items' : '';
         const bound = issue.code === 'too_big' ? `${issue.inclusive ? 'at most' : 'less than'} ${issue.maximum}` : `${issue.inclusive ? 'at least' : 'more than'} ${issue.minimum}`;
         return `${field} is out of range. Supply ${bound}${units}.`;

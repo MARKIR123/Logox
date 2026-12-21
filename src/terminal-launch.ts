@@ -5,6 +5,15 @@ import {readFileSync} from 'node:fs';
 export interface ResumeTarget {projectRoot?: string; sessionId: string; extensions?: Record<string, unknown>}
 const reloadExit = 75;
 
+function releaseHandoff() {
+  if (process.platform === 'win32' && process.stdout.isTTY) process.stdout.write('\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1049l');
+}
+
+/** Shutdown can fail before the parent knows about the replacement. */
+export function guardTerminalHandoff() {
+  process.once('exit', releaseHandoff);
+}
+
 export function readBuild() {
   try {
     const id = readFileSync(new URL('../src/build-id', import.meta.url), 'utf8').trim();
@@ -31,6 +40,7 @@ export function replaceTerminal(target: ResumeTarget) {
   process.once('message', ack => {
     if (ack !== 'received') return failed();
     process.off('disconnect', failed);
+    process.off('exit', releaseHandoff); // The parent now owns failure cleanup.
     process.stderr.write('', () => process.stdout.write('', () => process.exit(process.exitCode || reloadExit)));
   });
   process.send!(target);
@@ -40,6 +50,8 @@ export function replaceTerminal(target: ResumeTarget) {
 export async function runTerminal(entry: URL, args: string[], command: string, env = process.env): Promise<number> {
   let prior: ResumeTarget | undefined;
   for (;;) {
+    // A failed fork can throw before the replacement has any exit status.
+    if (prior) guardTerminalHandoff();
     const child = fork(entry, args, {env: {...env, LOGOX_TERMINAL_CHILD: '1'}, stdio: ['inherit', 'inherit', 'inherit', 'ipc']});
     let next: ResumeTarget | undefined, stopping = false;
     const interrupt = () => {}; // The foreground child handles Ctrl+C.
@@ -55,8 +67,9 @@ export async function runTerminal(entry: URL, args: string[], command: string, e
     });
     try {
       const [code] = await once(child, 'close');
+      if (prior) process.off('exit', releaseHandoff);
       if (code !== reloadExit || stopping || !next) {
-        if (code !== 0 && process.platform === 'win32' && process.stdout.isTTY && (next || prior)) process.stdout.write('\x1b[?1049l');
+        if (code !== 0 && (next || prior)) releaseHandoff();
         if (code !== 0 && prior) console.error('Resume with', command, '--session', prior.sessionId);
         return code ?? 1;
       }

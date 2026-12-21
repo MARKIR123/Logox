@@ -12,17 +12,18 @@ categories:
 # Kalon Skill Taxonomy & Evolution Guidelines
 
 ## 1. Domain Boundaries
-- `craft/`: Design briefs and direction, hierarchy audits, colour palettes and contrast, typography.
+- `design-principles`: Start here for a new design, a local repair or a review. Use the relevant craft skill for the task and medium.
+- `craft/`: Design direction, hierarchy audits, colour, typography, responsive states and terminal layout.
 - `styles/`: One skill per design style: where it fits, defining traits, a token snippet, do and do not.
 - `motion/`: What moves and why, durations and easing, reduced motion, control feedback.
 - `icons/`: Icon sizing, colour and accessibility; choosing and wiring icon libraries.
 - `literature/`: Narrative voice, copywriting rhythm, technical documentation polishing, and conversational warmth.
 
 ## 2. Dynamic Discovery
-Specialized domain SOPs reside in categorized subdirectories. Inspect domain contents on-demand via `Glob("skills/kalon/<category>/*.md")` and `Read` the required SOP directly.
+Use Skill search by topic and load by exact name. The resolved path may be in the package, user library or project.
 
 ## 3. Skill Promotion & Storage
 To internalize new external skills or persist reusable design recipes:
-1. Follow the public SOP `skills/public/skill-internalization.md`.
+1. Load the public skill `skill-internalization`.
 2. Write newly internalized skills to the appropriate category directory in either `~/.logox/skills/kalon/` (user global) or `.logox/skills/kalon/` (project private).
 3. If introducing an entirely new category, register it under `categories` in this `agent.md`.

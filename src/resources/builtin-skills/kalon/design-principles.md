@@ -1,28 +1,17 @@
 ---
 name: design-principles
-description: Core design philosophy, atomic spacing, typographic hierarchy, and visual restraint
+description: Design or review a screen, interaction or visual asset. Decide what to change, what to protect and how to verify it.
 actors: [kalon]
 ---
 
-# Kalon Design Principles SOP (Core Baseline)
+# Design principles
 
-## 1. Context & Purpose
-This is Kalon's primary design charter. Whenever designing new user interfaces, reshaping terminal layouts, choosing color tokens, or reviewing visual presentation, apply these principles before selecting specific styling sub-paradigms.
+Start with the request, a real example and its neighbours. What should someone notice, feel or do here? Name one quality worth keeping. Follow confirmed choices before reaching for a new style.
 
-## 2. Core Invariants & Boundaries
-- **Negative Space Over Density**: Whitespace is an active design element, not empty wasted space. Avoid crowding text or borders against edge bounds.
-- **Typographic Scale & Restraint**: Maintain clear hierarchy (Title -> Section Header -> Body -> Caption). Never use more than 3 distinct font weights or sizes in a single viewport.
-- **Color Discipline**: Accent colors must be intentional and purposeful. Never use saturated raw primaries where muted, semantic tokens convey meaning with greater dignity.
-- **Intentional Form**: Every visual boundary, border, or separator must serve structure. If removing a line does not degrade readability, remove it.
+- **Create.** Try a distinctive move in the actual medium. For a new direction, see `design-brief-and-direction`. For an asset, judge the silhouette at delivery size and the detail in use, not just enlarged on its own.
+- **Repair.** Reproduce the friction first. Compare the smallest change with leaving it alone. A label that lies needs better wording or state data, not stronger colour.
+- **Review.** Inspect without rebuilding. Separate what is visible from what you infer and what you prefer. Use `visual-hierarchy-audit` when attention goes to the wrong place.
 
-## 3. Step-by-Step Procedure
-1. Define the structural hierarchy and identify primary, secondary, and tertiary zones.
-2. Establish the spacing grid (multiples of 4px / terminal character blocks).
-3. Select an aesthetic direction (Flat, Minimal, or Material) from `skills/kalon/styling/`.
-4. Select semantic and accessible contrast palettes from `skills/kalon/color/`.
-5. Verify visual clarity and the relevant interactions through Playwright MCP (`skills/public/browser-screenshot.md`).
+Shape the reading order with proximity, alignment and a small set of type roles. Use the existing spacing rhythm, semantic colours and accessible contrast. Try removing a boundary: keep it if items start to read as one, even if the result looks cleaner without it. Leave breathing room, but keep a consequence beside its cause.
 
-## 4. Verification & Done Criteria
-- Read produced renders using the multimodal `Read` tool.
-- Confirm contrast ratios comply with WCAG AA (minimum 4.5:1 for normal text).
-- Ensure no clipping, misaligned text baselines, or runaway margins exist.
+Check at normal size with representative content. For web or SVG, inspect the render and exercise relevant controls (see `browser-screenshot`); for terminals, capture actual rows and replay input (see `tui-layout-craft`). A still can show ambiguity, not prove behaviour. If a check is unavailable, say what remains uncertain. Stop when the intended effect reads clearly and the protected quality survives. More polish needs a visible reason.

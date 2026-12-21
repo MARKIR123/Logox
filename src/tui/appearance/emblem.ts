@@ -176,9 +176,10 @@ const clip = (line: SplashLine, room: number): SplashLine => {
 /**
  * The welcome splash, largest layout that fits: the shaded 52 master beside the big wordmark; the flat 26 draft beside the wordmark;
  * the draft beside plain text; the draft stacked above plain text; undefined when nothing fits, so the caller shows the plain welcome text.
- * Every line stays within `width`.
+ * Every line stays within `width`. Optional `details` lines (re-entry brief or first-time guide) render cleanly in the available space below
+ * or beside the tagline without clipping the emblem or exceeding `height`.
  */
-export function splashLines(input: {width: number; height: number; colors: SplashColors; title?: string | undefined; info: readonly string[]; version?: string | undefined;
+export function splashLines(input: {width: number; height: number; colors: SplashColors; title?: string | undefined; info: readonly string[]; details?: readonly string[] | undefined; version?: string | undefined;
   emblem?: EmblemSize | undefined; tagline?: string | undefined; light?: SplashLight | undefined}): SplashLine[] | undefined {
   const {width, height, colors, light} = input;
   const tagColor = isHex(colors.blue) && isHex(colors.bone) ? mixHex(colors.bone, colors.blue, 0.55) : colors.bone;
@@ -195,6 +196,57 @@ export function splashLines(input: {width: number; height: number; colors: Splas
     const cut = index === 0 ? line.indexOf(' · ') : -1;
     return cut > 0 ? [{text: line.slice(0, cut), color: colors.bone}, {text: line.slice(cut), color: colors.muted}] : [{text: line, color: colors.muted}];
   });
+  const detailLines: SplashLine[] = (input.details ?? []).map(line => {
+    if (!line.trim()) return [];
+    if (!line.startsWith('  ')) return [{text: line, color: colors.title, bold: true}];
+    const match = /^(  \S+(?: \S+)?)(\s{2,})(.+)$/.exec(line);
+    if (match) {
+      return [
+        {text: match[1]!, color: colors.bone},
+        {text: match[2]!, color: colors.muted},
+        {text: match[3]!, color: colors.muted},
+      ];
+    }
+    return [{text: line, color: colors.muted}];
+  });
+  const appendDetails = (base: SplashLine[], sideColumn?: {col: number; room: number; startRow: number}): SplashLine[] => {
+    if (!detailLines.length || base.length >= height) return base.slice(0, height);
+    const fullBelow = base.length + 1 + detailLines.length <= height;
+    if (fullBelow) {
+      const room = Math.max(1, width - MARGIN);
+      return [
+        ...base,
+        [],
+        ...detailLines.map(line => (line.length ? [pad(MARGIN), ...clip(line, room)] : [])),
+      ];
+    }
+    if (sideColumn && sideColumn.room >= 44) {
+      const merged = base.map(line => [...line]);
+      for (let i = 0; i < detailLines.length; i++) {
+        const row = sideColumn.startRow + i;
+        if (row >= height) break;
+        const detail = detailLines[i]!;
+        if (!detail.length) continue;
+        while (merged.length <= row) merged.push([]);
+        const current = merged[row]!;
+        const used = stringWidth(lineText(current));
+        if (used <= sideColumn.col) {
+          merged[row] = [...current, pad(sideColumn.col - used), ...clip(detail, sideColumn.room)];
+        }
+      }
+      return merged.slice(0, height);
+    }
+    const available = height - base.length;
+    if (available <= 0) return base.slice(0, height);
+    const room = Math.max(1, width - MARGIN);
+    const leadBlank = available > 1 ? 1 : 0;
+    const take = Math.max(0, available - leadBlank);
+    return [
+      ...base,
+      ...(leadBlank ? [[]] : []),
+      ...detailLines.slice(0, take).map(line => (line.length ? [pad(MARGIN), ...clip(line, room)] : [])),
+    ];
+  };
   const makeHeader = (col: number, row: number): SplashLine => [
     ...pointLightTextSegments('◈ LOGOX', colors.blue, col, row, light, {bold: true}),
     ...(input.version ? [{text: '  v' + input.version, color: colors.muted}] : []),
@@ -234,14 +286,17 @@ export function splashLines(input: {width: number; height: number; colors: Splas
     return (full.length <= rows ? full : [header, ...wordmark, ...infoBlock]).slice(0, rows);
   };
   if (input.emblem !== 'small' && width >= MARGIN + MASTER_WIDTH + BIG_GAP + WORD_WIDTH + 2 && height >= MASTER_ROWS + 4) {
-    return sideBySide(masterLines(colors, light, {col: MARGIN, row: 1}), MASTER_WIDTH, bigRight(MASTER_ROWS), bigRightCount(MASTER_ROWS));
+    const base = sideBySide(masterLines(colors, light, {col: MARGIN, row: 1}), MASTER_WIDTH, bigRight(MASTER_ROWS), bigRightCount(MASTER_ROWS));
+    return appendDetails(base, {col: MARGIN + MASTER_WIDTH + BIG_GAP, room: width - MARGIN - MASTER_WIDTH - BIG_GAP, startRow: MASTER_ROWS + 1});
   }
   // `large` takes the master beside the plain header and info when the wordmark would not fit next to it.
   if (input.emblem === 'large' && width >= MARGIN + MASTER_WIDTH + BIG_GAP + 24 && height >= MASTER_ROWS + 4) {
-    return sideBySide(masterLines(colors, light, {col: MARGIN, row: 1}), MASTER_WIDTH, (col, startRow) => [makeHeader(col, startRow), [], ...infoBlock], 2 + infoBlock.length);
+    const base = sideBySide(masterLines(colors, light, {col: MARGIN, row: 1}), MASTER_WIDTH, (col, startRow) => [makeHeader(col, startRow), [], ...infoBlock], 2 + infoBlock.length);
+    return appendDetails(base, {col: MARGIN + MASTER_WIDTH + BIG_GAP, room: width - MARGIN - MASTER_WIDTH - BIG_GAP, startRow: MASTER_ROWS + 1});
   }
   if (width >= MARGIN + EMBLEM_WIDTH + BIG_GAP + WORD_WIDTH + 2 && height >= EMBLEM_ROWS + 4) {
-    return sideBySide(emblemLines(colors, light, {col: MARGIN, row: 1}), EMBLEM_WIDTH, bigRight(EMBLEM_ROWS), bigRightCount(EMBLEM_ROWS));
+    const base = sideBySide(emblemLines(colors, light, {col: MARGIN, row: 1}), EMBLEM_WIDTH, bigRight(EMBLEM_ROWS), bigRightCount(EMBLEM_ROWS));
+    return appendDetails(base, {col: MARGIN + EMBLEM_WIDTH + BIG_GAP, room: width - MARGIN - EMBLEM_WIDTH - BIG_GAP, startRow: EMBLEM_ROWS + 1});
   }
 
   const buildSmallText = (colFor: (lineWidth: number) => number, startRow: number): SplashLine[] => [
@@ -260,18 +315,20 @@ export function splashLines(input: {width: number; height: number; colors: Splas
     const textCol = MARGIN + EMBLEM_WIDTH + GAP;
     const emblem = emblemLines(colors, light, {col: MARGIN, row: 1});
     const text = buildSmallText(() => textCol, 1 + offset);
-    return [[], ...emblem.map((line, index) => {
+    const base: SplashLine[] = [[], ...emblem.map((line, index) => {
       const words = text[index - offset];
       return [pad(MARGIN), ...line, pad(GAP), ...(words ? clip(words, room) : [])];
     }), []];
+    return appendDetails(base);
   }
   if (width >= EMBLEM_WIDTH + 2 && height >= EMBLEM_ROWS + measureText.length + 3) {
     const centerCol = (cells: number) => Math.floor((width - cells) / 2);
     const center = (cells: number) => pad(centerCol(cells));
     const emblem = emblemLines(colors, light, {col: centerCol(EMBLEM_WIDTH), row: 1});
     const text = buildSmallText(cells => centerCol(Math.min(cells, width)), EMBLEM_ROWS + 2);
-    return [[], ...emblem.map(line => [center(EMBLEM_WIDTH), ...line]), [],
+    const base: SplashLine[] = [[], ...emblem.map(line => [center(EMBLEM_WIDTH), ...line]), [],
       ...text.map(line => { const shown = clip(line, width); return [center(stringWidth(lineText(shown))), ...shown]; })];
+    return appendDetails(base);
   }
   return undefined;
 }

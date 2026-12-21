@@ -36,7 +36,7 @@ async function fixture() {
   const skillFile = join(home, '.logox', 'skills', 'kalon', 'design', 'palette.md');
   await writeFile(skillFile, '---\nname: palette\ndescription: Pick colours\n---\n# Palette\nUse **few** colours.');
   const skills: SkillResource[] = [
-    {name: 'palette', description: 'Pick colours', path: skillFile, level: 'domain', category: 'design'},
+    {name: 'palette', description: 'Pick colours', path: skillFile, source: 'user', revision: 'abcdef01'.repeat(8), level: 'domain', category: 'design'},
     {name: 'house', description: 'House style', path: join(cwd, '.logox', 'skills', 'house.md'), level: 'core', pinned: true},
     {name: 'basics', description: 'Basics', path: join('x', 'dist', 'builtin-skills', 'public', 'basics.md'), level: 'core', public: true},
   ];
@@ -217,6 +217,10 @@ test('skills tree: Space folds and unfolds, Space on a leaf closes its folder, a
     await ui.key('\r');
     assert.match(ui.lines()[2]!, /^ {2}Skills › User › kalon › design › palette$/);
     assert.match(ui.screen(), /Use few colours/);
+    assert.match(ui.screen(), /SHA-256 +abcdef01abcdef01/);
+    const narrow = ensembleLayout({data: f.data, state: initialState(1, {kind: 'skill', name: 'palette', path: ['User', 'kalon', 'design']}),
+      width: 26, height: 30, y: 0, pointer: null, home: f.home, readText: () => ''});
+    assert.ok(narrow.rows.flat().map(s => s.text).join('').replaceAll(' ', '').includes('SHA-256' + 'abcdef01'.repeat(8)));
     await ui.key('e'); assert.deepEqual(ui.calls.edits, [f.skillFile]);
     await ui.key('\x1b');
     assert.match(ui.lines()[2]!, /^ {2}Skills$/);
@@ -239,6 +243,9 @@ test('skills tree: a click toggles a folder, a click on a skill opens it, a crum
     assert.doesNotMatch(ui.screen(), /design · /, 'a second click closes it');
     await ui.click(10, rowOf(ui.lines(), 'public · '));
     await ui.click(10, rowOf(ui.lines(), 'basics'));
+    assert.doesNotMatch(ui.screen(), /e edit/);
+    await ui.key('e');
+    assert.deepEqual(ui.calls.edits, []);
     assert.match(ui.lines()[2]!, /^ {2}Skills › Built-in › public › basics$/);
     await ui.click(4, 2); // the Skills crumb
     assert.match(ui.lines()[2]!, /^ {2}Skills$/);

@@ -17,22 +17,26 @@ for (const width of [38, 49, 50, 89, 90, 120]) for (const height of [12, 24]) {
   test('settings layout at ' + width + ' × ' + height, () => {
     const plan = settingsLayout({items, pages: [], view, width, height, y: 3, pointer: null, hoverColor: palette.link});
     const rows = plan.rows.map(text);
-    assert.equal(rows[0]!.trim(), '');
-    assert.equal(rows[1], '  VISUAL');
-    assert.equal(rows[3]!.trim(), '');
-    assert.equal(rows[4], '  SYSTEM');
-    assert.match(rows[2]!, /^  ❯ Wide.*… +‹ A ›$/);
-    assert.equal(displayWidth(rows[2]!), 2 + Math.min(72, width - 4));
-    assert.match(rows[5]!, /^    Other +\[ \]$/);
-    assert.equal(displayWidth(rows[5]!), displayWidth(rows[2]!));
-    assert.equal(plan.footer.context, height === 12 ? '' : 'Describe me');
+    const focus = rows.findIndex(row => row.includes('❯ Wide'));
+    assert.ok(focus > 0 && rows[focus - 1]!.includes('Visual'));
+    assert.match(rows[focus]!, /❯ Wide.*… +‹ A ›/);
+    const description = rows.findIndex(row => row.includes('Describe me'));
+    assert.ok(description > focus, 'the description follows its control, not the footer');
+    assert.equal(rows.slice(focus + 1, description).join('').replace(/[\s┃]/g, ''), items[0].label.replace(/\s/g, ''));
+    assert.match(rows[description + 1]!, /A +B/);
     assert.match(plan.footer.text, /Esc Close$/);
     assert.ok(displayWidth(plan.footer.text) <= width - 4);
     assert.equal(plan.footer.actions.map(action => action.label).join(' · '), plan.footer.text);
     assert.match(text(plan.header), /1\/2$/);
     assert.equal(displayWidth(text(plan.header)), width - 6);
-    assert.equal(plan.hits.find(hit => hit.command.kind === 'toggle')!.region.y, 3 + 2 + 5);
-    assert.ok(rows.every(row => displayWidth(row) <= width && !row.includes('·')));
+    assert.ok(rows.every(row => displayWidth(row) <= width));
+    const second = settingsLayout({items, pages: [], view: {...view, selected: 1}, width, height, y: 3, pointer: null, hoverColor: palette.link});
+    const visible = second.rows.map(text), other = visible.findIndex(row => row.includes('❯ Other'));
+    assert.ok(other > 0 && visible[other - 1]!.includes('System'));
+    assert.match(visible[other]!, /Other +\[ \] Off/);
+    const region = second.hits.find(hit => hit.command.kind === 'toggle')!.region;
+    assert.equal(region.y, 3 + 2 + other);
+    assert.equal(region.x0, displayWidth(visible[other]!.split('[ ]')[0]!));
   });
 }
 

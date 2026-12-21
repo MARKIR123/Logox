@@ -67,9 +67,9 @@ export interface RulePill {
   readonly segments: readonly {text: string; color: string; hoverColor: string; hoverBold?: boolean}[];
 }
 
-/** Drawing and hit testing use the same half-open interval, centered in the rule and clamping left only to clear perched actors. */
+/** Drawing and hit testing share the same interval. Center it unless the history counter or perch needs space. */
 export function rulePill(timelineWidth: number, perch: {readonly x: number} | undefined, unseen: number,
-  windowColor?: string): RulePill | undefined {
+  windowColor?: string, reserveLeft = 0): RulePill | undefined {
   const space = perch ? Math.min(timelineWidth, perch.x - 2) : timelineWidth;
   const count = unseen > 99 ? '99+' : String(unseen);
   const label = unseen ? count + ' new' : 'Latest';
@@ -82,7 +82,8 @@ export function rulePill(timelineWidth: number, perch: {readonly x: number} | un
     if (width + 2 <= space) {
       const idealX = Math.floor((timelineWidth - width) / 2);
       const maxX = space - width;
-      const x = Math.max(1, Math.min(idealX, maxX));
+      if (!compact && reserveLeft && reserveLeft + width + 1 > space) continue;
+      const x = Math.max(1, Math.min(Math.max(idealX, reserveLeft), maxX, timelineWidth - width - 1));
       return {x, width, segments: [
         {text: ' ↓', color: mixHex(color, palette.bg, 0.72), hoverColor: peak, hoverBold: true},
         {text: primary, color: mixHex(palette.fg, palette.bg, 0.68), hoverColor: peak, hoverBold: true},
@@ -122,7 +123,8 @@ export function stickyIndex(rows: RowSource, start: number, active?: {speaker?: 
   // The message is visible while any of its rows is: its body rows follow the header and share the message id.
   const body = turnMessageId(rowAt(rows, head)!.messageId);
   let end = head;
-  while (end + 1 < rows.length && rows[end + 1]!.messageId === body) end++;
+  const briefHead = rowAt(rows, head)!.messageId === body;
+  while (end + 1 < rows.length && (rows[end + 1]!.messageId === body || briefHead && isFoldRow(rows[end + 1]!.messageId, body))) end++;
   return end >= start ? -1 : head;
 }
 /** Preserve the original link identities through soft wraps, whitespace collapse and clipping. */
@@ -184,6 +186,7 @@ function stickyRow(rows: RowSource, head: number, width: number, speaker?: Scene
   const segments = paint(0);
   return {
     messageId: STICKY_ID, line: 0, text: '', railColor: '', gutterCols: 0, softWrap: false, noSelect: true, tone: 'body',
+    ...(header.marginTarget ? {marginTarget: header.marginTarget} : {}),
     segments, hover: {foldId: STICKY_ID, startCol: 0, endCol: width},
     hits: [...imageHits(segments), {startCol: 0, endCol: width, action: {kind: 'jump_message', value: header.messageId}}],
     glow: {id: STICKY_ID, fadeMs: NAV_FADE_MS, paint},

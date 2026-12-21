@@ -53,14 +53,14 @@ test('实际 Ink 和独立画布切换会话：picker 取消保留草稿，切�
     const oldStore = app.store;
     await act(async () => {await app.submit('/new');}); await delay(25); await instance.waitUntilRenderFlush();
     assert.notEqual(app.store, oldStore);
-    assert.ok(!output.lines.some(line => /旧会话正文|主草稿|角色草稿/.test(line)), '新画布与输入中没有旧会话内容');
+    assert.ok(!output.lines.some(line => /旧会话正文|主草稿|角色草稿|旧会话任务|Pick up where you left off/.test(line)), '新画布与输入中没有旧会话内容：' + output.lines.join('\n'));
     await key('\r'); await key('\x07'); await key('\r');
     assert.equal(calls, 1, '新会话的主窗口与角色窗口都没有残留草稿');
     await key('\x1b');
     assert.equal(app.tools, tools); assert.equal(app.resources, resources); assert.equal(app.extensions, extensions);
     await key('/config'); await key('\r');
-    assert.ok(output.lines.some(line => /(?:模型：|Model: )retained/.test(line)));
-    assert.ok(output.lines.some(line => /(?:思考档位：|Thinking effort: )high/.test(line)));
+    assert.ok(output.lines.some(line => /Model: +retained\b/.test(line)), output.lines.join('\n'));
+    assert.ok(output.lines.some(line => /Thinking effort: +high\b/.test(line)), output.lines.join('\n'));
     await key('\x1b');
     await act(async () => {output.columns = 120; output.emit('resize');});
     await key('/permissions'); await key('\r'); await key('\r');

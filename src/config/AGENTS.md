@@ -20,12 +20,12 @@ Workspace registration checks `project-data.ts:isWorkspacePath()` before resolvi
 | Provider templates (`presets`: official endpoint, protocol, optional `account` / `accountSibling` / `family`; not providers until saved) | `config.ts:presets` | `src/providers/registry.ts:ProviderRegistry.templateNames()`, `src/providers/registry.ts:ProviderRegistry.names()` (the providers) |
 | Saved model/effort selection | `model-preferences.ts:preferenceSchema` | `model-preferences.ts:StateFile`, `src/store/file-lock.ts:withFileLock()` |
 | Collapse model variants in the picker | `model-grouping.ts:groupModelsForProvider()` | `model-grouping.ts:groupModelFamilies()` |
-| Statusbar modules, styles, palettes | `statusbar-preferences.ts:StatusbarPreferences` | `statusbar-palettes.json`, `~/.logox/statusbar.json` |
+| Statusbar modules, styles, palettes | `statusbar-preferences.ts:StatusbarPreferences` | `statusbar-palettes.json`, `~/.logox/statusbar.json` (account widget opens the private selector; `tests/account-panel.test.tsx`) |
 | Theme scope | `config.ts:loadConfig()` ignores project themes | User settings only. Opening a session must not reset the palette or label (`tests/workspace-isolation.test.ts`). |
 | Theme files, `base` chains, user overrides | `theme-presets.ts:loadThemePresets()` | `theme-palette.ts:resolveThemeColors()`, `themes/logox-dark.json` |
 | The `/theme` list (shipped first, then user, unavailable files with their reason) | `theme-presets.ts:themeListing()` | `theme-presets.ts:themeIssues()`, `src/tui/panels/theme-layout.ts:themeLayout` |
 | Contrast ratios and confusable colours of a theme | `theme-legibility.ts:legibilityReport()` | `theme-legibility.ts:contrastRatio()`, `theme-legibility.ts:confusablePairs()` |
-| Add or change a `/settings` row (label, description, group, kind, options, default, persistence) | `settings-definitions.ts:settingDefinitions` | `ui-settings.ts:UiPreferences`, `tests/settings-definitions.test.ts` |
+| Add or change a `/settings` row (label, description, group, kind, options, default, persistence) | `settings-definitions.ts:settingDefinitions` | `settings-definitions.ts:settingsPages` (linked pages, including Providers), `ui-settings.ts:UiPreferences`, `tests/settings-definitions.test.ts` |
 | Presentation preferences read by renderers (tool tint, per-theme background overrides, thinking display, diff layout, tool output (`concise`/`verbose`), splash, enter key, notify) | `ui-settings.ts:uiSettings()` | `ui-settings.ts:applyUiSettings`, `~/.logox/ui-preferences.json` |
 | Shared display name | `ui-settings.ts:UiPreferences.saveName()` | Each session copies the initial name and follows `ui-settings.ts:UiPreferences.onUserName()` until close. |
 | Preferred user name (`/name`, onboarding step, live timeline label) | `user-profile.ts:sanitizeUserName()` | `user-profile.ts:saveUserName()`, `src/context/environment.ts:formatEnvironment()` |

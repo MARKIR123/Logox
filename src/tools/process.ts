@@ -1,9 +1,9 @@
-import {spawn, type ChildProcess, type SpawnOptions} from 'node:child_process';
+import {spawn, type ChildProcess} from 'node:child_process';
 import {projectEnv} from '../project-env.js';
 import {appendFile, mkdir, open, readFile, writeFile} from 'node:fs/promises';
 import {dirname} from 'node:path';
 import {chunkDecoder} from './stream-decoding.js';
-import {FileProcessOutput} from './process-output.js';
+import {FileProcessOutput, spawnJob} from './process-output.js';
 import {WakeWatch} from './ShellTool/wake.js';
 
 // Console modes are shared across all sessions, even for a stopped or promoted child.
@@ -108,14 +108,7 @@ export function runProcess(
     const env = projectEnv(extraEnv);
     const files = !onLine && metadata?.detachedOutput && metadata.logFile && autoBackground && autoBackground.afterMs <= timeoutMs
       ? new FileProcessOutput(metadata.logFile) : undefined;
-    const start = (stdio: SpawnOptions['stdio']) => spawn(command, [...args], {
-      cwd,
-      env,
-      windowsHide: true,
-      detached: process.platform !== 'win32',
-      stdio,
-    });
-    const child = files ? files.spawn(start) : start(['ignore', 'pipe', 'pipe']);
+    const child = spawnJob(command, args, {cwd, env, windowsHide: true, detached: process.platform !== 'win32'}, files);
     child.once('exit', notifyExit);
 
     let stdout = '', stderr = '', lineBuffer = '', stopped: Error | undefined, limited = false;
@@ -585,9 +578,7 @@ export function startBackgroundProcess(
 ): Promise<BackgroundJob> {
   return new Promise((resolve, reject) => {
     const files = metadata?.detachedOutput && metadata.logFile ? new FileProcessOutput(metadata.logFile) : undefined;
-    const start = (stdio: SpawnOptions['stdio']) =>
-      spawn(command, [...args], {cwd, env: projectEnv(), windowsHide: true, detached: process.platform !== 'win32', stdio});
-    const child = files ? files.spawn(start) : start(['ignore', 'pipe', 'pipe']);
+    const child = spawnJob(command, args, {cwd, env: projectEnv(), windowsHide: true, detached: process.platform !== 'win32'}, files);
     child.once('exit', notifyExit);
     let started = false;
     child.once('error', error => {if (!started) reject(error);});

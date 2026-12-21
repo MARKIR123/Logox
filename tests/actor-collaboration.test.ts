@@ -21,69 +21,44 @@ const context = (overrides: Partial<ActorContext> = {}): ActorContext => ({
 test('SendMessage delivers active and idle messages and acknowledges broadcasts without polluting bulletin', async () => {
   const f = await fixture();
   try {
-    const enqueued: {owner: string; prompt: string}[] = [];
+    const posted: {owner: string; prompt: string}[] = [];
     const injected: {owner: string; message: string; mode?: string}[] = [];
-    let cancelled = 0;
-    const pending = new Map<string, () => void>();
+    const members = () => ['logox', 'techne', 'kalon', 'aletheia'];
     const bridge = new Collaboration({
-      sessionId: 's', journal: f.journal, projectDir: f.directory,
-      member: owner => ['logox', 'techne', 'kalon', 'aletheia'].includes(owner),
-      members: () => ['logox', 'techne', 'kalon', 'aletheia'],
+      sessionId: 's', members, member: owner => members().includes(owner),
       getActiveTask: owner => owner === 'kalon' ? {activityId: 'kalon-active'} : undefined,
       injectMessage: (owner, message, _source, _summary, mode) => {injected.push({owner, message, ...(mode ? {mode} : {})}); return true;},
-      enqueue: (owner, prompt) => {
-        const activityId = 'task-' + owner;
-        const done = new Promise<void>(resolve => pending.set(activityId, resolve));
-        enqueued.push({owner, prompt});
-        return {activityId, done, cancel: () => {cancelled++; pending.get(activityId)?.();}};
-      },
+      post: async (owner, prompt) => {posted.push({owner, prompt});},
     });
 
     // Active recipient: injected, no queued card.
     const active = await bridge.execute(call('SendMessage', {to: 'kalon', message: 'Blocked on the palette token', summary: 'Blocker'}), context());
     assert.equal(active.isError, false);
     assert.deepEqual(injected, [{owner: 'kalon', message: 'Blocked on the palette token', mode: 'queue'}]);
-    assert.equal(enqueued.length, 0);
+    assert.equal(posted.length, 0);
 
-    // Idle recipient: one queued task with source attribution.
     const idle = await bridge.execute(call('SendMessage', {to: 'aletheia', message: 'Please verify the call chain', summary: 'Verify chain'}), context());
     assert.equal(idle.isError, false);
-    assert.equal(enqueued.length, 1);
-    assert.equal(enqueued[0]!.owner, 'aletheia');
-    assert.match(enqueued[0]!.prompt, /\[Message from techne · Verify chain\]/);
+    assert.equal(posted.length, 1);
+    assert.equal(posted[0]!.owner, 'aletheia');
+    assert.match(posted[0]!.prompt, /\[Message from techne · Verify chain\]/);
 
     // Broadcast: every other member, does NOT write bulletin.md automatically.
     const broadcast = await bridge.execute(call('SendMessage', {to: 'all', message: 'Interface frozen', summary: 'Freeze'}), context());
     assert.equal(broadcast.isError, false);
-    assert.deepEqual(enqueued.slice(1).map(item => item.owner).sort(), ['aletheia', 'logox']);
+    assert.deepEqual(posted.slice(1).map(item => item.owner).sort(), ['aletheia', 'logox']);
     assert.equal(existsSync(join(f.directory, '.logox', 'bulletin.md')), false, 'SendMessage broadcast must not pollute bulletin.md');
-
-    // Cancelling the sender activity releases pending queued deliveries.
-    await bridge.settle('sender', 'cancelled');
-    assert.ok(cancelled > 0);
+    assert.equal(injected.at(-1)?.message, 'Interface frozen');
   } finally {await rm(f.directory, {recursive: true, force: true});}
 });
 
-test('SendMessage routes off-stage peer messages to Director Logox coordination without arbitrary dispatch', async () => {
-  const f = await fixture();
-  try {
-    const coordinated: {callId: string; message: string; summary?: string | undefined}[] = [];
-    const enqueued: string[] = [];
-    const bridge = new Collaboration({
-      sessionId: 's', journal: f.journal, projectDir: f.directory,
-      member: owner => ['logox', 'techne', 'kalon'].includes(owner),
-      getActiveTask: () => undefined,
-      hasOnStageActivity: () => false, // techne tries to message kalon, but kalon is off-stage!
-      coordinate: async (callId, message, summary) => {coordinated.push({callId, message, summary});},
-      enqueue: (owner) => {enqueued.push(owner); return {activityId: 'x', done: Promise.resolve(), cancel: () => {}};},
-    });
-
-    const result = await bridge.execute(call('SendMessage', {to: 'kalon', message: 'Hey Kalon, start working on art', summary: 'Start art'}), context({ownerId: 'techne'}));
-    assert.equal(result.isError, false);
-    assert.equal(enqueued.length, 0, 'Off-stage peer must NOT be enqueued by a peer');
-    assert.equal(coordinated.length, 1, 'Message must be routed to Director Logox for coordination');
-    assert.match(result.text, /routed to Director Logox/);
-  } finally {await rm(f.directory, {recursive: true, force: true});}
+test('an unavailable read-only consultation cannot fall back to an active task or the Director', async () => {
+  const bridge = new Collaboration({sessionId: 's', member: () => true, members: () => ['kalon'],
+    getActiveTask: () => ({activityId: 'busy'}), injectMessage() {assert.fail();},
+    async coordinate() {assert.fail();}, async post() {assert.fail();}});
+  const result = await bridge.execute(call('SendMessage', {to: 'kalon', type: 'ask', message: 'How about copper?'}), context());
+  assert.equal(result.isError, true);
+  assert.match(result.text, /consultation unavailable/);
 });
 
 for (const initialized of [false, true]) test(`concurrent bulletin appends preserve every entry on ${initialized ? 'an existing' : 'a new'} board`, async () => {
@@ -102,9 +77,8 @@ test('SendMessage 拒绝跨会话身份、未知目标、非成员与超长消�
   const f = await fixture();
   try {
     const bridge = new Collaboration({
-      sessionId: 's', journal: f.journal,
-      member: owner => ['techne', 'kalon'].includes(owner),
-      enqueue: () => ({activityId: 'x', done: Promise.resolve(), cancel: () => {}}),
+      sessionId: 's', members: () => ['techne', 'kalon'],
+      member: owner => ['techne', 'kalon'].includes(owner), async post() {assert.fail();},
     });
     assert.equal((await bridge.execute(call('SendMessage', {to: 'kalon', message: 'hi'}), context({sessionId: 'other'}))).isError, true);
     assert.equal((await bridge.execute(call('SendMessage', {to: 'unknown', message: 'hi'}), context())).isError, true);
@@ -133,53 +107,32 @@ test('收尾复用保存摘要，开轮折叠失败不影响任务完成，直�
   } finally {await rm(f.directory, {recursive: true, force: true});}
 });
 
-test('an inform to an idle teammate waits in its inbox; wake, ask and off-stage routing follow the message type', async () => {
-  const f = await fixture();
-  try {
-    const enqueued: string[] = [], posted: {to: string; text: string}[] = [], coordinated: string[] = [];
-    let onStage = true;
-    const bridge = new Collaboration({
-      sessionId: 's', journal: f.journal,
-      member: owner => ['logox', 'techne', 'kalon'].includes(owner),
-      members: () => ['logox', 'techne', 'kalon'],
-      hasOnStageActivity: () => onStage,
-      post: async (to, text) => {posted.push({to, text});},
-      coordinate: async (_id, message) => {coordinated.push(message);},
-      enqueue: owner => {enqueued.push(owner); return {activityId: 'woken', done: Promise.resolve(), cancel: () => {}};},
-    });
-    const send = (args: object, owner = 'techne') => bridge.execute(call('SendMessage', args), context({ownerId: owner}));
-
-    const idle = await send({to: 'kalon', message: 'browser free', summary: 'Browser'});
-    assert.equal(idle.isError, false); assert.match(idle.text, /kalon is idle.*wake: true/);
-    assert.deepEqual(posted.map(item => item.to), ['kalon']); assert.match(posted[0]!.text, /^\[Message from techne · Browser\]\nbrowser free$/);
-    assert.equal(enqueued.length, 0, 'an inform never wakes an idle teammate');
-
-    assert.equal((await send({to: 'kalon', message: 'act now', wake: true})).isError, false);
-    assert.deepEqual(enqueued, ['kalon'], 'wake: true starts a turn');
-
-    // The Director's informs are instructions and still start work.
-    assert.equal((await send({to: 'kalon', message: 'do it'}, 'logox')).isError, false);
-    assert.deepEqual(enqueued, ['kalon', 'kalon']);
-
-    // Director-bound: inform waits, ask, reply and wake reach it through coordination.
-    const fyi = await send({to: 'logox', message: 'fyi'});
-    assert.match(fyi.text, /Director's inbox without waking it/); assert.equal(posted.at(-1)!.to, 'logox');
-    for (const args of [{type: 'ask'}, {type: 'reply'}, {wake: true}]) await send({to: 'logox', message: 'decide', ...args});
-    assert.equal(coordinated.length, 3);
-
-    // A teammate with no task in this work: an inform waits in its inbox; one that needs action goes to the Director.
-    onStage = false;
-    const offStage = await send({to: 'kalon', message: 'later'});
-    assert.match(offStage.text, /no task in this work.*ask the Director/); assert.equal(posted.at(-1)!.to, 'kalon');
-    await send({to: 'kalon', message: 'now', wake: true});
-    assert.equal(coordinated.length, 4); assert.equal(enqueued.length, 2, 'peers never dispatch an off-stage teammate');
-
-    // Broadcast: idle members are stored, never woken.
-    onStage = true; posted.length = 0;
-    const broadcast = await send({to: 'all', message: 'interface frozen'});
-    assert.deepEqual(posted.map(item => item.to).sort(), ['kalon', 'logox']); assert.match(broadcast.text, /Stored for idle/);
-    assert.equal(enqueued.length, 2);
-  } finally {await rm(f.directory, {recursive: true, force: true});}
+test('notices are passive regardless of rank; only genuine coordination and expected replies wake Logox', async () => {
+  const posted: string[] = [], coordinated: string[] = [];
+  let expected = false;
+  const bridge = new Collaboration({sessionId: 's', member: () => true, members: () => ['logox', 'techne', 'kalon'],
+    post: async (_to, text) => {posted.push(text);},
+    expectsReply: (from, to) => expected && from === 'techne' && to === 'logox',
+    coordinate: async (_id, message) => {coordinated.push(message);},
+    consult: async () => ({answer: 'read-only', model: 'test'}),
+  });
+  const send = (args: object, ownerId = 'techne') => bridge.execute(call('SendMessage', {message: 'note', ...args}), context({ownerId}));
+  for (const owner of ['techne', 'logox']) {
+    const result = await send({to: 'kalon'}, owner);
+    assert.match(result.text, /idle.*no work started/);
+    assert.equal(posted.at(-1), '[Message from ' + owner + ']\nnote');
+    assert.ok((await send({to: 'kalon', wake: true}, owner)).isError);
+  }
+  assert.equal((await send({to: 'logox', type: 'ask'})).facts?.consultation?.answer, 'read-only');
+  await send({to: 'logox'});
+  await send({to: 'logox', type: 'reply'});
+  assert.equal(posted.at(-1), '[Reply from techne]\nnote');
+  assert.equal(coordinated.length, 0);
+  await send({to: 'logox', type: 'ask', about: 'work'});
+  expected = true;
+  await send({to: 'logox', type: 'reply'});
+  assert.match(coordinated[0]!, /Question for you/);
+  assert.equal(coordinated[1], '[Reply from techne]\nnote');
 });
 
 test('只有 Director 派发与人类任务开始才触发 roundStart，协作与唤醒活动不触发', async () => {

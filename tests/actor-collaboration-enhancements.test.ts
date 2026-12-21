@@ -136,12 +136,10 @@ test('SendMessage: injects into active task without opening a new card, and drai
   });
 
   const collaboration = new Collaboration({
-    sessionId: 's1',
-    journal,
-    member: owner => ['logox', 'techne', 'kalon'].includes(owner),
-    enqueue: (owner, prompt, source) => ensemble.dispatch(owner, prompt, source),
+    sessionId: 's1', members: () => ['logox', 'techne', 'kalon'],
+    member: owner => ['logox', 'techne', 'kalon'].includes(owner), async post() {assert.fail();},
     getActiveTask: owner => ensemble.getActiveTask(owner),
-    injectMessage: (target, msg, src, sum, mode) => ensemble.injectTaskMessage(target, msg, src, sum, mode),
+    injectMessage: (target, msg, src, sum, mode, reply = false) => ensemble.injectTaskMessage(target, msg, src, sum, mode, {reply}),
   });
 
   try {
@@ -161,6 +159,7 @@ test('SendMessage: injects into active task without opening a new card, and drai
         to: 'techne',
         message: '口径确认，你的判定是对的，照此执行。',
         summary: '确认口径',
+        type: 'reply',
         mode: 'queue',
       }),
     }, {
@@ -188,7 +187,7 @@ test('SendMessage: injects into active task without opening a new card, and drai
     const drained = await techneContext.drainInbox();
     assert.equal(drained.length, 1);
     assert.match(drained[0].text, /口径确认，你的判定是对的/);
-    assert.match(drained[0].text, /确认口径/);
+    assert.match(drained[0].text, /\[Reply from logox · 确认口径\]\n口径确认/);
 
     // After draining, inbox is empty
     assert.equal((await techneContext.drainInbox()).length, 0);

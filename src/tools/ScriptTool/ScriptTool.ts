@@ -4,6 +4,7 @@ import {z} from 'zod';
 import type {ActorContext} from '../../actors/ensemble.js';
 import {maxProgramPins, programDigest, programName, programRunSchema, type SettledProgramRun, type ProgramHistory, type ProgramRun} from '../../store/program-usage.js';
 import {Semaphore} from '../../kernel/semaphore.js';
+import {skippedForSteer} from '../../runtime/steer.js';
 import {outputForCall, persistedIndex, persistToolOutput, settleToolResults} from '../../kernel/scratchpad.js';
 import type {ScriptCall} from '../../runtime/contracts.js';
 import type {ImageBlock, ToolCall} from '../../runtime/messages.js';
@@ -129,15 +130,16 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
     const nested: ActorContext = {...context, callId: call.id, signal, inScript: true, scriptProgram: request.program, wait,
       startTool() {if (rows[index]!.state !== 'running') start();},
       autoReviewed: auto => update({auto}),
-      permission: input => approval(() => context.permission({...input, scriptCallId: call.id}, signal)),
-      ...(context.askPermission ? {askPermission: input => approval(() => context.askPermission!({...input, scriptCallId: call.id}, signal))} : {}),
+      permission: (input, operation = signal) => approval(() => context.permission({...input, scriptCallId: call.id}, operation)),
+      ...(context.askPermission ? {askPermission: (input, operation = signal) => approval(() => context.askPermission!({...input, scriptCallId: call.id}, operation))} : {}),
     };
     let result: ToolResult, release: (() => void) | undefined;
     try {
       release = await (mutating ? mutations : observations).acquire(signal);
       signal.throwIfAborted();
       start();
-      if (request.program && (!key || key.length > 160 || !programName.test(key))) {
+      if (context.steerPending?.()) result = skippedForSteer();
+      else if (request.program && (!key || key.length > 160 || !programName.test(key))) {
         result = {text: 'Invalid project program name.', isError: true, disposition: 'denied'};
       } else if (request.program && pins && !pin) {
         result = {text: 'Program not pinned for this job. Allowed: ' + pins.map(item => item.name).join(', '), isError: true, disposition: 'denied'};

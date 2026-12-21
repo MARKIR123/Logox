@@ -13,7 +13,9 @@ export function queryPage(build: CommandContextBuilder, query: SessionQuery, own
   const command = '/' + query;
   if (sessionQuery(command) !== query) throw new Error('Unknown session query');
   const context = build(owner);
-  if ((query === 'workbench' || query === 'workbench team') && context.workbench) return context.workbench(query === 'workbench team');
+  if ((query === 'workbench' || query === 'workbench team' || query === 'workbench me') && context.workbench) {
+    return context.workbench(query !== 'workbench me');
+  }
   const page = createCommandTabsFor(command, context);
   if (!page) throw new Error('Unknown session query');
   return page;

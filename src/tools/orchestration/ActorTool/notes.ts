@@ -23,7 +23,6 @@ function labels(tasks: readonly NoteTask[]): string[] {
 export function reservedOwns(tasks: readonly NoteTask[], cwd: string): {owner: string; path: string}[] {
   const names = labels(tasks), issues: {owner: string; path: string}[] = [];
   for (const [index, task] of tasks.entries()) {
-    if (task.resumeTask) continue;
     for (const raw of task.owns ?? []) {
       const normalized = raw.trim().replaceAll('\\', '/');
       if (!normalized) continue;
@@ -41,7 +40,7 @@ export function reservedOwns(tasks: readonly NoteTask[], cwd: string): {owner: s
 }
 
 /**
- * The deterministic gate of a dispatch, run before any brief check and never skipped: pairs of new tasks of different owners that may run at the
+ * The deterministic gate of a dispatch, run before any brief check and never skipped: pairs of new or resumed tasks of different owners that may run at the
  * same time (neither waits for the other, directly or through other tasks of the call: `graph`) and both own a path that could name the same file.
  * Tasks of one owner never run at the same time. Any pair refuses the whole call.
  */
@@ -50,7 +49,7 @@ export function ownsConflicts(tasks: readonly NoteTask[], cwd: string, graph: Pi
   for (let i = 0; i < tasks.length; i++) {
     for (let j = i + 1; j < tasks.length; j++) {
       const [x, y] = [tasks[i]!, tasks[j]!];
-      if (x.resumeTask || y.resumeTask || x.ownerId === y.ownerId || graph.related(taskKey(x, i), taskKey(y, j))) continue;
+      if (x.ownerId === y.ownerId || graph.related(taskKey(x, i), taskKey(y, j))) continue;
       const path = (x.owns ?? []).find(left => (y.owns ?? []).some(right => patternsOverlap(left, right, cwd)));
       if (path) conflicts.push({a: names[i]!, b: names[j]!, path});
     }
@@ -62,7 +61,6 @@ export function ownsConflicts(tasks: readonly NoteTask[], cwd: string, graph: Pi
 export function liveOwnsNotes(tasks: readonly NoteTask[], activities: readonly Activity[], cwd: string, graph?: DispatchGraph<NoteTask>): string[] {
   const names = labels(tasks), notes: string[] = [];
   for (const [index, task] of tasks.entries()) {
-    if (task.resumeTask) continue;
     const after = graph?.ordered.find(row => row.task === task)?.external ?? task.after;
     for (const path of task.owns ?? []) {
       const holder = patternHolder(activities.filter(activity => !after?.includes(activity.activityId)), task.ownerId, path, cwd);

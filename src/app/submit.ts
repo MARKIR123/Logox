@@ -11,7 +11,8 @@ import {z} from 'zod';
 import type {ActorCatalog} from '../actors/catalog.js';
 import type {DynamicEnsemble} from '../actors/ensemble.js';
 import type {ActorServices} from '../actors/services.js';
-import {createCommandTabsFor, queryPage} from '../application-commands.js';
+import {createCommandTabsFor, queryPage, type QueryPage} from '../application-commands.js';
+import {toolCallAssetId} from '../runtime/telemetry.js';
 import {workbenchFrame} from '../commands/workbench.js';
 import {localCommand} from '../runtime/session-query.js';
 import {validAttachments} from '../context/images.js';
@@ -108,6 +109,35 @@ export function createSubmit(deps: SubmitDeps) {
       return 'Provider check succeeded: ' + selection.provider + ' / ' + selection.model + '\n' + result.text + '\nLatency: ' + result.elapsedMs + ' ms';
     });
   };
+  // Claim the surface before the scan. A late answer cannot replace a new command or reopen a dismissed card.
+  async function showWorkbench(source: string, page: Promise<QueryPage>, team: boolean, assetId?: string) {
+    state.pageOwner = source;
+    state.activeCommandPage = '';
+    const actorId = team ? null : source;
+    const frame = workbenchFrame(actorId);
+    surfaces.openWorkbench({...frame, workbench: {actorId, ...(team && {focusActorId: source}), ...(assetId && {assetId})}},
+      buildContext(source).telemetry);
+    const loading = surfaces.getSnapshot();
+    try {
+      const ready = await page;
+      if (surfaces.getSnapshot() === loading && !signal.aborted) surfaces.updateWorkbench(ready);
+    } catch (error) {
+      if (surfaces.getSnapshot() === loading) surfaces.close();
+      throw error;
+    }
+  }
+  surfaces.inspectTool = async (messageId, child) => {
+    if (state.closed || surfaces.getSnapshot() || authentication.getSnapshot()) return false;
+    const message = store.getSnapshot().messages.findLast(m => m.id === messageId);
+    if (message?.sessionId !== session || message.kind !== 'tool' || !actors.find(message.ownerId)) return false;
+    const call = child === undefined ? message.step?.call : message.step?.script?.[child]?.call;
+    const assetId = call && toolCallAssetId(call, child !== undefined);
+    if (!assetId) return false;
+    const owner = message.ownerId;
+    state.commandOwner = owner;
+    await showWorkbench(owner, buildContext(owner).workbench!(false), false, assetId);
+    return true;
+  };
   function busyReason(): string | undefined {
     if (state.permissionTask) return 'Permissions are saving, please wait...';
     if (modelSelection.isSelecting()) return 'Model settings are saving, please try again shortly...';
@@ -157,22 +187,7 @@ export function createSubmit(deps: SubmitDeps) {
     if (local?.kind === 'query') {
       const {query} = local;
       const page = queryPage(buildContext, query, source);
-      if (page instanceof Promise) {
-        // Claim a surface synchronously. A late result cannot reopen it or replace a newer command.
-        state.pageOwner = source;
-        state.activeCommandPage = '';
-        const frame = workbenchFrame(query === 'workbench team' ? null : source);
-        surfaces.openWorkbench(frame, buildContext(source).telemetry);
-        const loading = surfaces.getSnapshot();
-        try {
-          const ready = await page;
-          if (surfaces.getSnapshot() === loading && !signal.aborted) surfaces.updateWorkbench(ready);
-        } catch (error) {
-          if (surfaces.getSnapshot() === loading) surfaces.close();
-          throw error;
-        }
-        return;
-      }
+      if (page instanceof Promise) return showWorkbench(source, page, query !== 'workbench me');
       if (query === 'help') receipt(page.tabs[0]!.lines.join('\n'), 'panel', page.title, source);
       else {
         state.pageOwner = source;
@@ -194,12 +209,15 @@ export function createSubmit(deps: SubmitDeps) {
     }
     if (/^\/(new|resume|rename|clear|rewind)(?:\s|$)/.test(text) && await sessionCommand(text)) return;
     if (text === '/setup' || text === '/login' || text.startsWith('/login ')) {
-      if (ensemble.isBusy()) throw new InputRejected('Tasks are running. Wait or cancel before logging in.');
+      if (ensemble.isBusy() && (text !== '/login openai-auth' || !authentication.accounts?.view().items.length)) {
+        throw new InputRejected('Tasks are running. Wait or cancel before logging in.');
+      }
       state.loginOwner = source;
       const target = text.startsWith('/login ') ? text.slice(7).trim() : '';
       // A known provider jumps to its key flow, account flow or edit menu in the wizard; any other name is an error.
       if (target && !(await providers.wizardRows()).some(row => row.name === target)) throw new Error("Unknown provider '" + target + "'. Run /login to choose a provider or add a custom endpoint.");
       const outcome = await providers.loginWizard(source, target || undefined);
+      if (outcome === 'selected') return;
       if (outcome === 'cancelled') {
         if (text === '/setup') markOnboardingSkipped(ONBOARDING_VERSION, homeDir);
         notice(text === '/setup' ? 'Setup closed without changes.' : 'Login wizard closed without changes.', 'command_result', source, undefined, {presentation: 'silent'});
@@ -303,6 +321,7 @@ export function createSubmit(deps: SubmitDeps) {
         if (ensemble.isBusy()) throw new InputRejected('Tasks are running. Wait or cancel before unregistering provider.');
         const target = parts[1];
         if (!target) throw new InputRejected('Usage: /providers unregister <name>');
+        if (target === 'openai-auth') throw new InputRejected('Use /login openai-auth to sign out of one account, or /providers to confirm removing all ChatGPT logins.');
         await providers.removeProvider(target, source);
         receipt("Provider '" + target + "' unregistered successfully.", 'status', undefined, source); return;
       }
@@ -370,19 +389,22 @@ export function createSubmit(deps: SubmitDeps) {
       await beginTask();
       ensemble.dispatchBatch((['aletheia', 'techne', 'kalon'] as const).map(ownerId => ({ownerId, prompt}))); return;
     }
+    let commandKey: string | undefined;
     if (text.startsWith('/')) {
-      const match = /^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i.exec(text);
-      const expanded = match ? resources.expand(match[1]!, match[2] ?? '') : undefined;
-      // `/<name>` of an archived skill brings it back (the template commands of the same name win).
-      const archived = !expanded && match ? resources.archived().find(item => item.name === match[1]!.toLowerCase()) : undefined;
+      const visibility = {actorId: source, skills: actors.find(source)?.skills ?? []};
+      const method = resources.command(text, visibility);
+      if (method?.command.skill && !method.skill) throw new InputRejected('The command skill is unavailable to this actor. Check /skills.');
+      // Restoring an archived skill is not an invocation.
+      const name = text.slice(1).split(/\s/, 1)[0]!.toLowerCase();
+      // A skill the person retired in `/skills` is restored only there (the curator refuses it here with that reason).
+      const archived = !method && resources.archivedFor(visibility).find(item => item.name === name);
       if (archived && resources.curator) {
         try {await resources.curator.restore(archived.name);}
         catch (error) {throw new InputRejected('Could not restore ' + archived.name + ': ' + (error instanceof Error ? error.message : 'failed'));}
         receipt('Restored skill ' + archived.name + '; it is available to the Skill tool again.', 'status', undefined, source); return;
       }
-      if (!expanded) throw new InputRejected('Unknown command. Run /help to view available commands.');
-      await beginTask();
-      await dispatchInput(source, expanded, isDirector(source) ? source : 'direct'); return;
+      if (!method) throw new InputRejected('Unknown command. Run /help to view available commands.');
+      commandKey = method.key;
     }
     if (text.startsWith('@')) {
       const mention = leadingActorMention(text);
@@ -402,9 +424,9 @@ export function createSubmit(deps: SubmitDeps) {
     await beginTask();
     if (ownerIsBusy(source)) {
       // The target is mid-round: hold the message above the composer (not in the timeline) until the round ends or Send now steers it.
-      store.addPending({sessionId: session, ownerId: source, windowId: source, text, attachments: attachmentsFor(text)});
+      store.addPending({sessionId: session, ownerId: source, windowId: source, text, attachments: attachmentsFor(text), commandKey});
       return;
     }
-    await dispatchInput(source, text, isDirector(source) ? source : 'direct', attachmentsFor(text));
+    await dispatchInput(source, text, isDirector(source) ? source : 'direct', attachmentsFor(text), commandKey);
   };
 }

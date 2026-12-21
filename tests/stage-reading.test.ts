@@ -52,7 +52,7 @@ test('正式舞台渲染 Markdown，软折行复制屏幕文字，用户和工�
   assert.ok(body.some(row => row.segments?.some(segment => segment.bold && segment.text.includes('第一'))));
   assert.ok(body.every(row => !row.text.includes('```')));
   assert.ok(body.every(row => stringWidth(row.text) <= 16));
-  assert.equal(extractSelection(body, {anchor: {x: 0, y: 0}, focus: {x: 100, y: body.length - 1}}), '中文标题🙂\n• 第一项 和 代码\n1. 第二项\n│ 引用\n链接 (https://example.com)\n── ts ─── Copy ─\n    const value = "中文👩‍💻";\n────────────────');
+  assert.equal(extractSelection(body, {anchor: {x: 0, y: 0}, focus: {x: 100, y: body.length - 1}}), '中文标题🙂\n• 第一项 和 代码\n1. 第二项\n│ 引用\n链接 (https://example.com)\n── ts ────── ⧉ ─\n    const value = "中文👩‍💻";\n────────────────');
   assert.equal(store.getSnapshot().messages[0]?.text, source);
   assert.ok(rows.some(row => row.messageId === user && row.text === '# 用户原文'));
   assert.ok(rows.some(row => row.text.includes('# 工具原文')), 'a plain tool heading keeps its literal text');
@@ -70,7 +70,7 @@ test('未闭合围栏和行内强调在流式追加后收尾，字形与代码�
   store.appendMessage(id, '\n```\n**完成**');
   const after = buildStageRows(store.getSnapshot(), 's', 'logox', 12, {}, null).filter(row => row.messageId === id);
   assert.equal(after.at(-1)?.text, '完成');
-  assert.equal(extractSelection(after, {anchor: {x: 0, y: 0}, focus: {x: 100, y: after.length - 1}}), '说明 **尚未结束\n─── Copy ─\n  const emoji = "👩‍💻";\n──────────\n完成');
+  assert.equal(extractSelection(after, {anchor: {x: 0, y: 0}, focus: {x: 100, y: after.length - 1}}), '说明 **尚未结束\n────── ⧉ ─\n  const emoji = "👩‍💻";\n──────────\n完成');
 });
 
 test('流式新增与悬停复用已有消息布局，宽度和工具折叠变化刷新布局', () => {
@@ -152,7 +152,7 @@ test('短表格只占内容需要的宽度，完整上下框线、缩放与可�
   const store = new RuntimeStore();
   const id = store.message('s', 'logox', 'assistant', source);
   for (const width of [8, 16, 40, 180]) {
-    const rows = buildStageRows(store.getSnapshot(), 's', 'logox', width, {}, null).filter(row => row.messageId === id && !row.text.endsWith(' Copy ─'));
+    const rows = buildStageRows(store.getSnapshot(), 's', 'logox', width, {}, null).filter(row => row.messageId === id && !row.text.endsWith(' ⧉ ─'));
     const contentWidth = width - 2;
     const tableWidth = width >= 16 ? 13 : contentWidth;
     assert.equal(stringWidth(rows[0]!.text), tableWidth, '顶部框线跟随实际表格宽度');
@@ -176,7 +176,7 @@ test('代码块上下横线铺满正文宽度，语言标签不换行，整块�
     for (const width of [6, 18, 80, 180]) {
       const rows = buildStageRows(store.getSnapshot(), 's', 'logox', width, {}, null).filter(row => row.messageId === id);
       assert.equal(stringWidth(rows[0]!.text), width - 2, '顶部横线铺满正文');
-      assert.match(rows.at(-1)!.text, /^─+( Copy ─)?$/); assert.equal(stringWidth(rows.at(-1)!.text), width - 2, '底部横线铺满正文');
+      assert.match(rows.at(-1)!.text, /^─+( ⧉ ─)?$/); assert.equal(stringWidth(rows.at(-1)!.text), width - 2, '底部横线铺满正文');
       assert.equal(rows.slice(1, -1).map(row => row.text).join(''), 'npm start', '语言标签不溢出到代码正文');
       assert.equal(extractSelection(rows, {anchor: {x: 0, y: 0}, focus: {x: 1000, y: rows.length - 1}}), displayedCopy(rows));
     }

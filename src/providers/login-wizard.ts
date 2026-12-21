@@ -68,10 +68,12 @@ export interface LoginWizardDeps {
   /** Who currently relies on a model of this provider (for example `session`, actor ids); shown before a deletion. */
   readonly users?: (name: string) => Promise<readonly string[]>;
   readonly removeCustom: (name: string) => Promise<void>;
+  readonly missingAccount?: boolean;
+  readonly chooseAccount?: () => Promise<'use' | 'models' | 'delete' | 'back' | 'closed'>;
   readonly browserLogin: (provider: string) => Promise<'done' | 'unsupported' | 'cancelled'>;
   readonly signOut?: (provider: string) => Promise<void>;
 }
-export type LoginWizardOutcome = 'added' | 'updated' | 'deleted' | 'imported' | 'signed-in' | 'signed-out' | 'cancelled' | 'failed';
+export type LoginWizardOutcome = 'selected' | 'added' | 'updated' | 'deleted' | 'imported' | 'signed-in' | 'signed-out' | 'cancelled' | 'failed';
 
 type Answered = Extract<WizardAnswer, {status: 'answered'}>;
 const option = (id: string, label: string, description = '', badge?: readonly WizardBadgeSegment[]): WizardOption =>
@@ -139,7 +141,7 @@ const CLOSED = Symbol('closed');
 type Step = LoginWizardOutcome | typeof BACK;
 
 /** Local orchestration only: credentials remain in local variables until the explicit save boundary. */
-export async function runLoginWizard(deps: LoginWizardDeps, initial?: string): Promise<LoginWizardOutcome> {
+export async function runLoginWizard(deps: LoginWizardDeps, initial?: string, directKey = false): Promise<LoginWizardOutcome> {
   const ask = async (question: WizardQuestion): Promise<Answered | null> => {
     const answer = await deps.ask(question);
     if (answer.status === 'closed') throw CLOSED;
@@ -311,7 +313,7 @@ export async function runLoginWizard(deps: LoginWizardDeps, initial?: string): P
   };
   const remove = async (row: WizardProviderRow): Promise<Step> => {
     const users = await deps.users?.(row.name) ?? [];
-    const answer = await ask({...menu('Delete this provider?', [option('delete', 'Delete provider'), option('cancel', 'Cancel')]),
+    const answer = await ask({...menu(row.account && deps.chooseAccount ? 'Delete provider and ALL saved accounts across sessions?' : 'Delete this provider?', [option('delete', 'Delete provider'), option('cancel', 'Cancel')]),
       ...(users.length ? {detail: 'In use by: ' + users.join(', ') + '. Their model bindings are cleared; nothing is switched to another model.'} : {})});
     if (answer?.value !== 'delete') return BACK;
     await deps.removeCustom(row.name);
@@ -335,6 +337,12 @@ export async function runLoginWizard(deps: LoginWizardDeps, initial?: string): P
       if (result !== BACK) return result;
     }
   };
+  const editKey = async (row: WizardProviderRow): Promise<Step> => {
+    const answer = await ask(field('Enter the API key', {secret: true, allowEmpty: true, detail: 'Leave empty to keep the current key.'}));
+    if (!answer?.value.trim()) return BACK;
+    await deps.saveKey(row.name, answer.value.trim());
+    return 'updated';
+  };
   /** A provider that is set up (built-in or custom): change one field of its record or delete it. Esc or an unchanged value in a field returns to this menu. */
   const edit = async (row: WizardProviderRow): Promise<Step> => {
     for (;;) {
@@ -342,14 +350,8 @@ export async function runLoginWizard(deps: LoginWizardDeps, initial?: string): P
       const action = await ask(menu('Choose one field to edit', [option('key', 'API key'), option('url', 'Base URL'), option('protocol', 'Wire protocol'),
         option('models', 'Model list'), ...(row.saved ? [option('delete', 'Delete provider')] : [])]));
       if (!action) return BACK;
-      if (action.value === 'key') {
-        const answer = await ask(field('Enter the API key', {secret: true, allowEmpty: true, detail: 'Leave empty to keep the current key.'}));
-        if (!answer?.value.trim()) continue;
-        await deps.saveKey(row.name, answer.value.trim());
-        return 'updated';
-      }
-      if (action.value === 'models' || action.value === 'delete') {
-        const result = action.value === 'models' ? await editModels(row) : row.saved ? await remove(row) : BACK;
+      if (action.value === 'key' || action.value === 'models' || action.value === 'delete') {
+        const result = action.value === 'key' ? await editKey(row) : action.value === 'models' ? await editModels(row) : row.saved ? await remove(row) : BACK;
         if (result !== BACK) return result;
         continue;
       }
@@ -380,6 +382,16 @@ export async function runLoginWizard(deps: LoginWizardDeps, initial?: string): P
     }
     // An account provider has no API-key flow: signed in it opens its account menu, otherwise it starts the browser sign-in.
     if (row.account) {
+      if (row.name === 'openai-auth' && deps.chooseAccount && (row.state === 'account' || deps.missingAccount)) {
+        for (;;) {
+          const choice = await deps.chooseAccount();
+          if (choice === 'closed') throw CLOSED;
+          if (choice === 'back') return BACK;
+          if (choice === 'use') return 'selected';
+          const result = choice === 'models' ? await editModels(row) : await remove(row);
+          if (result !== BACK) return result;
+        }
+      }
       if (row.state === 'account') return editAccount(row);
       const result = await oauth(row.name);
       return result === 'cancelled' ? BACK : result;
@@ -392,8 +404,10 @@ export async function runLoginWizard(deps: LoginWizardDeps, initial?: string): P
     const rows = await deps.rows();
     // `/login <name>` jumps straight to that provider's key flow or edit menu; backing out of it closes the wizard.
     const target = initial === undefined ? undefined : rows.find(row => row.name === initial);
+    if (directKey && !target) throw new Error('Provider is no longer available.');
     if (target) {
-      const result = await open(target);
+      if (directKey && target.account) throw new Error('This provider uses account sign-in.');
+      const result = directKey ? await editKey(target) : await open(target);
       return result === BACK ? 'cancelled' : result;
     }
     // Esc on any page returns to the page before it; only Esc on this first page closes the wizard.

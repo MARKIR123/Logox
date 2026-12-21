@@ -4,7 +4,7 @@ import type {CommandToggle, SettingsItem, SettingsPageLink, SettingsSubPage, The
 import type {StatusbarAppearance} from '../../config/statusbar-preferences.js';
 import {PanelFrame, footerParts, hitFooter, type FooterAction} from '../components/panel-frame.js';
 import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
-import {changedDrafts, encodeSegs, enterCommand, entryValue, settingsLayout, stepValue, type DraftValue, type SettingsCommand, type SettingsView} from './settings-layout.js';
+import {changedDrafts, encodeSegs, enterCommand, entryValue, resetValue, settingsLayout, stepValue, type DraftValue, type SettingsCommand, type SettingsView} from './settings-layout.js';
 import {TabbedPage} from './tabbed-page.js';
 import {ThemePage} from './theme-page.js';
 
@@ -13,11 +13,11 @@ const initialView: SettingsView = {drafts: {}, query: '', searching: false, sele
 
 /**
  * /settings: data-driven rows grouped on one page, values on the right, a description for the selected row, a search box and sub-pages.
- * Drafts stay in the page until Enter; the host receives only the changed values. Keyboard, mouse and the footer buttons all run the same commands.
+ * Drafts stay in the page until Save; the host receives only the changed values. Keyboard, mouse and the footer buttons all run the same commands.
  */
-export function SettingsPage({items, pages, width, height, y = 0, saving = false, error = '', notice = '', sub, theme, onSave, onPreview, onDiscard, onOpenPage, onCloseSub, onSubSave, onSubAction, onPreviewTheme, onToggleThemeBackground, onChooseTheme, onCloseTheme}: {
+export function SettingsPage({items, pages, width, height, y = 0, motion = true, saving = false, error = '', notice = '', sub, theme, onSave, onPreview, onDiscard, onOpenPage, onCloseSub, onSubSave, onSubAction, onPreviewTheme, onToggleThemeBackground, onChooseTheme, onCloseTheme}: {
   items: readonly SettingsItem[]; pages: readonly SettingsPageLink[]; width: number; height: number; /** Screen row of the page's top rule. */ y?: number;
-  saving?: boolean; error?: string; notice?: string;
+  motion?: boolean; saving?: boolean; error?: string; notice?: string;
   /** The sub-page open over the settings; the settings keep their drafts underneath. */
   sub?: SettingsSubPage | undefined;
   /** The /theme page open over the settings (the Theme row); it previews, chooses and returns here. */
@@ -35,6 +35,7 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
   onSubAction?(tabId: string, action: string): void;
 }): ReactElement {
   const view = useRef<SettingsView>(initialView);
+  const beforeSearch = useRef({selected: 0, scroll: 0});
   const [, rerender] = useState(0);
   const pointer = usePointer(), hoverColor = useAccent();
   const pointerRef = useRef(pointer); pointerRef.current = pointer;
@@ -61,7 +62,7 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
     if (saving) return;
     if (view.current.editing !== undefined) commitEdit();
     const changes = changedDrafts(items, view.current.drafts);
-    if (Object.keys(changes).length === 0) onDiscard(); else onSave(changes);
+    if (Object.keys(changes).length) onSave(changes);
   };
   const closeSettings = () => {
     if (saving || theme?.saving || sub?.saving || view.current.confirming) return;
@@ -83,8 +84,22 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
     const count = latest.current.entries.length;
     const select = (index: number) => update({selected: Math.max(0, Math.min(count - 1, index)), editing: undefined});
     switch (command.kind) {
-      case 'move': if (command.delta !== 0 && count) select((view.current.selected + command.delta + count) % count); return;
+      case 'move': if (command.delta !== 0 && count) select(view.current.selected + command.delta); return;
       case 'select': select(command.index); return;
+      case 'section': {
+        const entries = latest.current.entries;
+        const groups = [...new Set(entries.map(current => current.group))];
+        const current = entryAt(-1);
+        if (!current) return;
+        const target = groups[groups.indexOf(current.group) + command.delta];
+        if (target) select(entries.findIndex(row => row.group === target));
+        return;
+      }
+      case 'set': {
+        const entry = entryAt(command.index);
+        if (entry?.item && entryValue(entry, view.current.drafts) !== command.value) setDraft(entry.key, command.value);
+        return;
+      }
       case 'change': case 'toggle': {
         const index = command.index < 0 ? view.current.selected : command.index, entry = entryAt(index);
         if (index !== view.current.selected) select(index);
@@ -105,9 +120,11 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
         if (entry?.kind === 'page') {update({selected: command.index < 0 ? view.current.selected : command.index}); onOpenPage(entry.key.slice('page:'.length));}
         return;
       }
-      case 'search': update({searching: true, editing: undefined}); return;
+      case 'search':
+        if (!view.current.query && !view.current.searching) beforeSearch.current = {selected: view.current.selected, scroll: view.current.scroll};
+        update({searching: true, editing: undefined}); return;
       case 'searchDone': update({searching: false}); return;
-      case 'searchClear': update({searching: false, query: '', selected: 0, scroll: 0}); return;
+      case 'searchClear': update({searching: false, query: '', ...beforeSearch.current}); return;
       case 'save': save(); return;
       case 'commit': commitEdit(); return;
       case 'cancelEdit': update({editing: undefined}); return;
@@ -121,7 +138,7 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
 
   useInput((input, key) => {
     if (key.eventType === 'release' || sub || theme || saving) return;
-    // A key takes the description back to the selected row until the pointer moves.
+    // Do not light up a stationary pointer when the list scrolls beneath it.
     view.current = {...view.current, hoverMuted: pointerRef.current};
     const state = view.current;
     if (state.confirming) {
@@ -153,17 +170,24 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
     const count = latest.current.entries.length;
     if (key.escape) {run({kind: 'discard'}); return;}
     if (key.ctrl && input === 's') {save(); return;}
-    if (key.ctrl) return;
-    if (key.upArrow || (key.tab && key.shift)) {run({kind: 'move', delta: -1}); return;}
-    if (key.downArrow || key.tab) {run({kind: 'move', delta: 1}); return;}
+    if (key.ctrl || key.meta) return;
+    const letter = input.toLowerCase();
+    if (key.tab || input === '[' || input === ']') {run({kind: 'section', delta: key.shift || input === '[' ? -1 : 1}); return;}
+    if (key.upArrow || letter === 'w') {run({kind: 'move', delta: -1}); return;}
+    if (key.downArrow || letter === 's') {run({kind: 'move', delta: 1}); return;}
     if (key.pageUp || key.pageDown) {update({selected: Math.max(0, Math.min(count - 1, state.selected + (key.pageUp ? -1 : 1) * latest.current.listRows))}); return;}
     if (key.home || key.end) {update({selected: key.home ? 0 : Math.max(0, count - 1)}); return;}
-    if (key.rightArrow && entryAt(-1)?.kind === 'page') {run({kind: 'open', index: -1}); return;}
-    if (key.leftArrow || key.rightArrow) {run({kind: 'change', index: -1, delta: key.leftArrow ? -1 : 1}); return;}
+    const left = key.leftArrow || letter === 'a';
+    if (left || key.rightArrow || letter === 'd') {run({kind: 'change', index: -1, delta: left ? -1 : 1}); return;}
     if (input === '/') {run({kind: 'search'}); return;}
     const entry = entryAt(-1);
-    if (input === ' ') {run(enterCommand(entry, 0)); return;}
-    if (key.return) run(enterCommand(entry, Object.keys(changedDrafts(items, state.drafts)).length));
+    if (!entry) return;
+    if (key.backspace || key.delete) {
+      const value = resetValue(entry, state);
+      if (value !== undefined) run({kind: 'set', index: state.selected, value});
+      return;
+    }
+    if (key.return || (input === ' ' && entry.item?.kind === 'boolean')) run(enterCommand(entry));
   });
 
   const actions: readonly FooterAction[] = plan.footer.actions.map(part => ({label: part.label, run: () => run(part.command)}));
@@ -189,7 +213,7 @@ export function SettingsPage({items, pages, width, height, y = 0, saving = false
 
   if (theme) return <ThemePage onCloseSettings={closeSettings} themes={theme.themes} current={theme.current} backgrounds={theme.backgrounds} width={width} height={height} y={y} saving={theme.saving ?? false} error={theme.error ?? ''} notice={notice}
     onPreview={name => onPreviewTheme?.(name)} onToggleBackground={name => onToggleThemeBackground?.(name)} onChoose={name => onChooseTheme?.(name)} onCancel={() => onCloseTheme?.()}/>;
-  if (sub) return <TabbedPage onCloseSettings={closeSettings} key={sub.id} title={sub.title} tabs={sub.tabs} initialTab={sub.initialTab} width={width} height={height} y={y}
+  if (sub) return <TabbedPage motion={motion} onCloseSettings={closeSettings} key={sub.id} title={sub.title} tabs={sub.tabs} initialTab={sub.initialTab} width={width} height={height} y={y}
     onClose={onCloseSub} saving={sub.saving ?? false} error={sub.error ?? ''} notice={notice}
     {...(sub.confirm ? {confirm: sub.confirm} : {})} {...(onSubSave ? {onSave: onSubSave} : {})} {...(onSubAction ? {onAction: onSubAction} : {})}/>;
 

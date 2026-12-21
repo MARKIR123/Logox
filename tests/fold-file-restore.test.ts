@@ -1,17 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdir, mkdtemp, realpath, rm, utimes, writeFile} from 'node:fs/promises';
+import {mkdir, mkdtemp, realpath, rm, symlink, utimes, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {contextPolicySchema} from '../src/config/config.js';
 import {estimateText} from '../src/context/budget.js';
-import {RESTORE_FILES, RESTORE_FILE_TOKENS, RESTORE_LOW_FRACTION, RESTORE_TOTAL_TOKENS} from '../src/context/file-restore.js';
+import {RESTORE_FILES, RESTORE_FILE_TOKENS, RESTORE_LOW_FRACTION, RESTORE_TOTAL_TOKENS, restoreCandidates, snapshotFiles} from '../src/context/file-restore.js';
 import {ContextManager, type ContextOptions} from '../src/context/manager.js';
 import {PermissionEngine} from '../src/permissions/engine.js';
 import {RESTORED_FILES_HEADER} from '../src/prompts/compaction.js';
 import type {ModelMessage, ModelRequest} from '../src/runtime/messages.js';
 import {Journal} from '../src/store/journal.js';
 import {Tools} from '../src/tools/index.js';
+import {executeRead} from '../src/tools/ReadTool/ReadTool.js';
 
 const SESSION = 's';
 const base = {system: 'rules', tools: []};
@@ -38,7 +39,7 @@ const lines = (count: number, tag = 'line') => Array.from({length: count}, (_, i
 interface Step {name?: 'Read' | 'Edit' | 'Write'; path: string; fail?: boolean}
 let counter = 0;
 /** One closed round whose assistant used the file tools on `steps`, then the round record. */
-async function round(f: Workspace, owner: string, activityId: string, steps: readonly Step[], at = T0, pad = 0) {
+async function round(f: Workspace, owner: string, activityId: string, steps: readonly Step[], at = T0, pad = 0, synopsis = true) {
   const id = {version: 1 as const, sessionId: SESSION, ownerId: owner, activityId, time: at};
   await f.journal.append({...id, role: 'user', text: 'task ' + activityId});
   for (const step of steps) {
@@ -46,10 +47,13 @@ async function round(f: Workspace, owner: string, activityId: string, steps: rea
     const args = name === 'Read' ? {file_path: step.path} : name === 'Edit' ? {file_path: step.path, old_string: 'a', new_string: 'b'} : {file_path: step.path, content: 'c'};
     const call: ModelMessage = {role: 'assistant', text: '', toolCalls: [{id: callId, name, arguments: JSON.stringify(args)}]};
     await f.journal.append({...id, role: 'assistant', text: '', message: call});
-    const result: ModelMessage = {role: 'tool', callId, name, text: step.fail ? 'failed' : 'ok', isError: step.fail === true};
+    // Exercise the same receipt as the kernel. Invalid-file cases below deliberately lack a body.
+    const read = name === 'Read' && !step.fail ? await executeRead({file_path: step.path}, step.path).catch(() => undefined) : undefined;
+    const result: ModelMessage = {role: 'tool', callId, name, text: step.fail ? 'failed' : read?.text ?? 'ok', isError: step.fail === true,
+      ...(read?.facts?.read ? {read: read.facts.read} : {})};
     await f.journal.append({...id, role: 'tool', text: result.text, message: result});
   }
-  await f.journal.append({...id, role: 'assistant', text: 'work '.repeat(pad) + 'done ' + activityId + '\n\n<synopsis title="' + activityId + '">\nDone.\n</synopsis>'});
+  await f.journal.append({...id, role: 'assistant', text: 'work '.repeat(pad) + 'done ' + activityId + (synopsis ? '\n\n<synopsis title="' + activityId + '">\nDone.\n</synopsis>' : '')});
   await f.journal.finishRecord(SESSION, owner, activityId, 'completed');
 }
 const open = (f: Workspace, owner: string) => f.journal.append({version: 1, sessionId: SESSION, ownerId: owner, activityId: 'next', role: 'user', text: 'the next request', time: T0});
@@ -58,6 +62,76 @@ const fold = (f: Workspace, owner = 'techne', manager = f.manager) => manager.ro
 const requestOf = async (f: Workspace, owner = 'techne', manager = f.manager) => (await manager.prepare(identityOf(owner), base, signal)).request;
 const restoredText = (request: ModelRequest) => request.messages.find(message => message.role === 'assistant' && message.text.startsWith(RESTORED_FILES_HEADER))?.text;
 const sections = (text: string | undefined) => (text ?? '').split('\n\nFile: ').slice(1).map(part => part.split('\n')[0]!);
+
+test('two aliases of one snapshot share a section and Edit registration; independent copies stay distinct', async () => {
+  const f = await workspace();
+  try {
+    const dir = join(f.directory, 'data'), alias = join(f.directory, 'alias');
+    await mkdir(dir);
+    await symlink(dir, alias, 'junction');
+    const a = await file(f, 'data/a.ts', 'const a = 1;');
+    const b = await file(f, 'data/b.ts', 'const a = 1;');
+    const candidates = [a, join(alias, 'a.ts'), b].map(path => ({path, written: false, kept: [], pages: [{from: 1, to: 1, text: '1: const a = 1;'}]}));
+    const snapshot = await snapshotFiles(candidates, RESTORE_TOTAL_TOKENS);
+    assert.deepEqual(snapshot.files.map(entry => entry.path), [a, b]);
+    assert.deepEqual(snapshot.reads.map(read => read.path), [a, b]);
+    const capped = await snapshotFiles(candidates, RESTORE_TOTAL_TOKENS, 2);
+    assert.deepEqual(capped.files.map(entry => entry.path), [a], 'do not introduce another source to fill the slot');
+  } finally {await f.cleanup();}
+});
+
+test('only verified ranges are restored; overlapping or still visible rows are not repeated', async t => {
+  const f = await workspace();
+  t.after(f.cleanup);
+  const path = await file(f, 'range.ts', '\ufeff' + lines(800).replaceAll('\n', '\r\n'));
+  const messages: ModelMessage[] = [];
+  async function page(offset: number, limit: number, replaceBody?: string) {
+    const args = {file_path: path, offset, limit}, result = await executeRead(args, path);
+    const callId = 'r' + messages.length;
+    messages.push({role: 'assistant', text: '', toolCalls: [{id: callId, name: 'Read', arguments: JSON.stringify(args)}]},
+      {role: 'tool', name: 'Read', callId, text: replaceBody ?? result.text, read: result.facts!.read!, isError: false});
+  }
+  await page(760, 4);
+  await page(759, 3);
+  await page(777, 1, 'Output offloaded');
+  await page(797, 25); // actual last line: 801, not 821
+  const split = messages.length;
+  await page(5, 3);
+  await page(761, 2);
+  const snapshot = (visible: boolean) => snapshotFiles(restoreCandidates(messages, f.directory, i => i < split, () => visible), RESTORE_TOTAL_TOKENS);
+  const {files, reads} = await snapshot(true);
+  assert.equal(files.length, 1);
+  assert.equal(files[0]!.shown, 8);
+  const text = files[0]!.text;
+  assert.deepEqual(text.match(/^\d+:/gm)?.sort(), ['759:', '760:', '763:', '797:', '798:', '799:', '800:', '801:']);
+  assert.match(text, /Read 777 again; previous location unverified/);
+  assert.deepEqual(reads[0]!.ranges, [{from: 5, to: 7}, {from: 759, to: 763}, {from: 797, to: 801}]);
+  assert.equal((await snapshot(false)).files[0]!.shown, 10, 'archived or superseded kept pages are no longer visible');
+  await writeFile(path, 'inserted\n' + lines(800));
+  const stale = await snapshot(true);
+  assert.equal(stale.files[0]!.shown, 0);
+  assert.deepEqual(stale.reads[0]!.ranges, []);
+  assert.doesNotMatch(stale.files[0]!.text, /inserted|xxxx/);
+});
+
+test('write without a later read, and a read without delivery facts, cannot introduce new disk text', async t => {
+  const f = await workspace();
+  t.after(f.cleanup);
+  const path = await file(f, 'notes.txt', 'value');
+  const snapshot = async (name: string) => {
+    const messages: ModelMessage[] = [
+      {role: 'assistant', text: '', toolCalls: [{id: 'read', name: 'Read', arguments: JSON.stringify({file_path: path})}]},
+      {role: 'tool', name: 'Read', callId: 'read', text: '1: value', isError: false, ...(name === 'Read' ? {} : {read: {kind: 'text' as const, offset: 1, lines: 1}})},
+      {role: 'assistant', text: '', toolCalls: [{id: 'last', name, arguments: JSON.stringify({file_path: path})}]},
+      {role: 'tool', name, callId: 'last', text: 'ok', isError: name === 'Edit', ...(name === 'Edit' ? {fileWritten: true} : {})},
+    ];
+    const {files, reads} = await snapshotFiles(restoreCandidates(messages, f.directory, () => true, () => false), 1000);
+    assert.equal(files[0]!.shown, 0);
+    assert.deepEqual(reads[0]!.ranges, []);
+    assert.doesNotMatch(files[0]!.text, /value/);
+  };
+  for (const name of ['Read', 'Write', 'Edit']) await snapshot(name);
+});
 
 test('a warm Director neither snapshots files nor notifies the Edit guard before expiry', async () => {
   const f = await workspace(131072, 1);
@@ -77,7 +151,9 @@ test('a warm Director neither snapshots files nor notifies the Edit guard before
     await writeFile(path, 'short');
     await fold(f, 'logox', manager);
     assert.deepEqual(f.reads, [[path]]);
-    assert.match(restoredText(await requestOf(f, 'logox', manager))!, /short/);
+    const text = restoredText(await requestOf(f, 'logox', manager))!;
+    assert.match(text, /Read 1-401 again; previous location unverified/);
+    assert.doesNotMatch(text, /short/);
   } finally {await f.cleanup();}
 });
 
@@ -114,42 +190,58 @@ test('a file written in a kept round is in view there and is not attached', asyn
   } finally {await f.cleanup();}
 });
 
-test('at most five files, 5,000 tokens each and 25,000 in all, cut with a marker that names the line range to Read', async () => {
+test('five most recent files share a bounded attachment; an oversize page leaves its coordinates, not a prefix', async () => {
   const f = await workspace();
   try {
-    assert.deepEqual([RESTORE_FILES, RESTORE_FILE_TOKENS, RESTORE_TOTAL_TOKENS, RESTORE_LOW_FRACTION], [5, 5000, 25_000, 0.2]);
+    assert.deepEqual([RESTORE_FILES, RESTORE_FILE_TOKENS, RESTORE_TOTAL_TOKENS, RESTORE_LOW_FRACTION], [5, 1000, 3000, 0.2]);
     const big = await file(f, 'big.ts', lines(3000, 'big'));
-    const mid = await Promise.all(['m1', 'm2', 'm3', 'm4', 'm5', 'm6'].map(name => file(f, name + '.ts', lines(150, name))));
+    const mid = await Promise.all(['m1', 'm2', 'm3', 'm4', 'm5', 'm6'].map(name => file(f, name + '.ts', lines(80, name))));
     await round(f, 'techne', 'r1', [...mid.map(path => ({path})), {path: big}]);
     await open(f, 'techne');
     await fold(f);
-    const request = await requestOf(f), text = restoredText(request)!;
-    assert.deepEqual(sections(text), [big, ...mid.slice(-4).reverse()], 'five files, the newest first');
-    const [first, ...rest] = text.split('\n\nFile: ').slice(1);
-    assert.ok(estimateText(first!) <= RESTORE_FILE_TOKENS, 'the big file stays within its share');
-    const marker = /\n\(Truncated after line (\d+) of 3001; Read (.+) with offset (\d+) for the rest\.\)$/.exec(first!);
-    assert.ok(marker, 'the cut says how to read the rest');
-    const shown = Number(marker[1]);
-    assert.equal(marker[2], big);
-    assert.equal(Number(marker[3]), shown + 1);
-    assert.match(first!.split('\n').at(-2)!, new RegExp('^' + shown + ': big ' + shown + ' '), 'the last shown line is the one the marker names');
-    assert.ok(shown > 100 && shown < 3001);
-    assert.ok(rest.every(section => !section.includes('(Truncated')), 'a file that fits is shown whole');
-    assert.ok(estimateText(text) <= RESTORE_TOTAL_TOKENS, 'the total cap holds');
+    const text = restoredText(await requestOf(f))!;
+    assert.deepEqual(sections(text), [big, ...mid.slice(-4).reverse()]);
+    assert.match(text, /Read 1-2000 again/);
+    assert.doesNotMatch(text, /1: big/);
+    assert.match(text, /80: m6 80/);
+    for (const part of text.split('\n\nFile: ').slice(1)) assert.ok(estimateText(part) <= RESTORE_FILE_TOKENS);
+    assert.ok(estimateText(text) <= RESTORE_TOTAL_TOKENS);
+  } finally {await f.cleanup();}
+});
+
+test('file restoration can erase the net benefit of a pending overview; leave the view unchanged', async () => {
+  const f = await workspace(8000, 1);
+  try {
+    f.clock.now = T0;
+    const path = await file(f, 'large.ts', lines(38));
+    // No reliable model synopsis: the overview remains a candidate until file restoration.
+    await round(f, 'logox', 'r1', [{path}], T0 - 2000, 130, false);
+    await round(f, 'logox', 'r2', [], T0 - 1000, 2200);
+    await open(f, 'logox');
+    const identity = identityOf('logox'), req = await requestOf(f, 'logox');
+    const plan = await f.manager.cliffPlan(identity, req);
+    assert.ok(plan);
+    const fold = await f.manager.stageFold(identity, plan, 'Goal: ship it.', req, T0);
+    assert.ok(fold && fold.before - fold.after >= 400);
+    f.clock.now += LIFETIME;
+    assert.deepEqual(await requestOf(f, 'logox'), req);
+    assert.equal((await f.journal.loadPendingFold(SESSION, 'logox'))?.status, 'discarded');
+    assert.deepEqual(f.reads, []);
   } finally {await f.cleanup();}
 });
 
 test('the total shrinks with a small window: never more than a fifth of the low watermark', async () => {
   const f = await workspace(8000);
   try {
-    const paths = await Promise.all(['a', 'b', 'c'].map(name => file(f, name + '.ts', lines(120, name))));
+    const paths = await Promise.all(['a', 'b', 'c'].map(name => file(f, name + '.ts', lines(82, name))));
     await round(f, 'techne', 'r1', paths.map(path => ({path})));
     await open(f, 'techne');
     await fold(f);
     const text = restoredText(await requestOf(f))!;
     assert.ok(text, 'something fits');
     assert.ok(estimateText(text) <= 4000 * RESTORE_LOW_FRACTION, 'low watermark of an 8,000 token window is 4,000');
-    assert.ok(sections(text).length < 3);
+    assert.ok(sections(text).length >= 1);
+    assert.doesNotMatch(text, /1: a 1 /, 'no room for all three page bodies');
   } finally {await f.cleanup();}
 });
 
@@ -193,12 +285,14 @@ test('the snapshot is stable: later requests and later changes on disk replay th
     const state = await f.journal.loadContext(SESSION, 'techne', await f.journal.load(SESSION, 'techne'));
     assert.equal(state?.restored?.length, 1);
     assert.match(state!.restored![0]!.hash, /^[a-f0-9]{64}$/);
-    // A later fold is the only thing that refreshes it, from the disk as it is then.
+    // A later fold rechecks the original evidence rather than importing unrelated disk content.
     await f.journal.append({version: 1, sessionId: SESSION, ownerId: 'techne', activityId: 'next', role: 'assistant', time: T0, text: 'ok\n\n<synopsis title="next">\nDone.\n</synopsis>'});
     await f.journal.finishRecord(SESSION, 'techne', 'next', 'completed');
     await f.journal.append({version: 1, sessionId: SESSION, ownerId: 'techne', activityId: 'later', role: 'user', text: 'again', time: T0});
     await f.manager.roundStart({sessionId: SESSION, ownerId: 'techne', activityId: 'later'}, base, signal, {keepLast: false});
-    assert.match(restoredText((await f.manager.prepare({sessionId: SESSION, ownerId: 'techne', activityId: 'later'}, base, signal)).request)!, /1: new 1 /);
+    const later = restoredText((await f.manager.prepare({sessionId: SESSION, ownerId: 'techne', activityId: 'later'}, base, signal)).request)!;
+    assert.match(later, /Read 1-9 again; previous location unverified/);
+    assert.doesNotMatch(later, /1: new 1 /);
   } finally {await f.cleanup();}
 });
 
@@ -249,7 +343,7 @@ test('the cliff compaction restores files too, once it is applied', async () => 
   try {
     f.clock.now = T0;
     const a = await file(f, 'a.ts', lines(10, 'a')), b = await file(f, 'b.ts', lines(10, 'b')), c = await file(f, 'c.ts', lines(10, 'c'));
-    await round(f, 'logox', 'r1', [{path: a}], T0 - 5000, 600);
+    await round(f, 'logox', 'r1', [{path: a}], T0 - 5000, 600, false);
     await round(f, 'logox', 'r2', [{path: b}], T0 - 4000, 600);
     await round(f, 'logox', 'r3', [{path: a}, {path: c}], T0 - 3000, 600); // c is read in a round the overview covers as well
     await round(f, 'logox', 'r4', [{path: c}], T0 - 2000, 600); // and again in a kept round

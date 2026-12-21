@@ -168,6 +168,11 @@ export function persistToolOutput(text: string, cwd: string, sessionId?: string,
 
 interface SettledOutput {text: string; file?: string; images?: ImageBlock[]}
 
+/** Only replace a complete inline receipt. A saved index or image note must survive unchanged. */
+export function inlineReceipt(result: ToolResult, output: SettledOutput): ToolResult['inline'] {
+  return !output.file && output.text === result.text ? result.inline : undefined;
+}
+
 function isIndex(text: string): boolean {
   return text.length <= TOOL_OUTPUT_LIMIT && text.startsWith('<persisted-output>\n') && text.endsWith('\n</persisted-output>');
 }

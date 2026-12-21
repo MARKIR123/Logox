@@ -1,13 +1,15 @@
 import React, {useRef, useState, type ReactElement} from 'react';
 import stringWidth from 'string-width';
 import {Box, Text, useInput} from 'ink';
-import type {CommandTab, CommandToggle, TabRow} from '../../runtime/command-surface.js';
+import type {CommandTab, CommandToggle} from '../../runtime/command-surface.js';
+import {EmbeddedLogin} from '../login/login.js';
+import {ProvidersPanel} from './providers-page.js';
 import {palette} from '../appearance/theme.js';
-import {safeText, wrapCells} from '../terminal/text.js';
-import {clipLine} from '../terminal/text.js';
-import {PanelFrame as CommandPane, TabDividerRule, footerParts, hitFooter, panePadding, panelRows, type FooterAction} from '../components/panel-frame.js';
+import {clipLine, wrapCells} from '../terminal/text.js';
+import {PanelFrame as CommandPane, footerParts, hitFooter, panePadding, panelRows, type FooterAction} from '../components/panel-frame.js';
 import {overflows, SCROLL_BAR_COLS, scrollThumb} from '../components/scroll-thumb.js';
-import {tabRow, tabRowLights} from '../components/tab-row.js';
+import {compactTabStep, tabRow, tabRowLights} from '../components/tab-row.js';
+import {planSplitPane} from '../components/split-pane.js';
 import {ruleRow} from '../components/rule-row.js';
 import {ToggleList, planToggleList, moveToggle, cycleToggleOption, toggleZone} from './toggle-list.js';
 import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
@@ -29,27 +31,52 @@ function textRows(text: string, columns: number, color: string, indent = 0, bold
   const hang = Math.min(stringWidth(lead), Math.max(0, columns - 8));
   return wrapCells(body, columns - hang).map((line, index) => [{text: (index === 0 ? lead.slice(0, hang) : ' '.repeat(hang)) + line, color, ...(bold ? {bold} : {})}]);
 }
+/** Widest aligned label column: a longer label hangs its value on the rows below instead of pushing every value right. */
+const LABEL_COLUMN_MAX = 32;
+interface FieldItem {readonly label: string; readonly value: string; readonly tone?: 'muted' | undefined}
+/** One label/value pair; `labelColumn` is the shared label width of its run, so the values of neighbouring fields start in one column. */
+function fieldRows(item: FieldItem, columns: number, labelColumn: number): DisplayRow[] {
+  const label = item.label + ':', labelWidth = Math.max(stringWidth(label), labelColumn) + 1;
+  // A muted field (for example a model with no price) draws its value in the muted tone and not bold.
+  const valueStyle = item.tone === 'muted' ? {color: palette.muted} : {color: palette.fg, bold: true};
+  // A long label puts the value on its own indented rows; otherwise continuation rows align under the value.
+  if (labelWidth > Math.floor(columns / 2)) {
+    return [...wrapCells(label, columns).map((text): DisplayRow => [{text, color: palette.panelLabel}]), ...wrapCells(item.value, columns - 2).map((line): DisplayRow => [{text: '  ' + line, ...valueStyle}])];
+  }
+  return wrapCells(item.value, columns - labelWidth).map((line, index): DisplayRow => index === 0
+    ? [{text: label + ' '.repeat(labelWidth - stringWidth(label)), color: palette.panelLabel}, {text: line, ...valueStyle}]
+    : [{text: ' '.repeat(labelWidth) + line, ...valueStyle}]);
+}
+/** Label column for each item of a run of consecutive fields: the run's longest label that fits `LABEL_COLUMN_MAX` (and half the pane). */
+function labelColumns<T>(items: readonly T[], field: (item: T) => FieldItem | undefined, columns: number): number[] {
+  const cap = Math.min(LABEL_COLUMN_MAX, Math.floor(columns / 2) - 1), out: number[] = [];
+  for (let at = 0; at < items.length;) {
+    if (!field(items[at]!)) {out.push(0); at++; continue;}
+    let end = at, widest = 0;
+    for (; end < items.length && field(items[end]!); end++) {
+      const width = stringWidth(field(items[end]!)!.label + ':');
+      if (width <= cap) widest = Math.max(widest, width);
+    }
+    // A lone field keeps `Label: value`; only neighbours share a column.
+    const column = end - at > 1 ? widest : 0;
+    for (; at < end; at++) out.push(column);
+  }
+  return out;
+}
 /** Rows come from the producer when it supplied them; plain `lines` render as text, with full-width rules for dash-only lines. */
 export function tabDisplay(tab: CommandTab | undefined, columns: number, accent: string = palette.accent): DisplayRow[] {
   if (!tab) return [];
-  const fromRows = (rows: readonly TabRow[]): DisplayRow[] => rows.flatMap((item): DisplayRow[] => {
-    if (item.kind === 'blank') return [blankRow];
-    if (item.kind === 'rule') return [pageRule(columns, accent, item.title)];
-    if (item.kind === 'tabs') return [tabRow({tabs: item.labels.map((label, at) => ({id: String(at), label})), active: String(item.active), windowColor: accent, width: columns}).segments.map(({text, color, bold}) => ({text, color, ...(bold ? {bold} : {})}))];
-    if (item.kind === 'heading') return textRows(item.text, columns, accent, 0, true);
-    if (item.kind === 'text') return textRows(item.text, columns, item.tone === 'muted' ? palette.muted : palette.fg, item.indent ?? 0);
-    const label = item.label + ':', labelWidth = stringWidth(label) + 1;
-    // A muted field (for example a model with no price) draws its value in the muted tone and not bold.
-    const valueStyle = item.tone === 'muted' ? {color: palette.muted} : {color: palette.fg, bold: true};
-    // A long label puts the value on its own indented rows; otherwise continuation rows align under the value.
-    if (labelWidth > Math.floor(columns / 2)) {
-      return [[{text: label, color: palette.panelLabel}], ...wrapCells(item.value, columns - 2).map((line): DisplayRow => [{text: '  ' + line, ...valueStyle}])];
-    }
-    return wrapCells(item.value, columns - labelWidth).map((line, index): DisplayRow => index === 0
-      ? [{text: label, color: palette.panelLabel}, {text: ' ' + line, ...valueStyle}]
-      : [{text: ' '.repeat(labelWidth) + line, ...valueStyle}]);
-  });
-  if (tab.rows) return fromRows(tab.rows);
+  if (tab.rows) {
+    const rows = tab.rows, aligned = labelColumns(rows, item => item.kind === 'field' ? item : undefined, columns);
+    return rows.flatMap((item, index): DisplayRow[] => {
+      if (item.kind === 'blank') return [blankRow];
+      if (item.kind === 'rule') return [pageRule(columns, accent, item.title)];
+      if (item.kind === 'provider') return []; // The dedicated provider browser owns this row.
+      if (item.kind === 'heading') return textRows(item.text, columns, accent, 0, true);
+      if (item.kind === 'text') return textRows(item.text, columns, item.tone === 'muted' ? palette.muted : palette.fg, item.indent ?? 0);
+      return fieldRows(item, columns, aligned[index]!);
+    });
+  }
   return tab.lines.flatMap((line, index): DisplayRow[] => {
     if (!line.trim()) return [blankRow];
     if (/^[─-]{2,}$/u.test(line.trim())) return [pageRule(columns, accent)];
@@ -58,6 +85,41 @@ export function tabDisplay(tab: CommandTab | undefined, columns: number, accent:
     return textRows(line, columns, index === 0 ? accent : palette.fg, 0, index === 0);
   });
 }
+/** Read-only reference sheets: compare whole sections, never break a table across columns. */
+function referenceRows(tab: CommandTab | undefined, columns: number, height: number, accent: string): DisplayRow[] {
+  if (!tab?.rows || !['shortcuts', 'models', 'status', 'config'].includes(tab.id)) return tabDisplay(tab, columns, accent);
+  const measure = tab.id === 'models' ? 132 : 94;
+  const single = () => tabDisplay(tab, Math.min(columns, measure), accent);
+  const min = tab.id === 'models' ? 88 : 64;
+  if (columns < min * 2 + 3) return single();
+  const panes = planSplitPane({columns, rows: height, mode: 'preview', focus: 'left', leftRatio: .5, minLeft: min, maxLeft: measure});
+  if (!panes.divider || !panes.left || !panes.right) return single();
+  const span = Math.min(panes.left.x1, panes.right.x1 - panes.right.x0);
+  const sections: DisplayRow[][] = [];
+  let start = 0;
+  for (let at = 1; at <= tab.rows.length; at++) {
+    const row = tab.rows[at];
+    if (row && !(row.kind === 'rule' && row.title) && row.kind !== 'heading') continue;
+    // A sheet's introductory note belongs to the first table, not a column of its own.
+    if (row?.kind === 'heading' && start === 0 && tab.rows.slice(0, at).every(item => item.kind === 'text' || item.kind === 'blank')) continue;
+    const rows = tab.rows.slice(start, at);
+    if (rows.at(-1)?.kind === 'blank') rows.pop();
+    sections.push(tabDisplay({...tab, rows}, span, accent));
+    start = at;
+  }
+  if (sections.length < 2) return single();
+  const total = sections.reduce((n, section) => n + section.length + 1, 0);
+  let split = 1, size = sections[0]!.length + 1;
+  while (split + 1 < sections.length && size + (sections[split]!.length + 1) / 2 < total / 2) size += sections[split++]!.length + 1;
+  const join = (groups: DisplayRow[][]) => groups.flatMap((group, i) => i ? [blankRow, ...group] : group);
+  const left = join(sections.slice(0, split)), right = join(sections.slice(split));
+  const divider = panes.divider;
+  return Array.from({length: Math.max(height, left.length, right.length)}, (_, i) => {
+    const line = left[i] ?? blankRow, used = line.reduce((sum, part) => sum + stringWidth(part.text), 0);
+    return [...line, {text: ' '.repeat(Math.max(0, divider.col - used)) + divider.text + ' ', color: divider.color}, ...(right[i] ?? blankRow)];
+  });
+}
+
 /** The click target of the cell under column `x` (relative to the row), if any; the same cells are drawn. */
 function hitAt(row: DisplayRow, x: number): EditorClick | undefined {
   let column = 0;
@@ -77,14 +139,23 @@ function DisplayLine({row, hovered, hoverColor}: {row: DisplayRow; hovered?: Edi
   </Box>;
 }
 
-export function TabbedPage({title, tabs, initialTab, width, height, y = 0, motion = true, onCloseSettings, onClose, onSave, onAction, confirm, saving = false, error = '', notice = ''}: {
+interface PageProps {
   title: string; tabs: readonly CommandTab[]; initialTab: string; width: number; height: number; /** Screen row of the page's top rule. */ y?: number; motion?: boolean; onCloseSettings?(): void; onClose(): void;
   /** A pending yes/no from the host; while set, y or Enter confirms and any other key (Esc included) cancels it. */
   confirm?: {readonly tabId: string; readonly action: string; readonly prompt: string} | undefined;
   onSave?(tabId: string, items: readonly CommandToggle[], appearance?: StatusbarAppearance): void | Promise<void>;
   onAction?(tabId: string, action: string): void;
   saving?: boolean; error?: string; notice?: string;
-}): ReactElement {
+}
+
+export function TabbedPage(props: PageProps): ReactElement {
+  const login = React.useContext(EmbeddedLogin);
+  const tab = props.tabs[0];
+  if (props.tabs.length === 1 && tab?.id === 'providers') return <ProvidersPanel {...props} tab={tab} {...(login ? {login} : {})}/>;
+  return <CommandPage {...props}/>;
+}
+
+function CommandPage({title, tabs, initialTab, width, height, y = 0, motion = true, onCloseSettings, onClose, onSave, onAction, confirm, saving = false, error = '', notice = ''}: PageProps): ReactElement {
   const [active, setActive] = useState(initialTab);
   // Permission mode is edited as a draft; nothing is saved until Enter.
   const [modeDraft, setModeDraft] = useState<string | undefined>(undefined);
@@ -100,8 +171,9 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, motio
   const [focused, setFocused] = useState<Record<string, number>>({});
   const index = Math.max(0, tabs.findIndex(tab => tab.id === active)), tab = tabs[index];
   const columns = Math.max(1, width - 2 * panePadding(width));
-  const frameRows = height >= 4 ? 1 : 0;
-  const contentHeight = Math.max(1, height - frameRows - (hasTabBar ? 5 : 3));
+  const frameOptions = {width, tabDivider: true, tabs: hasTabBar ? true : null};
+  const frame = panelRows(height, false, frameOptions);
+  const contentHeight = Math.max(1, frame.bodyHeight);
   const modeTab = tab?.mode, draftMode = modeTab && modeDraft && modeDraft !== modeTab.current ? modeDraft : undefined;
   const shownMode = draftMode ?? modeTab?.current;
   const modeDescription = modeTab?.options.find(option => option.id === shownMode)?.description ?? '';
@@ -118,7 +190,7 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, motio
     ...(modeTab && shownMode ? [[{text: 'Mode:', color: palette.panelLabel, hit: modeCycle}, {text: ' ' + shownMode, color: palette.fg, bold: true, hit: modeCycle},
       ...(draftMode ? [{text: ' · unsaved (Enter applies, Esc discards)', color: palette.warning, bold: true, hit: {kind: 'save-mode'} as const}] : []),
       {text: ' · ' + modeDescription, color: palette.muted}] as DisplayRow, blankRow] : []),
-    ...tabDisplay(tab, cols, windowColor)];
+    ...referenceRows(tab, cols, contentHeight, windowColor)];
   return {permissionsView_, lines};
   };
   const first = build(columns);
@@ -201,8 +273,12 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, motio
       if (step.action) onAction?.(tab.id, step.action);
       return;
     }
-    if (key.ctrl) return;
-    if (saving || pendingSave.current) return;
+    if (key.ctrl || key.meta || saving || pendingSave.current) return;
+    const letter = input.toLowerCase();
+    const tabAction = tab?.actions?.find(item => item.key === letter);
+    if (tab && tabAction) {onAction?.(tab.id, tabAction.id); return;}
+    if (!tab?.permissions && !tab?.statusbar) key = {...key, upArrow: key.upArrow || letter === 'w', downArrow: key.downArrow || letter === 's',
+      leftArrow: key.leftArrow || letter === 'a', rightArrow: key.rightArrow || letter === 'd'};
 
     if (key.tab && hasTabBar) {
       const step = key.shift ? -1 : 1;
@@ -211,8 +287,8 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, motio
       return;
     }
     if (focusArea === 'tabs' && (key.leftArrow || key.rightArrow) && hasTabBar) {
-      const step = key.leftArrow ? -1 : 1;
-      setActive(tabs[(index + tabs.length + step) % tabs.length]!.id);
+      const target = tabs[index + (key.leftArrow ? -1 : 1)];
+      if (target) setActive(target.id);
       return;
     }
 
@@ -221,20 +297,6 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, motio
       if (key.return) saveCurrent();
       else if (focusArea === 'tabs' && (key.downArrow || input === ' ')) setFocusArea('content');
       return;
-    }
-    if (tab.id === 'providers') {
-      if (focusArea === 'tabs' && hasTabBar) {
-        if (key.downArrow) {setFocusArea('content'); return;}
-      } else {
-        if (key.upArrow && (offsets[tab.id] ?? 0) === 0 && hasTabBar) {setFocusArea('tabs'); return;}
-        if (key.leftArrow || key.rightArrow || input === '[' || input === ']') {
-          onAction?.('providers', (key.leftArrow || input === '[') ? 'prev_provider' : 'next_provider');
-          return;
-        }
-      }
-      if (input === 't' || input === 'T') {onAction?.('providers', 'test'); return;}
-      if (input === 'r' || input === 'R') {onAction?.('providers', 'refresh'); return;}
-      if (input === 'x' || input === 'X') {onAction?.('providers', 'logout'); return;}
     }
 
     if (items) {
@@ -292,8 +354,6 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, motio
       }
     }
 
-    const tabAction = tab?.actions?.find(item => item.key === input.toLowerCase());
-    if (tab && tabAction && !key.meta) {onAction?.(tab.id, tabAction.id); return;}
     let next: number | undefined;
     if (key.upArrow || key.downArrow) next = offset + (key.upArrow ? -1 : 1);
     if (key.pageUp || key.pageDown) next = offset + (key.pageUp ? -contentHeight : contentHeight);
@@ -309,13 +369,13 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, motio
     : permissionsView_ ? permissionsView_.footer
     : modeTab ? (draftMode ? 'Enter Apply and save · Space / ←→ Change · Esc Discard' : 'Space / m / ←→ Change mode · ↑↓ Scroll · Esc Back')
     : tab?.actions?.length ? tab.actions.map(item => item.key + ' ' + item.label).join(' · ') + ' · ↑↓ Scroll · Esc Back'
-    : tab?.id === 'providers' ? 't Test · r Refresh · x Logout · ←/→ Provider · ↑↓ Scroll · Esc Back'
+
+    : columns < 52 && items ? '↑↓ Move · Enter Save · Esc Discard'
     : items ? `${hasTabBar ? focusArea === 'tabs' ? '←→ / Tab Switch · ↓ Edit · ' : 'Tab Switch · ' : ''}↑↓ Select · Enter ${hasTabBar ? 'Apply tab' : 'Save'} · Esc ${hasTabBar ? 'Close / discard unsaved' : 'Discard'}`
+    : columns < 55 ? (hasTabBar ? 'Tab Switch · ↑↓ Scroll · Esc Back' : '↑↓ Scroll · Esc Back')
     : `${hasTabBar ? '←→ / Tab Switch · ' : ''}↑↓ / PgUp PgDn Scroll · Esc Back`;
 
-  // Screen geometry shared by drawing and hit-testing: frame rows, then the tab bar (two rows) and the content.
-  const padding = panePadding(width), frame = panelRows(height);
-  const tabBarY = y + frame.bodyY, contentTop = tabBarY + (hasTabBar ? 2 : 0);
+  const padding = panePadding(width), contentTop = y + frame.bodyY, tabBarY = contentTop - 2;
   const pointer = usePointer(), hoverColor = useAccent();
   const tabStrip = hasTabBar ? tabRow({tabs: tabs.map(item => ({id: item.id, label: item.title})), active: tab?.id ?? '', windowColor: hoverColor, width: columns, y: tabBarY, x0: padding, pointer}) : undefined;
   const tabCells = tabStrip?.regions ?? [];
@@ -341,16 +401,14 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, motio
     : permissionsView_ ? (ui.form ? [{label: 'Enter Add', run: () => activate({kind: 'submit'})}, {label: 'Esc Cancel', run: () => activate({kind: 'cancel'})}]
       : ui.confirmDelete ? [{label: 'y Delete', run: () => activate({kind: 'confirm', yes: true})}, {label: 'any other key Cancel', run: () => activate({kind: 'confirm', yes: false})}]
       : permDirty ? [{label: 'Enter Save mode', run: () => activate({kind: 'save-mode'})}, {label: 'Esc Discard', run: onClose}]
-      : [{label: 'a Add', run: () => activate({kind: 'add'})}, ...(ruleIndex >= 0 ? [{label: 'd / Del Delete', run: () => activate({kind: 'delete', index: ruleIndex})}] : []), {label: 'Esc Back', run: onClose}])
+      : [{label: 'n Add', run: () => activate({kind: 'add'})}, ...(ruleIndex >= 0 ? [{label: 'x / Del Delete', run: () => activate({kind: 'delete', index: ruleIndex})}] : []), {label: 'Esc Back', run: onClose}])
     : modeTab ? (draftMode ? [{label: 'Enter Apply and save', run: saveMode}, {label: 'Esc Discard', run: onClose}] : [{label: 'Esc Back', run: onClose}])
     : tab?.actions?.length ? [...tab.actions.map(item => ({label: item.key + ' ' + item.label, run: () => onAction?.(tab.id, item.id)})), {label: 'Esc Back', run: onClose}]
-    : tab?.id === 'providers' ? [{label: 't Test', run: () => onAction?.('providers', 'test')}, {label: 'r Refresh', run: () => onAction?.('providers', 'refresh')},
-      {label: 'x Logout', run: () => onAction?.('providers', 'logout')}, {label: '←', run: () => onAction?.('providers', 'prev_provider')},
-      {label: '→', run: () => onAction?.('providers', 'next_provider')}, {label: 'Esc Back', run: onClose}]
-    : items ? [{label: 'Enter ' + (hasTabBar ? 'Apply tab' : 'Save'), run: saveCurrent}, {label: 'Esc ' + (hasTabBar ? 'Close / discard unsaved' : 'Discard'), run: onClose}]
+
+    : items ? [{label: 'Enter ' + (hasTabBar && columns >= 52 ? 'Apply tab' : 'Save'), run: saveCurrent}, {label: 'Esc ' + (hasTabBar && columns >= 52 ? 'Close / discard unsaved' : 'Discard'), run: onClose}]
     : [{label: 'Esc Back', run: onClose}];
   const footerText = error || notice || footer;
-  const footerView = footerParts(footerText, error || notice || saving ? [] : footerActions, width, y, height);
+  const footerView = footerParts(footerText, error || notice || saving ? [] : footerActions, width, y, height, false, frameOptions);
   const hoveredFooter = hitFooter(footerView, pointer);
 
   const toggleRows = items && !tab?.statusbar ? planToggleList({items, saved: tab?.toggles, selected, start,
@@ -371,7 +429,7 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, motio
     if (clickedFooter?.run) {clickedFooter.run(); return;}
     const clickedTab = tabCells.find(cell => inRegion(event, cell.region));
     if (clickedTab) {
-      const target = clickedTab.id === '' ? tabs[(index + 1) % tabs.length] : tabs.find(item => item.id === clickedTab.id);
+      const target = clickedTab.id === '' ? tabs[(index + tabs.length + compactTabStep(clickedTab, event.x)) % tabs.length] : tabs.find(item => item.id === clickedTab.id);
       if (target) {setActive(target.id); setFocusArea('tabs');}
       return;
     }
@@ -402,15 +460,10 @@ export function TabbedPage({title, tabs, initialTab, width, height, y = 0, motio
   return (
     <CommandPane title={title} top={y} {...(onCloseSettings ? {onBack: () => leave(onClose), backLabel: 'Settings'} : {})}
       onClose={() => leave(onCloseSettings ?? onClose)}
-      width={width} height={height} footer={footerText} parts={footerView} hovered={hoveredFooter} hoverColor={hoverColor}>
-      {hasTabBar && (
-        <>
-          <Box height={1} flexShrink={0} overflow="hidden">
-            {tabStrip?.segments.map((part, at) => <Text key={at} bold={part.bold === true} color={part.color} wrap="truncate">{part.text}</Text>)}
-          </Box>
-          <TabDividerRule columns={columns} color={hoverColor} lights={tabRowLights(tabStrip)} motion={motion}/>
-        </>
-      )}
+      width={width} height={height} footer={footerText} parts={footerView} hovered={hoveredFooter} hoverColor={hoverColor}
+      tabDivider tabLights={tabRowLights(tabStrip)} motion={motion}
+      tabs={tabStrip ? <Text wrap="truncate">{tabStrip.segments.map((part, at) =>
+        <Text key={at} bold={part.bold === true} color={part.color}>{part.text}</Text>)}</Text> : null}>
       <Box height={contentHeight} flexShrink={0} overflow="hidden" flexDirection="column">
         {tab?.statusbar && items ? <StatusbarEditor key={tab.id} items={items} appearance={appearances[tab.id] ?? tab.statusbar.appearance}
           status={tab.statusbar.status} width={columns} height={contentHeight} x={padding} y={contentTop}

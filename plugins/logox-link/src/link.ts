@@ -1,6 +1,7 @@
 import type {TerminalPluginAPI, TerminalSession, TerminalHooks} from '../../../dist/src/terminal-plugin.js';
 import {InputRejected} from '../../../dist/src/runtime/input-rejected.js';
 import {OrcaCli, terminalId} from './orca-cli.js';
+import {watchReports} from './reports.js';
 import {ORCA_MESSAGE} from './prompt.js';
 
 const clean = (text: string) => text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').trim();
@@ -69,7 +70,7 @@ class OrcaLink {
       await this.stop();
       return show('Disconnected.');
     }
-    if (action !== 'connect' || !peer || extra.length || !terminalId.test(peer)) throw new InputRejected('Usage: /orca [connect <terminal> | disconnect]');
+    if (action !== 'connect' || !peer || extra.length || !terminalId.test(peer)) throw new InputRejected('Usage: /orca [connect <terminal> | disconnect | reports]');
     if (!terminalId.test(terminal)) throw new InputRejected('Start Logox in an Orca terminal to connect.');
     if (terminal === peer) throw new InputRejected('Choose a different Orca terminal.');
     if (this.link || live.has(terminal)) throw new InputRejected('An Orca listener already owns this terminal. Disconnect it first.');
@@ -162,13 +163,20 @@ function pairingState(value: unknown): value is Pairing {
 export function activate(api: TerminalPluginAPI): TerminalHooks | undefined {
   if (!terminalId.test(api.env.ORCA_TERMINAL_HANDLE ?? '')) return;
   const link = new OrcaLink(api.env, api.cwd, api.session);
+  const cli = new OrcaCli(api.env.ORCA_CLI_COMMAND || (api.env.ORCA_DEV_REPO_ROOT ? 'orca-dev' : 'orca'), api.env.ORCA_TERMINAL_HANDLE!, [], api.env);
+  let reports = watchReports(api.session(), cli, api.cwd);
   api.registerCommand('orca', {
-    description: 'Choose a trusted Orca terminal or inspect the connection',
-    handler: (args, app) => link.command(app, args),
+    description: 'Connect a trusted Orca terminal or refresh session reports with /orca reports',
+    handler: (args, app) => args === 'reports' ? reports.manual() : link.command(app, args),
   });
-  api.onDispose(() => link.stop());
+  api.onDispose(async () => {await Promise.all([link.stop(), reports.stop()]);});
   return {
-    sessionChanged: session => link.stopUnless(session),
+    sessionChanged(session) {
+      link.stopUnless(session);
+      const done = reports.stop();
+      reports = watchReports(session, cli, api.cwd);
+      return done;
+    },
     snapshot: () => link.snapshot(api.session()),
     async restore(value) {
       const {sessionId, pairing} = value as Restart;

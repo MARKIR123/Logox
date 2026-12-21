@@ -21,6 +21,12 @@ function response(value: unknown, expected?: string[]): OrcaCli {
   `);
 }
 
+test('reports query only the bound run without waiting, acknowledging or consuming mail', async () => {
+  const data = {runId: 'run_here', messages: []};
+  const cli = response({ok: true, result: data}, ['orchestration', 'check', '--all', '--full', '--json']);
+  assert.deepEqual(await cli.reports(new AbortController().signal), data);
+});
+
 test('check reads nested messages and ignores stderr keepalives', async () => {
   const cli = response({ok: true, result: {messages: [message]}},
     ['orchestration', 'check', '--terminal', terminal, '--wait', '--timeout-ms', '120000', '--json']);
@@ -64,7 +70,7 @@ test('discovery requires a nonblank agent identity on the peer only and never gu
     {...agent, handle: 'term_other', worktreePath: '..'}, {...agent, handle: 'term_offline', connected: false},
     {...agent, handle: 'term_orphan', orphaned: true}, {...agent, handle: 'bad'}];
   const cli = response({ok: true, result: {terminals}}, ['terminal', 'list', '--worktree', 'current', '--json']);
-  assert.deepEqual(await cli.peers(process.cwd(), new AbortController().signal), [{id: message.from, title: 'Shell'}]);
+  assert.deepEqual(await cli.peers(process.cwd(), new AbortController().signal), [{id: message.from, title: 'Shell', identity: 'example'}]);
 });
 
 test('explicit connections need both live endpoints in this project but no agent identity', async () => {

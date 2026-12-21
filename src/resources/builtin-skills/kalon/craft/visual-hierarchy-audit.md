@@ -1,39 +1,22 @@
 ---
 name: visual-hierarchy-audit
-description: Use when reviewing or improving an existing screen, page or component whose layout feels cluttered, flat, confusing or off, before changing styles
+description: Review visual hierarchy when a view feels cluttered or misleading, or similar states call for different decisions.
 actors: [kalon, aletheia]
 ---
 
-# Visual Hierarchy Audit
+# Visual hierarchy audit
 
-Iron law: every finding names the element, the measured problem and the concrete change. "Feels busy" is not a finding.
+## Read before measuring
+Inspect the whole view at its intended size with plausible content, before zooming into a component. Where does your eye land, what seems grouped, and what would you do next? Compare with the job. A directory may need equally scannable peers; forcing a hero can make comparison harder.
 
-## 1. Capture
-Screenshot each key state at the real viewport sizes (mobile ~390 px, laptop ~1440 px) at 100 % zoom. Note the screen's primary job and its one primary action.
+## Find a consequential difference
+Hold content and viewport constant; change one fact that should affect the reading or next action. Check every status and offered action against the supplied facts or handler. Leave unknowns blank or label them; do not invent values to fill a column. Hide the fixture names. Point to the visible evidence for each answer. Also try one change that should *not* redirect attention.
 
-## 2. Rank what the eye should see
-Write the intended reading order: 1 primary (headline or key number or main action), 2-3 secondary, the rest tertiary. Then blur the screenshot (squint test or a 6-8 px blur) and write the order you actually see. Every mismatch is a finding.
+Example: after submitting an order, compare “payment failed” with “payment accepted, receipt unavailable”. If both say “Failed · Retry”, even perfect contrast invites a second charge. When acceptance is confirmed, keep it visible and offer a receipt retry only if supported. If acceptance is unknown, show uncertainty rather than inventing success. A longer order reference should not displace the outcome. For static art, compare the intended focal point against a competing detail at final size instead.
 
-## 3. Measure, do not eyeball
-- **Size**: type sizes in use; more than 5-6 distinct sizes, or steps under ~1.2× apart, blur the hierarchy.
-- **Weight and colour**: count emphasis devices on one screen (bold, colour, size, caps, underline, badges). More than two used for the same level is noise.
-- **Spacing**: list the gaps in use; they should come from one scale (4/8-based). Related items sit closer than unrelated ones (proximity), and section gaps clearly exceed item gaps (at least ~2×).
-- **Alignment**: draw the vertical alignment lines; each extra line is a cost. Text aligns to text edges, not to icon or box edges.
-- **Contrast**: body text ≥ 4.5:1, large text and UI parts ≥ 3:1 (WCAG AA). Measure, do not guess.
-- **Density**: line length 45-80 characters for prose; tables and dashboards may be denser but need row rhythm.
-- **Consistency**: the same thing looks the same everywhere (buttons, links, cards, icons, radii).
+## Test a cause
+- Temporarily mute competing emphasis, move a label closer to its value or align comparable values. Change one thing. Does the original misreading still make sense? Check what became harder to find.
+- Measure suspected causes: actual gaps within and between groups, clipping, line breaks, or contrast against the rendered background. For WCAG AA check normal text at 4.5:1, large text and required non-text UI cues at 3:1 where applicable. Counts of fonts, colours or borders alone are not defects.
 
-## 4. Check states and edges
-Empty, loading, error, long text, many items, missing images, narrow width, keyboard focus. Hierarchy often collapses in exactly these.
-
-## 5. Prescribe
-For each finding: element → problem with numbers → change with values ("card titles 15 → 18 px, weight 600; gap between cards 12 → 24 px"). Order by impact on the primary job. Prefer removing elements over adding emphasis.
-
-## 6. Verify
-Apply (or have the owner apply) the changes, re-capture the same states, and repeat step 2: the seen order should now match the intended one.
-
-## Failure modes
-- Fixing hierarchy by making the primary bigger and bolder instead of quieting everything else.
-- Auditing only the happy-path screenshot.
-- Introducing new one-off sizes or colours instead of using the scale.
-- Personal taste presented as a defect; tie every finding to the screen's job or a measurable rule.
+## Decide
+Rank by consequence. Give the state, exact element, visible cue, likely interpretation and smallest remedy. Distinguish a predicted mistake from one observed in use. For review only, propose a check; for an authorized fix, rerun the pair and the unaffected case, including interaction if behaviour matters. If both readings are clear and the difference is taste, say so and leave it alone.

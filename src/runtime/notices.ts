@@ -45,8 +45,12 @@ export const noticeActionSchema = z.discriminatedUnion('kind', [
 ]);
 
 /** One run of a notice. A part with an `action` is clickable; a `button` part is drawn as a bracketed control after the line, not joined with ` · `. */
-export interface NoticePart {readonly text: string; readonly action?: NoticeAction | undefined; readonly button?: boolean | undefined}
-export const noticePartSchema = z.strictObject({text: z.string().min(1).max(500), action: noticeActionSchema.optional(), button: z.boolean().optional()});
+export interface NoticePart {
+  readonly text: string; readonly action?: NoticeAction | undefined; readonly button?: boolean | undefined;
+  /** Receipt-only information, including a resolved control. Never a request for the person's attention. */
+  readonly quiet?: boolean | undefined;
+}
+export const noticePartSchema = z.strictObject({text: z.string().min(1).max(500), action: noticeActionSchema.optional(), button: z.boolean().optional(), quiet: z.boolean().optional()});
 
 export interface ReadNotice {
   readonly id: string; readonly kind: 'read'; readonly sessionId: string; readonly at: number;
@@ -67,43 +71,72 @@ export interface NoticeInput {readonly kind: 'read'; readonly tone?: NoticeTone;
 
 const MAX_READ = 50;
 
+/** Only the application's own harvest records have a quiet projection. Keep unrecognised actions visible. */
+export function harvestRecord(item: ReadNotice): boolean {
+  const prefix = 'harvest:' + item.sessionId + ':';
+  return item.tone === 'info' && item.id.startsWith(prefix) && /^\d+$/.test(item.id.slice(prefix.length));
+}
+function forAttention(item: ReadNotice): ReadNotice | undefined {
+  if (!harvestRecord(item)) return item;
+  const parts = item.parts.filter(part => {
+    if (part.quiet !== undefined) return !part.quiet;
+    const action = part.action;
+    if (action?.kind === 'open-anamnesis') return false;
+    if (action?.kind === 'jump-activity') return !/^(?:recap|kept \d+ newer edits?)$/.test(part.text);
+    return action || !/(?:^|: )(?:full context kept|full context restored|compaction not applied)$/.test(part.text);
+  });
+  if (!parts.some(part => part.action || part.button)) return undefined;
+  return parts.length === item.parts.length ? item : {...item, parts};
+}
+
 /** The stored (read) notices of one session: newest first, saved through `onChange` after every change, with the usual external-store contract. */
 export class NoticeBoard {
   private items: readonly ReadNotice[] = [];
+  private saved: readonly ReadNotice[] = [];
+  /** Full original records for Anamnesis Overview, not the notification count or list. */
+  records(): readonly ReadNotice[] {return this.saved;}
   private readonly listeners = new Set<() => void>();
   constructor(readonly sessionId: string, private readonly onChange?: (items: readonly ReadNotice[]) => void, private readonly clock: () => number = Date.now) {}
   readonly getSnapshot = (): readonly ReadNotice[] => this.items;
   readonly subscribe = (listener: () => void): (() => void) => {this.listeners.add(listener); return () => {this.listeners.delete(listener);};};
-  private set(items: readonly ReadNotice[]): void {
+  private set(records: readonly ReadNotice[], save = true): void {
+    const items: ReadNotice[] = [], saved: ReadNotice[] = [];
+    // Bound quiet history independently: it must never push a real reminder out of the footer.
+    for (const record of records) {
+      const visible = forAttention(record);
+      if (visible ? items.length >= MAX_READ : saved.length - items.length >= MAX_READ) continue;
+      saved.push(record);
+      if (visible) items.push(visible);
+    }
+    this.saved = saved;
     this.items = items;
-    this.onChange?.(items);
+    if (save) this.onChange?.(saved);
     for (const listener of this.listeners) listener();
   }
   /** Puts saved notices back (a resumed session); nothing is written. */
   restore(items: readonly ReadNotice[]): void {
-    this.items = [...items].sort((a, b) => b.at - a.at).slice(0, MAX_READ);
-    for (const listener of this.listeners) listener();
+    this.set([...items].sort((a, b) => b.at - a.at), false);
   }
   /** Posts a read notice; it stays until dismissed. An input with an existing `id` replaces that notice (and moves to the top). */
   postNotice(input: NoticeInput): string {
     const parts = z.array(noticePartSchema).min(1).max(12).parse(input.parts) as readonly NoticePart[];
     const id = input.id ?? randomUUID();
-    const newest = Math.max(this.clock(), (this.items[0]?.at ?? 0) + 1);
+    const newest = Math.max(this.clock(), (this.saved[0]?.at ?? 0) + 1);
     const notice: ReadNotice = {id, kind: 'read', sessionId: this.sessionId, at: newest, tone: input.tone ?? 'info', parts};
-    this.set([notice, ...this.items.filter(item => item.id !== id)].slice(0, MAX_READ));
+    this.set([notice, ...this.saved.filter(item => item.id !== id)]);
     return id;
   }
   /** Removes one notice; false when it is not there. */
   dismiss(id: string): boolean {
     if (!this.items.some(item => item.id === id)) return false;
-    this.set(this.items.filter(item => item.id !== id));
+    this.set(this.saved.filter(item => item.id !== id));
     return true;
   }
   /** Removes every read notice and returns how many there were. */
   dismissAll(): number {
-    const count = this.items.length;
-    if (count) this.set([]);
-    return count;
+    const ids = new Set(this.items.map(item => item.id));
+    if (ids.size) this.set(this.saved.filter(item => !ids.has(item.id)));
+    return ids.size;
   }
 }
 

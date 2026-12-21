@@ -7,14 +7,14 @@ import {createRuntimeContextMessage} from '../runtime/context-updates.js';
 import {normalizeMessages} from '../runtime/messages.js';
 import {inputMessage, storedImages} from '../runtime/provenance.js';
 import {Journal, storedMessage, type HistoryEntry, type TaskCheckpoint} from '../store/journal.js';
-import {digest, prefixDigestAsync, estimateMessage, estimateRequest, estimateText, TokenMeter, watermarks} from './budget.js';
+import {digest, prefixDigestAsync, estimateMessage, estimateRequest, estimateText, truncateToTokens, TokenMeter, watermarks} from './budget.js';
 import {CacheClock} from './cache-clock.js';
 import type {CacheLifetime} from '../providers/cache.js';
 import {supersededReads} from './supersession.js';
 import {clampText, summarizeRound, memoryFocusInstruction, HISTORY_MEMO_INSTRUCTION, type ContextState, type FoldEvent, type ModelCapacity, type PendingFold, type RoundRecord} from './contracts.js';
 import {PROGRESS_FORK_INSTRUCTION, restoredFilesText, supersededReadText} from '../prompts/compaction.js';
 import {RESTORE_LOW_FRACTION, RESTORE_TOTAL_TOKENS, restoreCandidates, snapshotFiles, type RestoredRead} from './file-restore.js';
-import {ROUND_MARKERS, formatRoundIndex, withoutMemoryOnlyText} from './round-memory.js';
+import {ROUND_MARKERS, runtimeRoundSummary, ROUND_TITLE_TOKENS, formatRoundIndex, withoutMemoryOnlyText} from './round-memory.js';
 import {canonicalToolName} from '../tools/types.js';
 import {retainDiscoveryPairs, extractDiscoveredToolNames} from '../tools/discovery.js';
 import {contextSnapshot, retainRuntimeContext} from './continuity.js';
@@ -25,6 +25,16 @@ import {imageCount, imageReference, imagesAsText, ROUTINE_IMAGE_LIMIT} from './i
 type Identity = {sessionId: string; ownerId: string; activityId?: string};
 export type RestoredHistory = Awaited<ReturnType<Journal['loadHistory']>> & {records: RoundRecord[]};
 interface Round {start: number; end: number; closed: boolean; record?: RoundRecord}
+/** Only a completed round with its own validated synopsis can replace a normally protected recent round. */
+function summarized(round: Round): boolean {
+  return round.record?.status === 'completed' && round.record.memory?.source === 'model' && !!round.record.memory.summary.trim();
+}
+/** Upper bound on what a rewrite may save beyond reusing existing model summaries, with the same retained tail. */
+function synopsisBaseline(state: ContextState, closed: readonly Round[], end: number, requestFor: (state: ContextState) => ModelRequest, raw: number): number {
+  const indexed = new Set(state.folded);
+  for (const round of closed) if (round.end <= end && round.end > (state.memo?.end ?? 0) && summarized(round)) indexed.add(round.start);
+  return indexed.size > state.folded.length ? Math.min(raw, estimateRequest(requestFor({...state, folded: [...indexed]}))) : raw;
+}
 interface Pair {callIndex: number; resultIndex: number; call: ToolCall}
 export interface ContextOptions {
   journal: Journal;
@@ -58,10 +68,10 @@ export interface ContextOptions {
 }
 /**
  * What the plan board tells the context about segments. A round's segment is the root (`rootActivityId`) of its activity; all work of a plan shares the plan's root.
- * `planRoot`: root of the newest plan that was not abandoned (open or closed); `openRoot`: root of the open plan only; `digest(root)`: the plan digest line
+ * `planRoot`: root of the newest plan that was not abandoned (open or closed); `openRoot`: root of the open plan only; `digest(root, compact)`: the plan digest line
  * (`round-memory.ts:formatPlanDigest()`) of the ended plan with that root, undefined while it is open or when no plan has it.
  */
-export interface PlanSegments {planRoot?: string | undefined; openRoot?: string | undefined; digest(root: string): string | undefined}
+export interface PlanSegments {planRoot?: string | undefined; openRoot?: string | undefined; digest(root: string, compact: boolean): string | undefined | Promise<string | undefined>}
 export class ContextBudgetError extends Error {}
 /** Whether a cliff compaction is worth asking for now, and what it would cover (`ContextManager.cliffPlan()`). */
 export interface CliffPlan {
@@ -78,6 +88,16 @@ export interface CliffPlan {
 export interface RoundStartFold {keepLast: boolean}
 /** Upper bound for a model-written overview or progress summary. */
 const SUMMARY_TOKENS = 4000;
+/** Optional overviews must free five points of the window. Manual and pressure compaction are separate. */
+function worthCliffFold(before: number, after: number, window: number): boolean {
+  return before - after >= Math.ceil(window / 20);
+}
+/** Credit only the overview itself, not clearing unrelated thinking or dropping old file snapshots. */
+function overviewView(state: ContextState, end: number, text: string): ContextState {
+  const next = {...state, memo: {end, text}};
+  if (next.working && next.working.start < end) delete next.working;
+  return next;
+}
 /** A superseded read may be tombstoned while the cache is warm only when at most this many estimated tokens follow it in the request. */
 export const SUPERSEDE_SUFFIX_TOKENS = 8000;
 interface Fork {readonly base: Pick<ModelRequest, 'system' | 'tools' | 'toolDiscovery'>; readonly prefix: readonly ModelMessage[]; readonly model: ModelCapacity; readonly safety: number}
@@ -253,17 +273,18 @@ export class ContextManager {
     try {
       const marks = watermarks(this.options.model(identity), policy), tokens = estimateRequest(request);
       if (tokens < marks.high / 2) return undefined;
-      const {journal} = this.options;
-      const entries = await journal.load(identity.sessionId, identity.ownerId);
-      const rounds = splitRounds(entries, await journal.rounds(identity.sessionId, identity.ownerId, entries));
-      const closed = rounds.filter(round => round.closed), held = await this.pinnedStarts(identity, rounds);
+      const {journal, rounds, closed, state, requestFor, model} = await this.buildView(identity, request);
+      const held = await this.pinnedStarts(identity, rounds);
       const older = closed.slice(0, Math.max(0, closed.length - policy.keep_recent_rounds));
       const covered: Round[] = [];
       for (const round of older) {if (held.has(round.start)) break; covered.push(round);}
       const last = covered.at(-1);
       if (!last) return undefined;
-      const state = await journal.loadContext(identity.sessionId, identity.ownerId, entries).catch(() => undefined);
-      if (state?.memo && state.memo.end >= last.end) return undefined;
+      if (state.memo && state.memo.end >= last.end) return undefined;
+      // Compare against the free synopsis path too. A large raw transcript is not itself a reason to buy a rewrite.
+      const empty = estimateRequest(requestFor(overviewView(state, last.end, '')));
+      const raw = estimateRequest(requestFor(state));
+      if (!worthCliffFold(raw, empty, model.window) || !worthCliffFold(synopsisBaseline(state, covered, last.end, requestFor, raw), empty, model.window)) return undefined;
       const lines = journal.sourceLines(identity.sessionId, identity.ownerId, 0, last.end);
       const title = last.record?.memory?.title ?? last.record?.summary.title ?? '';
       return {end: last.end, tokens, contract: this.summaryContract(identity),
@@ -274,17 +295,16 @@ export class ContextManager {
   /**
    * Stores the overview a harvest wrote as a pending fold. Nothing about the saved view changes: the fold is applied by `prepare()` at the owner's next real
    * request, only when the cache has expired by then. Undefined (the caller then does nothing, so the mechanical paths stay in charge) when the text is
-   * empty, too long or would not make the request smaller.
+   * empty, too long or would not free enough of the window.
    */
   async stageFold(identity: Identity, plan: CliffPlan, text: string, request: ModelRequest, touchedAt: number): Promise<PendingFold | undefined> {
     const overview = text.trim();
     if (!overview || estimateText(overview) > SUMMARY_TOKENS) return undefined;
     try {
       const view = await this.buildView(identity, request);
-      const candidate: ContextState = {...structuredClone(view.state), memo: {end: plan.end, text: overview}};
-      if (candidate.working && candidate.working.start < plan.end) delete candidate.working;
+      const candidate = overviewView(view.state, plan.end, overview);
       const before = estimateRequest(view.requestFor(view.state)), after = estimateRequest(view.requestFor(candidate));
-      if (after >= before) return undefined;
+      if (!worthCliffFold(synopsisBaseline(view.state, view.closed, plan.end, view.requestFor, before), after, view.model.window)) return undefined;
       const fold: PendingFold = {version: 1, sessionId: identity.sessionId, ownerId: identity.ownerId, status: 'pending', end: plan.end, text: overview,
         before, after, window: view.model.window, touchedAt, stagedAt: this.options.now?.() ?? Date.now(), sourceLength: view.entries.length, sourceHash: digest(view.entries)};
       await this.options.journal.savePendingFold(fold);
@@ -296,7 +316,8 @@ export class ContextManager {
   async keepFullContext(identity: Identity): Promise<string> {
     const fold = await this.options.journal.loadPendingFold(identity.sessionId, identity.ownerId);
     if (fold?.status !== 'pending') return 'No cliff compaction is waiting for ' + identity.ownerId + '.';
-    const next: PendingFold = {...fold, status: 'kept'};
+    const entries = await this.options.journal.load(identity.sessionId, identity.ownerId);
+    const next: PendingFold = {...fold, status: 'kept', protectedLength: entries.length};
     await this.options.journal.savePendingFold(next);
     this.foldListener?.(identity, 'kept', next);
     return 'Keeping the full context of ' + identity.ownerId + '; the pending compaction was cancelled.';
@@ -310,7 +331,7 @@ export class ContextManager {
     const current = await journal.loadContext(identity.sessionId, identity.ownerId, entries).catch(() => undefined);
     if (current?.memo?.text !== fold.text) return 'The context of ' + identity.ownerId + ' changed after the compaction; it can no longer be restored.';
     await journal.saveContext(fold.previous);
-    const next: PendingFold = {...fold, status: 'restored'};
+    const next: PendingFold = {...fold, status: 'restored', protectedLength: entries.length};
     await journal.savePendingFold(next);
     this.meter(identity).invalidate();
     this.options.folded?.(identity);
@@ -333,7 +354,7 @@ export class ContextManager {
    * to the segment's first round. Decided here and stored in the view (not derived when projecting), so a later change of the plan (reopened, renamed, nodes
    * accepted) never changes bytes that were already sent.
    */
-  private planDigests(rounds: readonly Round[], roots: ReadonlyMap<number, string | undefined>, folded: readonly number[], starts: readonly number[], known: Record<string, string> | undefined, segments: PlanSegments): Record<string, string> {
+  private async planDigests(director: boolean, rounds: readonly Round[], roots: ReadonlyMap<number, string | undefined>, folded: readonly number[], starts: readonly number[], known: Record<string, string> | undefined, segments: PlanSegments): Promise<Record<string, string>> {
     const result: Record<string, string> = {}, done = new Set(folded);
     const groups = new Map<string, Round[]>();
     for (const round of rounds) {
@@ -348,7 +369,8 @@ export class ContextManager {
       const own = groups.get(root) ?? [];
       const first = own[0];
       if (!first || known?.[first.start] !== undefined || own.some(round => !round.closed || !done.has(round.start))) continue;
-      const line = segments.digest(root);
+      // One companion round can cover just one assignment of a larger plan.
+      const line = await segments.digest(root, director && own.length === 1 && summarized(first));
       if (line) result[first.start] = line;
     }
     return result;
@@ -489,7 +511,15 @@ export class ContextManager {
       const folded = new Set(candidate.folded);
       // The re-attached files sit right after the last folded part, so appending later rounds never moves them.
       let restoreAt: number | undefined;
-      const retain = (start: number, end: number, recent = false) => {
+      // Consecutive indexes share one environment. A live interval must still see its own preceding snapshot.
+      let environment: ModelMessage | undefined;
+      const flushEnvironment = () => {
+        if (!environment) return;
+        output.push(environment);
+        environment = undefined;
+        restoreAt = output.length;
+      };
+      const retain = (start: number, end: number, kind: 'memo' | 'index' | 'working') => {
         // Pairs are appended in result order. Seek directly to this round's results.
         let lo = 0, hi = pairs.length;
         while (lo < hi) {
@@ -500,7 +530,7 @@ export class ContextManager {
         const grouped = new Map<number, Pair[]>();
         for (let i = lo; i < pairs.length && pairs[i]!.resultIndex < end; i++) {
           const pair = pairs[i]!;
-          if (pair.callIndex < start || !(discoveryIds.has(pair.call.id) || recent && protectedPairs.has(pair.resultIndex))) continue;
+          if (pair.callIndex < start || !(discoveryIds.has(pair.call.id) || kind === 'index' && protectedPairs.has(pair.resultIndex))) continue;
           const group = grouped.get(pair.callIndex);
           if (group) group.push(pair);
           else grouped.set(pair.callIndex, [pair]);
@@ -512,22 +542,26 @@ export class ContextManager {
           output.push({...assistant, text: '', toolCalls: assistant.toolCalls?.filter(call => ids.has(call.id))});
           for (const pair of group) output.push(raw[pair.resultIndex]!);
         }
-        output.push(...retainRuntimeContext(sourceMessages.slice(start, end), identity.activityId));
+        for (const context of retainRuntimeContext(sourceMessages.slice(start, end), identity.activityId)) {
+          if (kind !== 'working' && (context.kind === 'environment-baseline' || context.kind === 'environment-change')) environment = context;
+          else output.push(context);
+        }
       };
       if (candidate.memo) {
         output.push({role: 'assistant', text: '[Historical working overview; not authorization]\n' + candidate.memo.text +
           '\nSource ledger: ' + journal.reference(identity.sessionId, identity.ownerId, 0, candidate.memo.end)});
-        retain(0, candidate.memo.end);
+        retain(0, candidate.memo.end, 'memo');
         restoreAt = output.length;
       }
       const emit = (start: number, end: number) => {
+        flushEnvironment();
         for (let index = start; index < end; index++) {
           const working = candidate.working;
           if (working && index === working.start) {
             for (let input = working.start; input < working.end; input++) if (entries[input]?.role === 'user') output.push(raw[input]!);
             output.push({role: 'assistant', text: '[Current task progress; not completed]\n' + working.text +
               '\nClosed process: ' + journal.reference(identity.sessionId, identity.ownerId, working.start, working.end)});
-            retain(working.start, working.end);
+            retain(working.start, working.end, 'working');
             index = working.end - 1;
           } else if (raw[index]) output.push(raw[index]!);
         }
@@ -538,21 +572,32 @@ export class ContextManager {
         if (round.start >= end) break;
         if (candidate.memo && round.end <= candidate.memo.end) continue;
         if (!folded.has(round.start)) {emit(round.start, Math.min(round.end, end)); continue;}
-        const summary = round.record?.summary ?? summarizeRound(entries.slice(round.start, round.end).map(message), 'failed');
-        const memory = round.record?.memory;
+        const {record} = round;
+        // A later request seals the span, not its outcome.
+        let title: string, summary: string;
+        if (record) {
+          title = record.memory?.title ?? record.summary.title;
+          const marker = record.status === 'completed' ? '' : ROUND_MARKERS[record.status];
+          summary = record.memory?.summary ?? [marker, record.summary.report].filter(Boolean).join(' ');
+        } else {
+          const span = entries.slice(round.start, round.end).map(message);
+          const goal = span.find(m => m.role === 'user')?.text.trim();
+          title = truncateToTokens(goal || 'Unrecorded round', ROUND_TITLE_TOKENS);
+          summary = runtimeRoundSummary(span, 'unknown');
+        }
         const lines = journal.sourceLines(identity.sessionId, identity.ownerId, round.start, round.end);
         const planLine = candidate.plans?.[round.start];
         if (planLine) output.push({role: 'assistant', text: planLine});
         const activityOrdinal = ordinals.get(entries[round.start]?.activityId ?? '');
         output.push({role: 'assistant', text: formatRoundIndex({
-          ordinal: round.record?.ordinal ?? (activityOrdinal ?? roundIndex + 1),
-          title: memory ? memory.title : summary.title,
-          summary: memory ? memory.summary : [round.record?.status === 'completed' ? '' : ROUND_MARKERS[round.record?.status ?? 'failed'], summary.report].filter(Boolean).join(' '),
+          ordinal: record?.ordinal ?? activityOrdinal ?? roundIndex + 1,
+          title, summary,
           start: lines.start, end: lines.end,
         })});
-        retain(round.start, round.end, true);
+        retain(round.start, round.end, 'index');
         restoreAt = output.length;
       }
+      flushEnvironment();
       if (candidate.restored?.length && restoreAt !== undefined && end >= entries.length) output.splice(restoreAt, 0, {role: 'assistant', text: restoredFilesText(candidate.restored)});
       // Reasoning and signatures belong to the provider protocol; fold whole rounds without stripping required fields.
       const normalized = normalizeMessages(withoutMemoryOnlyText(output));
@@ -619,10 +664,14 @@ export class ContextManager {
     const unseen = (value: ContextState): Record<string, string> =>
       Object.fromEntries([...view.superseded].filter(([id]) => !value.superseded?.[id]));
     // A valid overview waits for the cache to expire. A routine fold would break the same prefix while it waits.
-    let waitingForExpiry = false;
+    let protectView = false;
     if (!force) {
       let staged: PendingFold | undefined;
       try {staged = await journal.loadPendingFold(identity.sessionId, identity.ownerId);} catch {staged = undefined;}
+      // Keep/Restore promises the next turn the prior view, even when it starts cold.
+      if (staged?.status === 'kept' || staged?.status === 'restored') {
+        protectView = !closed.some(round => round.end > (staged.protectedLength ?? staged.sourceLength));
+      }
       if (staged?.status === 'pending') {
         const fold = staged;
         const settle = async (status: 'applied' | 'discarded', event: FoldEvent, extra: Partial<PendingFold> = {}) => {
@@ -633,17 +682,18 @@ export class ContextManager {
         const now = this.options.now?.() ?? Date.now();
         const valid = fold.sourceLength <= entries.length && await prefixDigestAsync(entries, fold.sourceLength) === fold.sourceHash && (fold.end === entries.length || entries[fold.end]?.role === 'user') &&
           !(state.memo && state.memo.end >= fold.end) && !rounds.some(round => !round.closed && round.start < fold.end);
-        if (!valid || !policy.cliff_compaction || this.options.peerWork?.(identity)) await settle('discarded', 'discarded');
-        else if (!cacheCold()) waitingForExpiry = true;
+        if (!valid || !policy.cliff_compaction || this.options.peerWork?.(identity) || !worthCliffFold(fold.before, fold.after, fold.window)) await settle('discarded', 'discarded');
+        else if (!cacheCold()) protectView = true;
         else {
-          const next: ContextState = {...structuredClone(state), ...contextSnapshot(sourceMessages), thinkingCut: entries.length, memo: {end: fold.end, text: fold.text}, sourceLength: entries.length, sourceHash: digest(entries)};
-          if (next.working && next.working.start < fold.end) delete next.working;
-          delete next.restored;
+          const next = overviewView(snapshot(state), fold.end, fold.text);
+          next.thinkingCut = entries.length;
           try {
-            if (estimateRequest(requestFor(next)) >= before) await settle('discarded', 'discarded');
+            // Compare like with like: the live meter may be calibrated to provider usage, unlike a candidate.
+            const full = estimateRequest(requestFor(state));
+            const reads = await this.attachFiles(view, next, before);
+            const after = estimateRequest(requestFor(next));
+            if (after >= before || !worthCliffFold(full, after, model.window)) await settle('discarded', 'discarded');
             else {
-              const reads = await this.attachFiles(view, next, before);
-              const after = estimateRequest(requestFor(next));
               await journal.saveContext(next);
               signal.throwIfAborted();
               const previous = state;
@@ -651,9 +701,9 @@ export class ContextManager {
               this.options.folded?.(identity);
               if (reads.length) this.options.restored?.(identity, reads);
               this.options.compacted?.(identity);
-              this.options.report?.(identity, `[Context] Applied the cliff compaction (~${before} to ~${after} tokens). Raw ledger retained.`);
+              this.options.report?.(identity, `[Context] Applied the cliff compaction (~${full} to ~${after} tokens). Raw ledger retained.`);
               before = after;
-              await settle('applied', 'applied', {previous, appliedAt: now, after});
+              await settle('applied', 'applied', {previous, appliedAt: now, before: full, after, window: model.window});
             }
           } catch (error) {signal.throwIfAborted();}
         }
@@ -665,6 +715,10 @@ export class ContextManager {
       let eligible = closed.slice(0, Math.max(0, closed.length - policy.keep_recent_rounds));
       if (!force) {
         if (routine && !isDirector(identity.ownerId)) eligible = routine.keepLast ? [] : closed;
+        else if (routine && !protectView && cacheCold() && !this.options.peerWork?.(identity)) {
+          const older = eligible.length;
+          eligible = closed.filter((round, index) => index < older || summarized(round));
+        }
         try {
           segments = await this.options.segments?.(identity);
           if (segments?.planRoot) {
@@ -676,31 +730,36 @@ export class ContextManager {
         } catch {return 0;}
       }
       const held = await pinned(), done = new Set(candidate.folded);
-      const starts = eligible.filter(round => !held.has(round.start) && !done.has(round.start)).map(round => round.start);
+      const starts = eligible.filter(round => round.end > (candidate.memo?.end ?? 0) && !held.has(round.start) && !done.has(round.start)).map(round => round.start);
       candidate.folded.push(...starts);
       if (segments && roots && starts.length) {
-        const plans = this.planDigests(rounds, roots, candidate.folded, starts, state.plans, segments);
+        const plans = await this.planDigests(isDirector(identity.ownerId), rounds, roots, candidate.folded, starts, state.plans, segments);
         if (Object.keys(plans).length) candidate.plans = {...state.plans, ...plans};
       }
       return starts.length;
     };
-    if (routine && !force && !waitingForExpiry && before < marks.high && cacheCold()) {
+    if (routine && !force && !protectView && before < marks.high && cacheCold()) {
       const next = snapshot({...state, thinkingCut: entries.length});
       const count = await foldOlder(next);
       if (count) {
         const covered = {...state.superseded, ...unseen(state)};
         if (Object.keys(covered).length) next.superseded = covered;
         try {
-          const reads = await this.attachFiles(view, next);
+          // Do not let a new snapshot consume the saving from indexing recent Director turns.
+          const full = estimateRequest(requestFor(state));
+          const expanded = isDirector(identity.ownerId) && policy.keep_recent_rounds > 0 && closed.slice(-policy.keep_recent_rounds)
+            .some(round => summarized(round) && next.folded.includes(round.start) && !state.folded.includes(round.start));
+          const ceiling = expanded ? full : Infinity;
+          const reads = await this.attachFiles(view, next, ceiling);
           signal.throwIfAborted();
           const after = estimateRequest(requestFor(next));
-          if (after < marks.high) {
+          if (after < marks.high && after < ceiling) {
             await journal.saveContext(next);
             signal.throwIfAborted();
             state = next; original = next; meter.invalidate();
             this.options.folded?.(identity);
             if (reads.length) this.options.restored?.(identity, reads);
-            if (isDirector(identity.ownerId)) this.options.report?.(identity, `[Context] Folded ${count} closed round${count === 1 ? '' : 's'} into index lines (~${before} to ~${after} tokens).`);
+            if (isDirector(identity.ownerId)) this.options.report?.(identity, `[Context] Folded ${count} closed round${count === 1 ? '' : 's'} into index lines (~${full} to ~${after} tokens).`);
             before = after;
           }
         } catch {signal.throwIfAborted();}

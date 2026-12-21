@@ -301,6 +301,8 @@ interface SettledPrefix {
   readonly raw: number;
   readonly splitIdx: number;
   readonly activityIds: ReadonlySet<string>;
+  readonly messageIds: ReadonlySet<string>;
+  readonly scriptCalls: ReadonlySet<string>;
   readonly sends: ReturnType<typeof sendBoundary>;
   readonly launches: ReadonlyMap<string, Message>;
   readonly checks: ReadonlySet<string>;
@@ -310,6 +312,18 @@ interface SettledPrefix {
   readonly activityPositions: readonly number[];
   readonly liveCards: readonly Message[];
   readonly liveIndex: ReadonlyMap<Message, number>;
+}
+function pendingInteractions(snapshot: RuntimeSnapshot, sessionId: string, view: string): readonly Interaction[] {
+  return snapshot.interactions.filter(request => request.status === 'pending' &&
+    request.sessionId === sessionId && (isDirector(view) || request.ownerId === view));
+}
+function interactionTouchesPrefix(request: Interaction, prefix: SettledPrefix): boolean {
+  return prefix.activityIds.has(request.activityId) || prefix.roots.has(request.activityId) ||
+    prefix.messageIds.has(request.requestId) ||
+    Boolean(request.kind === 'permission' && request.scriptCallId && prefix.scriptCalls.has(request.scriptCallId));
+}
+function prefixTouchedByInteractions(snapshot: RuntimeSnapshot, prefix: SettledPrefix): boolean {
+  return snapshot.interactions.some(request => request.status === 'pending' && interactionTouchesPrefix(request, prefix));
 }
 let settledVersion = 0;
 interface StageProjection {
@@ -735,7 +749,7 @@ function projectMessages(snapshot: RuntimeSnapshot, sessionId: string, view: str
     const cards = new Set(liveCards);
     messages.forEach((message, index) => {if (cards.has(message)) liveIndex.set(message, offset + index);});
   }
-  const settledPrefix = prefix ?? freezeRounds(raw, messages, activities, view, sessionId, liveIndex, snapshot.activities);
+  const settledPrefix = prefix ?? freezeRounds(raw, messages, activities, view, sessionId, liveIndex, snapshot.activities, snapshot.interactions);
   return {messages, offset, ...(settledPrefix && {settledPrefix}), liveIndex, identity: Symbol(), liveCards, shellReceipts, staged, activities, actorsByRoot, tags, anamnesisNotes, harvestCorners, lastMessage, waiting, liveActivities, ungrouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed};
 }
 // These records can change how an earlier round is drawn. Rebuild on a
@@ -752,9 +766,11 @@ function startsRound(m: Message) {
 }
 
 function freezeRounds(raw: MessageFrame, messages: readonly Message[], activities: StageProjection['activities'],
-    view: string, sessionId: string, liveIndex: Map<Message, number>, all: readonly ActorActivity[]): SettledPrefix | undefined {
+    view: string, sessionId: string, liveIndex: Map<Message, number>, all: readonly ActorActivity[],
+    interactions: readonly Interaction[]): SettledPrefix | undefined {
   let splitIdx = 0;
   const attempts = actorAttempts(all);
+  const pending = interactions.filter(request => request.status === 'pending');
   // A report or resumed attempt can span several user turns. Keep that whole activity
   // in the tail by selecting the latest boundary no earlier activity crosses.
   const ends = new Map<string, number>();
@@ -768,22 +784,30 @@ function freezeRounds(raw: MessageFrame, messages: readonly Message[], activitie
   let through = -1;
   for (let i = 0; i < messages.length; i++) {
     const m = messages[i]!, id = m.activityId ?? '';
-    const activity = (isDirector(view) ? attempts.get(id)?.at(-1) : undefined) ?? activities.get(id);
+    const chain = id ? attempts.get(id) : undefined;
+    const activity = (isDirector(view) ? chain?.at(-1) : undefined) ?? activities.get(id);
     if ((positions.get(m) ?? -1) > through && !(isDirector(view) && activity?.kind === 'actor')) splitIdx = i;
     if (id) {
       through = Math.max(through, ends.get(id) ?? -1);
-      for (const attempt of attempts.get(id) ?? []) through = Math.max(through, ends.get(attempt.activityId) ?? -1);
+      for (const attempt of chain ?? []) through = Math.max(through, ends.get(attempt.activityId) ?? -1);
     }
-    if (activity && !isFinished(activity.status) || m.step?.state === 'waiting' || m.step?.state === 'running') break;
+    const pendingHere = pending.length > 0 && pending.some(request =>
+      request.activityId === id || request.requestId === m.id ||
+      (chain?.some(attempt => attempt.activityId === request.activityId) ?? false) ||
+      Boolean(request.kind === 'permission' && request.scriptCallId && m.step?.script?.some(row => row.call.id === request.scriptCallId)));
+    if (activity && !isFinished(activity.status) || m.step?.state === 'waiting' || m.step?.state === 'running' || pendingHere) break;
   }
   if (!splitIdx) return;
   const boundary = messages[splitIdx]!;
   const start = positions.get(boundary)!;
   if (start <= 0) return;
   const activityIds = new Set<string>(), roots = new Set<string>();
+  const messageIds = new Set<string>(), scriptCalls = new Set<string>();
   const launches = new Map<string, Message>(), checks = new Set<string>(), waits = new Set<string>();
   for (let i = 0; i < splitIdx; i++) {
     const m = messages[i]!, id = m.activityId;
+    messageIds.add(m.id);
+    if (m.step?.script) for (const row of m.step.script) scriptCalls.add(row.call.id);
     if (id) {
       activityIds.add(id);
       roots.add(activities.get(id)?.rootActivityId ?? id);
@@ -812,8 +836,9 @@ function freezeRounds(raw: MessageFrame, messages: readonly Message[], activitie
     activityPositions.push(index);
     return true;
   });
-  const prefix = Object.freeze({settledVersion: ++settledVersion, raw: start, splitIdx, activityIds, activityTail, activityPositions,
-    liveCards, liveIndex, sends: sendBoundary(history), launches, checks, waits, roots});
+  const prefix = Object.freeze({settledVersion: ++settledVersion, raw: start, splitIdx, activityIds, messageIds, scriptCalls,
+    activityTail, activityPositions, liveCards, liveIndex, sends: sendBoundary(history), launches, checks, waits, roots});
+  if (pending.some(request => interactionTouchesPrefix(request, prefix))) return;
   for (let i = start; i < raw.length; i++) {
     const m = raw.at(i)!;
     if (m.sessionId === sessionId && reachesBack(m, prefix)) return;
@@ -972,6 +997,9 @@ function patchProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProj
 function advanceProjection(prev: {snapshot: RuntimeSnapshot; projection: StageProjection}, next: RuntimeSnapshot,
     sessionId: string, view: string, policy: 'concise' | 'verbose'): StageProjection | undefined {
   let prefix = prev.projection.settledPrefix;
+  if (prefix && next.interactions !== prev.snapshot.interactions && prefixTouchedByInteractions(next, prefix)) {
+    return undefined;
+  }
   const patched = patchProjection(prev, next, sessionId, view, policy === 'verbose');
   if (patched) return patched;
   const before = messageFrame(prev.snapshot), after = messageFrame(next);
@@ -1171,13 +1199,17 @@ interface StagePlan {
   document?: RowDocument;
   refresh?: (hovered: string | null) => void;
   refreshCards?: (projection: StageProjection) => void;
+  refreshInteractions?: (responses: Responses, controls: StageControls) => void;
   tail?: {message: Message; round: TailRound};
   fixed?: boolean;
 }
 interface StageState {
   snapshot: RuntimeSnapshot;
   projection: StageProjection;
+  prefixKey: string;
   key: string;
+  activeShortcutsId: string;
+  responseKeys?: ReadonlyMap<string, string> | undefined;
   roles: ActorStyles;
   rev: number;
   width: number;
@@ -1201,12 +1233,20 @@ export function buildStageDocument(...args: [...StageArgs, previous?: RowDocumen
   const policy = controls.toolOutput ?? ui.toolOutput;
   const projection = messageProjection(snapshot, sessionId, view, policy);
   const live = liveCardState(projection);
-  const pending = (state: RuntimeSnapshot) => state.interactions.some(request => request.status === 'pending' &&
-    request.sessionId === sessionId && (isDirector(view) || request.ownerId === view));
-  const hasPending = pending(snapshot);
-  const key = JSON.stringify([sessionId, view, controls.projectRoot, policy, ui.thinkingDisplay, ui.diffLayout,
-    userLabelRevision(), imageRevision(), controls.focusedStop, controls.hoveredStop, [...controls.stopping ?? []],
-    controls.focusedQuestionId, controls.activeShortcutsId, hasPending ? responses : null]);
+  const pendingList = pendingInteractions(snapshot, sessionId, view);
+  const hasPending = pendingList.length > 0;
+  const activeShortcutsId = controls.activeShortcutsId ?? '';
+  let responseKeys: Map<string, string> | undefined;
+  if (hasPending) {
+    responseKeys = new Map();
+    for (const req of pendingList) {
+      if (req.requestId === controls.focusedQuestionId) continue;
+      responseKeys.set(req.requestId, JSON.stringify(responses?.[req.requestId] ?? null));
+    }
+  }
+  const prefixKey = JSON.stringify([sessionId, view, controls.projectRoot, policy, ui.thinkingDisplay, ui.diffLayout,
+    userLabelRevision(), imageRevision(), controls.focusedStop, controls.hoveredStop, [...controls.stopping ?? []]]);
+  const key = JSON.stringify([prefixKey, controls.focusedQuestionId]);
   const old = previous && stages.get(previous);
   const rev = themeRevision();
   if (previous && old && key === old.key && roles === old.roles && shallowEqualBoolMap(old.folds, folds) &&
@@ -1217,14 +1257,23 @@ export function buildStageDocument(...args: [...StageArgs, previous?: RowDocumen
     const stream = tail && last && last.id === tail.message.id && projection.patchedFrom?.base === old.projection.identity &&
       projection.patchedFrom.minChangedIndex === projection.offset + projection.messages.length - 1;
     const changed = old.rev !== rev || old.width !== width || old.hovered !== hovered;
-    const cards = projection.patchedFrom?.base === old.projection.identity && !old.plan.fixed && !hasPending
+    const changedInteractions = hasPending ? pendingList.filter(req =>
+      req.requestId !== controls.focusedQuestionId &&
+      (old.responseKeys?.get(req.requestId) !== responseKeys?.get(req.requestId) ||
+        (old.activeShortcutsId !== activeShortcutsId &&
+          (req.requestId === old.activeShortcutsId || req.requestId === activeShortcutsId)))) : [];
+    const interactionChanged = changedInteractions.length > 0;
+    const patchedCards = projection.patchedFrom?.base === old.projection.identity && !old.plan.fixed
       ? projection.patchedFrom.cards : undefined;
-    if ((projection === old.projection || stream || cards) && !(changed && old.plan.fixed)) {
+    const cards = patchedCards && !pendingList.some(request =>
+      request.kind === 'permission' && request.scriptCallId && patchedCards.has(request.activityId))
+      ? patchedCards : undefined;
+    if ((projection === old.projection || stream || cards) && !((changed || interactionChanged) && old.plan.fixed)) {
       if (cards) {
         old.plan.refreshCards!(projection);
         for (const [id, subtitle] of cards) {
           const anchor = actorAttempts(snapshot.activities).get(id)?.[0]?.activityId ?? id;
-          if (!subtitle && !folds[anchor]) continue;
+          if (!subtitle && !(hasPending ? stageFoldOpen(snapshot, anchor, folds) : folds[anchor])) continue;
           const index = previous.blockFor(anchor);
           if (index !== undefined) previous.invalidate(index, true);
         }
@@ -1235,6 +1284,27 @@ export function buildStageDocument(...args: [...StageArgs, previous?: RowDocumen
         sources[sources.length - 1] = last;
         delete tail.round.synopsis;
         previous.invalidate(previous.blockByMessageId.get(last.id)!, true);
+      }
+      if (interactionChanged) {
+        old.plan.refreshInteractions?.(responses ?? {}, controls);
+        const attempts = actorAttempts(snapshot.activities);
+        const invalidated = new Set<number>();
+        for (const req of changedInteractions) {
+          const direct = previous.blockFor(req.requestId);
+          if (direct !== undefined && !invalidated.has(direct)) {
+            invalidated.add(direct);
+            previous.invalidate(direct);
+          }
+          if (req.activityId) {
+            const ownerAnchor = attempts.get(req.activityId)?.[0]?.activityId ?? req.activityId;
+            const host = previous.blockFor(ownerAnchor);
+            if (host !== undefined && !invalidated.has(host)) {
+              invalidated.add(host);
+              previous.invalidate(host);
+            }
+          }
+        }
+        if (!invalidated.size) previous.revision++;
       }
       if (changed) {
         old.plan.prefix?.refresh(hovered);
@@ -1249,23 +1319,34 @@ export function buildStageDocument(...args: [...StageArgs, previous?: RowDocumen
           }
         }
       }
-      Object.assign(old, {snapshot, projection, width, rev, hovered});
+      Object.assign(old, {snapshot, projection, width, rev, hovered, activeShortcutsId, responseKeys});
       return finish(previous);
     }
   }
   const plan: StagePlan = {};
   const prefix = old?.plan.prefix;
   if (previous && old && prefix && prefix.version === projection.settledPrefix?.settledVersion &&
-      old.key === key && roles === old.roles && old.rev === rev && old.width === width && old.hovered === hovered &&
-      !old.plan.fixed && shallowEqualBoolMap(old.folds, folds) && !hasPending && !pending(old.snapshot) &&
-      !projection.groupedOutages.length && [...projection.settledPrefix.liveCards].every(m => old.live.get(m) === live.get(m))) {
+      old.prefixKey === prefixKey && roles === old.roles && old.rev === rev && old.width === width &&
+      !old.plan.fixed && shallowEqualBoolMap(old.folds, folds) &&
+      !projection.groupedOutages.length &&
+      !prefixTouchedByInteractions(snapshot, projection.settledPrefix) &&
+      !prefixTouchedByInteractions(old.snapshot, projection.settledPrefix) &&
+      [...projection.settledPrefix.liveCards].every(m => old.live.get(m) === live.get(m))) {
+    if (old.hovered !== hovered) {
+      prefix.refresh(hovered);
+      for (const id of [old.hovered, hovered]) {
+        if (!id) continue;
+        const index = previous.blockFor(id);
+        if (index !== undefined && index < prefix.blocks) previous.invalidate(index);
+      }
+    }
     plan.prefix = prefix;
     plan.reuse = previous;
   }
   renderStage(plan, snapshot, sessionId, view, width, folds, hovered, responses, roles, controls);
   const doc = plan.document!;
-  if (previous && doc !== previous && old?.key === key) doc.inheritAnchors(previous);
-  stages.set(doc, {snapshot, projection, key, roles, rev, width, hovered, folds: {...folds}, live, plan});
+  if (previous && doc !== previous && old?.prefixKey === prefixKey) doc.inheritAnchors(previous);
+  stages.set(doc, {snapshot, projection, prefixKey, key, activeShortcutsId, responseKeys, roles, rev, width, hovered, folds: {...folds}, live, plan});
   return finish(doc);
 }
 
@@ -1281,7 +1362,13 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
   const attempts = actorAttempts(snapshot.activities);
   const projection = full ?? messageProjection(snapshot, sessionId, view, controls.toolOutput ?? uiSettings().toolOutput);
   let cards = projection;
-  if (plan) plan.refreshCards = next => {cards = next;};
+  if (plan) {
+    plan.refreshCards = next => {cards = next;};
+    plan.refreshInteractions = (nextResponses, nextControls) => {
+      responses = nextResponses;
+      controls = nextControls;
+    };
+  }
   const transcriptFor = (id: string) => cards.streamed?.get(id) ?? cards.staged.get(id) ?? projection.staged.get(id);
   const {messages, activities, actorsByRoot, tags, anamnesisNotes: notes, harvestCorners, lastMessage, waiting, ungrouped, thinking, pairs, underAsk, retryNotices, retryBurstAt, absorbedFailures, supersededFailures, healRows, groupedOutages, groupAt, absorbed, editRuns, editAbsorbed} = projection;
   const ui = uiSettings();
@@ -1449,8 +1536,9 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
     const pairKey = pair ? `${pair.answered ? 1 : 0}:${pair.ended ? 1 : 0}:${pair.withdrawn ? 1 : 0}:${pair.question ?? ''}:${pair.answer ?? ''}:${replyKey}` : '';
     const stopKey = stoppable ? `${stop.disabled ? 1 : 0}${stop.focused ? 1 : 0}${stop.hovered ? 1 : 0}` : '';
     const synOpen = message.role === 'assistant' && open(synopsisId);
+    const settledReply = message.role === 'assistant' && !message.kind && !message.droppedByAttempt && activity && isFinished(activity.status);
     const messageRev = message.kind === 'tool' && isCardOpen ? rev : layoutRev;
-    const key = plan ? '' : `${messageRev}|${liveKeys.get(message) ?? ''}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === message.id ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}|${hovered !== null && isCopyTargetFor(hovered, message.id) ? hovered : ''}`;
+    const key = plan ? '' : `${messageRev}|${liveKeys.get(message) ?? ''}|${width}|${frameKey}|${rail}|${accent}|${isCardOpen ? 1 : 0}|${hovered === message.id ? 1 : 0}|${nestedKey(message)}|${pairKey}|${stopKey}|${runKey ?? ''}|${settledReply ? 1 : 0}|${synOpen ? 1 : 0}|${hovered === synopsisId ? 1 : 0}|${hovered !== null && isCopyTargetFor(hovered, message.id) ? hovered : ''}`;
     let layouts = plan ? undefined : messageLayouts.get(message);
     if (!layouts && !plan) {layouts = new Map(); messageLayouts.set(message, layouts);}
     const approvals = message.step?.script && pendingPermissions.filter(item =>
@@ -1496,13 +1584,15 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
         open: open(message.id), railColor: rail, ...(frame ? {parentFrame: frame} : {})});
       else if (message.role === 'assistant') {
         // A synopsis ending the reply is round memory: it folds into one row under the text, and while streaming not a character of it shows.
-        const prose = visibleWhileStreaming(message.text);
+        // Once settled, release any held prefix that did not become a real block.
+        const parsed = parseSynopsis(message.text);
+        const prose = settledReply ? parsed.answer.trimEnd() : visibleWhileStreaming(message.text);
         chunk.pushMarkdown(message.id, prose, rail, frame, accent);
         // Keep the original row IDs and source offsets. Only the boundary after the last received word is new.
         if (message.droppedByAttempt && prose.trim()) {
           chunk.pushProse(message.id + '-interrupted', '◌ Reply interrupted', rail, 'body', frame, undefined, palette.warning);
         }
-        const synopsis = !message.droppedByAttempt && parseSynopsis(message.text).synopsis;
+        const synopsis = !message.droppedByAttempt && parsed.synopsis;
         if (synopsis) pushSynopsis(chunk, synopsisId, synopsis, open(synopsisId), rail, frame);
       }
       else {
@@ -1626,15 +1716,14 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
         expanded: open(faultFoldId(activityId)), bodyExpanded: open(expanderId(faultFoldId(activityId))), frame: inner}),
     });
   };
-  const rootBuilder = builder;
-  const interaction = (request: Interaction, parent?: Frame, builder = rootBuilder) => {
+  const interaction = (request: Interaction, parent?: Frame, target = builder) => {
     renderedRequests.add(request.requestId);
     // The focused question is rendered in the dedicated panel above the composer.
     if (request.requestId === controls.focusedQuestionId) return;
     const rail = resolveRailColor(viewColor, 'surface', Boolean(parent?.nested || parent?.leftCols));
     const draft = responses[request.requestId] ?? {questionIndex: 0, selected: 0, text: '', error: ''};
     if (request.kind === 'question') {
-      getToolUI('AskUserQuestion').interaction?.render({builder, request, draft, answers: responses[request.requestId]?.answers ?? {},
+      getToolUI('AskUserQuestion').interaction?.render({builder: target, request, draft, answers: responses[request.requestId]?.answers ?? {},
         ...(parent ? {frame: parent} : {}), open: open(request.requestId), accent: rail});
       return;
     }
@@ -1642,75 +1731,110 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
     const accent = ownerColor(request.ownerId, roles);
     const multi = pendingPermissions.length > 1 ? {index: Math.max(0, pendingPermissions.findIndex(item => item.requestId === request.requestId)), total: pendingPermissions.length} : undefined;
     const focusAction: SceneAction = {kind: 'focus_interaction', requestId: request.requestId};
-    const startRow = builder.rows.length;
-    builder.pushOrdinaryCard({id: request.requestId, kind: 'Approval', title: actorName + ' wants to run · ' + model.tool, status: approvalStatus(multi), bodyLines: [], open: true, fixed: true, railColor: rail,
+    const startRow = target.rows.length;
+    target.pushOrdinaryCard({id: request.requestId, kind: 'Approval', title: actorName + ' wants to run · ' + model.tool, status: approvalStatus(multi), bodyLines: [], open: true, fixed: true, railColor: rail,
       ...(parent ? {parentFrame: parent} : {})});
-    const frame = insetFrame(parent ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: builder.contentWidth}, parent?.bg);
+    const frame = insetFrame(parent ?? {leftSegments: [], rightSegments: [], leftCols: 0, rightCols: 0, innerWidth: target.contentWidth}, parent?.bg);
     const segments = (parts: ReturnType<typeof targetSegments>): SceneSegment[] => parts.map(part => ({text: part.text, color: part.color, ...part.bold ? {bold: true} : {}, ...part.italic ? {italic: true} : {}}));
-    builder.pushBlank(rail, frame, focusAction);
+    target.pushBlank(rail, frame, focusAction);
     // The plain purpose leads; the raw command wraps below it in full (capped by the model), then the reason and mode on their own line.
-    builder.pushProse(request.requestId + '-purpose', model.purpose, rail, 'body', frame, focusAction, palette.fg);
-    builder.pushProse(request.requestId + '-target', (model.target.kind === 'shell' ? '$ ' : '') + model.target.text, rail, 'body', frame, focusAction, palette.muted);
-    builder.pushFramedLine(request.requestId + '-risk', rail, segments(riskSegments(model)), frame, focusAction);
+    target.pushProse(request.requestId + '-purpose', model.purpose, rail, 'body', frame, focusAction, palette.fg);
+    target.pushProse(request.requestId + '-target', (model.target.kind === 'shell' ? '$ ' : '') + model.target.text, rail, 'body', frame, focusAction, palette.muted);
+    target.pushFramedLine(request.requestId + '-risk', rail, segments(riskSegments(model)), frame, focusAction);
     const labelWidth = optionLabelWidth(model);
     for (const [index, option] of model.options.entries()) {
       const action: SceneAction = {kind: 'select_answer', requestId: request.requestId, value: String(index)};
       const hoverId = interactionOptionId(request.requestId, index);
-      const isHovered = builder.hoveredFoldId === hoverId;
-      builder.pushBlank(rail, frame, focusAction);
-      const optStart = builder.rows.length;
-      builder.pushFramedLine(hoverId, rail, segments(optionSegments(option, index === draft.selected, labelWidth, accent, isHovered)), frame, action);
-      for (let i = optStart; i < builder.rows.length; i++) {
-        const row = builder.rows[i]!;
-        builder.rows[i] = patchRow(row, {hover: {foldId: hoverId, startCol: row.gutterCols, endCol: builder.width}, hoverColor: accent,
-          hits: [{startCol: row.gutterCols, endCol: builder.width, action}]});
+      const isHovered = target.hoveredFoldId === hoverId;
+      target.pushBlank(rail, frame, focusAction);
+      const optStart = target.rows.length;
+      target.pushFramedLine(hoverId, rail, segments(optionSegments(option, index === draft.selected, labelWidth, accent, isHovered)), frame, action);
+      for (let i = optStart; i < target.rows.length; i++) {
+        const row = target.rows[i]!;
+        target.rows[i] = patchRow(row, {hover: {foldId: hoverId, startCol: row.gutterCols, endCol: target.width}, hoverColor: accent,
+          hits: [{startCol: row.gutterCols, endCol: target.width, action}]});
       }
       if (option.id === 'deny' && draft.noting) {
-        builder.pushFramedLine(request.requestId + '-note', rail, segments([{text: '    ', color: palette.muted}, ...noteSegments(actorName, draft.text)]), frame, focusAction);
+        target.pushFramedLine(request.requestId + '-note', rail, segments([{text: '    ', color: palette.muted}, ...noteSegments(actorName, draft.text)]), frame, focusAction);
       }
     }
-    builder.pushBlank(rail, frame, focusAction);
-    if (draft.error) builder.pushProse(request.requestId + '-error', draft.error, rail, 'body', frame, focusAction, palette.error);
+    target.pushBlank(rail, frame, focusAction);
+    if (draft.error) target.pushProse(request.requestId + '-error', draft.error, rail, 'body', frame, focusAction, palette.error);
     const shortcutsLive = controls.activeShortcutsId === request.requestId;
     if (multi) {
       const prevText = '‹ Prev', countText = ` ${multi.index + 1}/${multi.total} `, nextText = 'Next ›', sep = ' · ';
-      const hintRowAt = builder.rows.length;
-      builder.pushFramedLine(request.requestId + '-confirm', rail, [
+      const hintRowAt = target.rows.length;
+      target.pushFramedLine(request.requestId + '-confirm', rail, [
         {text: prevText, color: accent, bold: true},
         {text: countText, color: palette.muted},
         {text: nextText, color: accent, bold: true},
         {text: sep, color: faintColor()},
         {text: approvalHint(draft.noting === true, model.options, multi, shortcutsLive), color: faintColor()},
       ], frame, focusAction);
-      const row = builder.rows[hintRowAt];
+      const row = target.rows[hintRowAt];
       if (row) {
         const prevStart = row.gutterCols, prevEnd = prevStart + stringWidth(prevText);
         const nextStart = prevEnd + stringWidth(countText), nextEnd = nextStart + stringWidth(nextText);
-        builder.rows[hintRowAt] = patchRow(row, {hits: [
+        target.rows[hintRowAt] = patchRow(row, {hits: [
           {startCol: prevStart, endCol: prevEnd, action: {kind: 'cycle_approval', requestId: request.requestId, value: '-1'}},
           {startCol: nextStart, endCol: nextEnd, action: {kind: 'cycle_approval', requestId: request.requestId, value: '1'}},
-          {startCol: row.gutterCols, endCol: builder.width, action: focusAction},
+          {startCol: row.gutterCols, endCol: target.width, action: focusAction},
         ]});
       }
     } else {
-      builder.pushProse(request.requestId + '-confirm', approvalHint(draft.noting === true, model.options, undefined, shortcutsLive), rail, 'body', frame, focusAction, faintColor());
+      target.pushProse(request.requestId + '-confirm', approvalHint(draft.noting === true, model.options, undefined, shortcutsLive), rail, 'body', frame, focusAction, faintColor());
     }
-    builder.pushBlank(rail, frame, focusAction);
+    target.pushBlank(rail, frame, focusAction);
     // Every non-option row on a pending approval card focuses it and never folds the card or its parent actor card.
-    for (let i = startRow; i < builder.rows.length; i++) {
-      const row = builder.rows[i]!;
-      if (!row.hits) builder.rows[i] = patchRow(row, {action: focusAction, hits: [{startCol: row.gutterCols, endCol: builder.width, action: focusAction}]});
+    for (let i = startRow; i < target.rows.length; i++) {
+      const row = target.rows[i]!;
+      if (!row.hits) target.rows[i] = patchRow(row, {action: focusAction, hits: [{startCol: row.gutterCols, endCol: target.width, action: focusAction}]});
+    }
+  };
+  const scriptApprovalsFor = (message: Message): readonly Interaction[] => {
+    if (!pendingPermissions.length || message.kind !== 'tool' || !message.step?.script?.length) return [];
+    if (messageToolCall(message)?.name !== 'Script') return [];
+    return pendingPermissions.filter(item =>
+      item.kind === 'permission' && message.step!.script!.some(row => row.call.id === item.scriptCallId));
+  };
+  const claimScriptApprovals = (message: Message) => {
+    for (const req of scriptApprovalsFor(message)) renderedRequests.add(req.requestId);
+  };
+  const claimActorRequests = (primary: ActorActivity, chain: readonly ActorActivity[] | undefined) => {
+    const pendingList = requests.get(primary.activityId) ?? [];
+    for (const req of pendingList) {
+      if (req.kind !== 'permission' || !req.scriptCallId) renderedRequests.add(req.requestId);
+    }
+    if (!pendingPermissions.some(item => item.kind === 'permission' && item.scriptCallId)) return;
+    const transcript = chain ? chain.flatMap(item => transcriptFor(item.activityId) ?? []) : transcriptFor(primary.activityId) ?? [];
+    const cardMessages = transcript.filter(m => !underAsk.has(m.id));
+    if (!cardMessages.some(m => m.kind === 'tool' && m.step?.script?.length)) return;
+    const renderableItems = groupTimeline(cardMessages.filter(m => {
+      if (isDelivery(m)) return true;
+      if (m.droppedByAttempt) return false;
+      if (m.role === 'user' && m.inputKind === 'human' && m.source === 'steered') return true;
+      if (m.role === 'user' || (m.role === 'system' && isUnsuccessful(primary.status))) return false;
+      if ((m.role as string) === 'context') return false;
+      return !(m.role === 'assistant' && !m.kind && (!m.text || !m.text.trim()));
+    }), {live: isUnfinished(primary.status), verbose: uiSettings().toolOutput === 'verbose'});
+    for (const item of renderableItems) {
+      if (item.type === 'message') claimScriptApprovals(item.message);
+      else if (item.type === 'group' && groupExpanded(item)) {
+        for (const child of item.messages) claimScriptApprovals(child);
+      }
     }
   };
   // --- Speaker rounds: one header per speaker turn, with the thinking of the round folded into one row under it. ---
   // Speaker ordering (including deferred round openings) only needs one slot per
   // draw. A slot carries no laid-out text. The identical draw runs immediately
   // for full-array callers or against a fresh, width-specific builder on demand.
+  const mayEndWithSpacer = new Set<TimelineBlock>();
   const defer = (id: string, draw: (target: RowBuilder) => void, estimate = 1,
-      flags: Partial<Pick<TimelineBlock, 'turnStart' | 'foldId' | 'speaker' | 'live'>> = {}) => {
+      flags: Partial<Pick<TimelineBlock, 'turnStart' | 'foldId' | 'speaker' | 'live'>> & {trailingSpacer?: boolean} = {}) => {
     if (!plan) return draw(builder);
+    const {trailingSpacer, ...blockFlags} = flags;
     const block: TimelineBlock = {
-      id, messageId: id, roundIndex: activeTailRound?.index ?? 0, estimatedHeight: estimate, ...flags,
+      id, messageId: id, roundIndex: activeTailRound?.index ?? 0, estimatedHeight: estimate, ...blockFlags,
       materialize(columns) {
         const outer = builder;
         width = columns;
@@ -1718,29 +1842,33 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
         try {
           draw(builder);
           const last = builder.rows.at(-1);
-          if (cardGaps.has(block) && last && last.tone !== 'spacer' && (last.bg || !last.action)) builder.pushBlank(viewColor);
+          const gapKind = blockGaps.get(block);
+          if (gapKind && last && last.tone !== 'spacer') {
+            if (gapKind === 'separate') builder.pushBlank('');
+            else if (gapKind === 'prose' || last.bg || !last.action) builder.pushBlank(viewColor);
+          }
           return builder.rows;
         } finally {
           builder = outer;
         }
       },
     };
+    if (trailingSpacer) mayEndWithSpacer.add(block);
     const slot: PlannedRow = {messageId: id, line: 0, text: '', railColor: '', gutterCols: 0, softWrap: false,
       noSelect: true, tone: 'body', block};
     builder.rows.push(slot);
   };
-  const cardGaps = new Set<TimelineBlock>();
+  const blockGaps = new Map<TimelineBlock, 'card' | 'prose' | 'separate'>();
   if (plan) plan.refresh = nextHover => {
     hovered = nextHover;
     viewColor = windowAccent(view, ownerColor(view, roles));
     layoutRev = computeLayoutRev();
     rev = layoutRev + ':' + imageRevision();
   };
-  const stage = speakerBlocks(builder, {roles, ...(plan && {defer, cardGap(previous: number) {
-    const block = (builder.rows[previous] as PlannedRow).block;
-    if (!block) return false;
-    cardGaps.add(block);
-    return true;
+  const stage = speakerBlocks(builder, {roles, ...(plan && {defer, blockGap(previous: number, kind: 'card' | 'prose' | 'separate') {
+    const block = (builder.rows[previous] as PlannedRow)?.block;
+    if (!block || (kind !== 'card' && !mayEndWithSpacer.has(block))) return undefined;
+    return () => {blockGaps.set(block, kind);};
   }})});
   let round: Round | null = null;
   let lastUserTime: number | undefined;
@@ -2087,7 +2215,16 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
       activeTailRound.footerDurationMs = Math.max(0, endAt - startAt);
       activeTailRound.finishedAt = endAt;
     }
-    defer(r.id + '-footer', () => pushRoundFooter(r.id, r.who, outcome, startAt, endAt, r.firstMessage));
+    const replies = r.messages.filter(m => m.role === 'assistant' && !m.kind && !m.notice && !m.droppedByAttempt && m.text.trim())
+      .map(({id, text}) => ({id, text}));
+    defer(r.id + '-footer', () => {
+      const start = builder.rows.length;
+      pushRoundFooter(r.id, r.who, outcome, startAt, endAt, r.firstMessage);
+      if (replies.length && builder.rows.length > start) {
+        const i = builder.rows.length - 1;
+        builder.rows[i] = patchRow(builder.rows[i]!, {marginTarget: {kind: 'reply', id: r.id, replies, owner: r.who, time: endAt}});
+      }
+    });
   };
   const roundHeader = (r: Round): readonly SceneRow[] => {
     const state = describeRound(r);
@@ -2210,7 +2347,8 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
     const activity = (isDirector(view) ? chain?.at(-1) : undefined) ?? (message.activityId ? activities.get(message.activityId) : undefined);
     const anchor = chain?.[0]?.activityId ?? activity?.activityId;
     if (activity && !isFinished(activity.status) || pending.some(request =>
-        request.activityId === message.activityId || request.requestId === message.id || request.activityId === anchor)) prefixSettled = false;
+        request.activityId === message.activityId || request.requestId === message.id || request.activityId === anchor ||
+        Boolean(request.kind === 'permission' && request.scriptCallId && message.step?.script?.some(row => row.call.id === request.scriptCallId)))) prefixSettled = false;
     const actor = activity?.kind === 'actor';
     if (isDirector(view) && actor && anchor && (seen.has(anchor) || plan?.prefix?.seen.has(anchor) || activeCheckpoint?.seen.has(anchor))) continue;
     const source = message.role === 'user' ? inputKind(message) : undefined;
@@ -2236,7 +2374,11 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
     if (editAbsorbed.has(message.id)) continue;
     if ((!actor || !isDirector(view)) && (absorbed.has(message.id) || groupAt.has(message.id))) {
       const group = groupAt.get(message.id);
-      if (group) stage.speak(who, message.id, () => defer(group.id, () => {
+      if (group) {
+        if (plan && groupExpanded(group)) {
+          for (const child of group.messages) claimScriptApprovals(child);
+        }
+        stage.speak(who, message.id, () => defer(group.id, () => {
         const rail = resolveRailColor(viewColor, 'surface', false);
         if (group.headingMessage) drawHeading(group.headingMessage, undefined, true);
         const groupOpen = groupExpanded(group);
@@ -2247,7 +2389,16 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
             renderChild: (child, inner) => body(child, inner), isOpen: open, renderEdits: (edits, inner) => body(edits[0]!, inner, edits)});
         }
       }, 1, {foldId: group.id, live: !!group.running}));
+      }
       if (activity && lastMessage.get(activity.activityId) === message.id) failure(activity.activityId);
+      continue;
+    }
+    if (message.role === 'system' && message.externalReport) {
+      const {sender, source} = message.externalReport, foldId = expanderId(message.id);
+      stage.incoming(() => defer(message.id, target => pushPeerMessage(target, {
+        id: message.id, from: source, tags: [], fold: true, fitSender: true, expanded: open(foldId),
+        speaker: {name: sender, glyph: '◇', color: viewColor}, summary: message.systemTitle, body: message.text,
+      }), 1, {foldId, speaker: true}));
       continue;
     }
     if (!message.kind && (message.role === 'system' || message.role === 'notice') && activity && isUnsuccessful(activity.status) && (!actor || !isDirector(view))) {
@@ -2312,8 +2463,10 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
           getToolUI('Actor').renderActivity?.(primaryDetail);
         }
       };
-      stage.speak(DIRECTOR_ID, anchor, () => requests.has(primary.activityId) ? drawActor() :
-        defer(anchor, drawActor, 1, {foldId: anchor, live: !isFinished(primary.status)}), 'card');
+      const hasPendingCard = requests.has(primary.activityId);
+      if (plan && open(anchor)) claimActorRequests(primary, chain);
+      stage.speak(DIRECTOR_ID, anchor, () =>
+        defer(anchor, drawActor, 1, {foldId: anchor, live: !isFinished(primary.status) || hasPendingCard, trailingSpacer: hasPendingCard}), 'card');
       continue;
     }
     // An actor's own window never wraps its tasks in an Actor card: its rounds, tool rows, failure row and footer are the task.
@@ -2367,6 +2520,11 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
         defer(turnHeaderId(message.id), () => pushInput(message, 'user', origin ?? '', chunk => {
           const clock = !steered && message.time && message.time > 0 ? formatFinishTime(message.time, message.time) : undefined;
           chunk.pushTurnHeader(turnHeaderId(message.id), 'user', origin, clock, undefined, true);
+          if (source === 'human') {
+            const i = chunk.rows.length - 1;
+            chunk.rows[i] = patchRow(chunk.rows[i]!, {marginTarget: {kind: 'user', id: message.id,
+              text: message.text, time: message.time, rewindable: !steered && !!message.activityId}});
+          }
         }), 1, {turnStart: true});
         defer(message.id, () => body(message), Math.max(1, Math.ceil(message.text.length / width)));
       }, !steered);
@@ -2403,10 +2561,13 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
             }
             return body(message);
           }
-          if (pendingPermissions.length && message.step?.script) return body(message);
+          const scriptApprovals = plan ? scriptApprovalsFor(message) : [];
+          if (scriptApprovals.length) {
+            for (const req of scriptApprovals) renderedRequests.add(req.requestId);
+          }
           defer(message.id, () => body(tail?.message ?? message),
             message.kind ? 1 : Math.max(1, Math.ceil(message.text.length / width)),
-            message.kind ? {foldId: message.id, live: isCancellableStep(message.step)} : {});
+            message.kind ? {foldId: message.id, live: isCancellableStep(message.step) || scriptApprovals.length > 0} : {});
         }, !message.kind || summaryHeading(message) ? 'prose' : undefined);
       }
     }
@@ -2416,7 +2577,11 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
   flushRound();
   finalRound = false;
   for (const group of groupedOutages) renderOutageGroup(group);
-  for (const request of pending.filter(item => !renderedRequests.has(item.requestId))) interaction(request);
+  for (const request of pending) {
+    if (renderedRequests.has(request.requestId)) continue;
+    if (request.requestId === controls.focusedQuestionId) {renderedRequests.add(request.requestId); continue;}
+    defer(request.requestId, target => interaction(request, undefined, target), 6, {foldId: request.requestId, live: true, trailingSpacer: true});
+  }
   while (notesPlaced < notes.length) placeNote(notes[notesPlaced++]!);
   for (const activity of ungrouped) {
     failure(activity.activityId);

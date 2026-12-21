@@ -181,7 +181,7 @@ export function createCommandContext(deps: CommandContextDeps): CommandContextBu
         return {session: sessionUsageRows(input), ...(plan ? {plan} : {})};
       },
       get providersLines() {return providersPage.rows();},
-      get commandsLines() {return [...commandHelp().split('\n').map(line => row.text(line)), ...resources.snapshot().commands.map(item => row.text('/' + item.name + ': ' + item.description))];},
+      get commandsLines() {return [...commandHelp().split('\n').map(line => row.text(line)), ...resources.commandsFor({actorId: pageOwner, skills: deps.actors.find(pageOwner)?.skills ?? []}).map(item => row.text(item.usage + ': ' + item.description))];},
     };
   };
 }

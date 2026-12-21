@@ -12,6 +12,7 @@ import {randomUUID} from 'node:crypto';
 import {parse as parseYaml, parseDocument, stringify as stringifyYaml} from 'yaml';
 import {z} from 'zod';
 import {replaceFile} from '../store/replace-file.js';
+import {skillRevision} from '../resources/skill-provenance.js';
 import {looksSecret} from './operations.js';
 
 export const MAX_SKILL_OPERATIONS = 2;
@@ -67,11 +68,6 @@ export function findProjectPath(body: string, cwd?: string): string | undefined 
   return undefined;
 }
 
-function hasReuseEvidence(learnedSession: string | undefined, learnedAt: string | undefined, today: string, sessions: readonly string[]): boolean {
-  if (learnedSession) return sessions.some(id => id !== learnedSession);
-  if (sessions.length >= 2) return true;
-  return sessions.length === 1 && Boolean(learnedAt && learnedAt < today);
-}
 
 const FRONTMATTER = /^\s*---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 /** The body without a leading frontmatter block the model may have written. */
@@ -119,7 +115,7 @@ export function validSkillOperations(raw: readonly unknown[]): {operations: Skil
 export interface SkillRoots {readonly user: string; readonly project: string; /** Shipped skills: their names are taken too. */ readonly builtin?: string | undefined; /** Project working directory, used to detect project paths when promoting. */ readonly cwd?: string | undefined}
 /** Runtime-recorded reuse evidence for project learned skills (backed by `<project data>/skill-usage.json`). */
 export interface SkillReuseStore {
-  sessions(name: string): Promise<readonly string[]>;
+  projectDeliveries(name: string, revision: string): Promise<readonly string[]>;
   recordSession?(name: string, sessionId: string): Promise<void>;
 }
 export interface SkillInfo {
@@ -163,7 +159,6 @@ async function writeAtomic(path: string, text: string): Promise<void> {
 }
 
 export class SkillStore {
-  private readonly patchedSessions = new Map<string, Set<string>>();
   constructor(private readonly roots: SkillRoots, private readonly today: () => string = () => new Date().toISOString().slice(0, 10), private readonly reuse?: SkillReuseStore) {}
   private rootOf(origin: SkillScope | 'builtin'): string | undefined {return origin === 'user' ? this.roots.user : origin === 'project' ? this.roots.project : this.roots.builtin;}
   private projectCwd(): string | undefined {
@@ -171,16 +166,12 @@ export class SkillStore {
     return basename(this.roots.project).toLowerCase() === 'skills' && basename(dirname(this.roots.project)).toLowerCase() === '.logox'
       ? dirname(dirname(this.roots.project)) : undefined;
   }
-  private async reuseSessions(name: string): Promise<string[]> {
-    const stored = this.reuse ? await this.reuse.sessions(name) : [];
-    return [...new Set([...stored, ...(this.patchedSessions.get(name) ?? [])])];
-  }
-  private async recordReuse(name: string, sessionId: string): Promise<void> {
-    if (!sessionId) return;
-    const set = this.patchedSessions.get(name) ?? new Set<string>();
-    set.add(sessionId);
-    this.patchedSessions.set(name, set);
-    await this.reuse?.recordSession?.(name, sessionId);
+  private async deliveredElsewhere(name: string, bytes: Buffer, fields: Record<string, unknown>): Promise<boolean> {
+    if (!this.reuse) return false;
+    const sessions = await this.reuse.projectDeliveries(name, skillRevision(bytes));
+    const origin = fields.learned_session;
+    // Without a known origin, only two distinct deliveries prove one outside the creation session.
+    return typeof origin === 'string' && origin ? sessions.some(id => id !== origin) : new Set(sessions).size >= 2;
   }
   /** Every skill file of the three roots (agent.md files are signposts, not skills). */
   async list(): Promise<SkillInfo[]> {
@@ -259,13 +250,10 @@ export class SkillStore {
   private async canPromote(skill: SkillInfo, all: readonly SkillInfo[]): Promise<boolean> {
     if (skill.origin !== 'project' || !skill.learned || !skill.category || !SKILL_ACTORS.includes(skill.actor as never)) return false;
     if (all.some(other => other.name === skill.name && other.origin !== 'project')) return false;
-    let raw: string;
-    try {raw = await readFile(skill.path, 'utf8');} catch {return false;}
-    const parsed = fieldsOf(raw);
-    if (parsed.fields['origin'] !== 'learned') return false;
-    const learnedSession = typeof parsed.fields['learned_session'] === 'string' ? parsed.fields['learned_session'] : undefined;
-    const learnedAt = typeof parsed.fields['learned_at'] === 'string' ? parsed.fields['learned_at'] : undefined;
-    if (!hasReuseEvidence(learnedSession, learnedAt, this.today(), await this.reuseSessions(skill.name))) return false;
+    let bytes: Buffer;
+    try {bytes = await readFile(skill.path);} catch {return false;}
+    const parsed = fieldsOf(bytes.toString('utf8'));
+    if (parsed.fields['origin'] !== 'learned' || !await this.deliveredElsewhere(skill.name, bytes, parsed.fields)) return false;
     return !findProjectPath(parsed.body, this.projectCwd());
   }
   /** What the model needs to place, patch and promote skills: the categories of its actor (and `public`) and the learned skills it may patch or promote. */
@@ -338,7 +326,7 @@ export class SkillStore {
     const body = parsed.body.replace(operation.old, () => operation.new);
     if (bytes(body) > MAX_SKILL_BODY_BYTES) return operation.name + ': the patched skill would be over 8 KiB';
     await writeAtomic(target.path, parsed.head + body);
-    if (target.origin === 'project' && sessionId) await this.recordReuse(operation.name, sessionId);
+    if (target.origin === 'project' && sessionId) await this.reuse?.recordSession?.(operation.name, sessionId);
     const parts = relative(this.rootOf(target.origin as SkillScope)!, target.path).replaceAll('\\', '/').split('/');
     return {kind: 'patched', path: target.path, scope: target.origin as SkillScope, actor: parts[0] ?? '', category: parts[1] ?? '', name: operation.name, before: operation.old, after: operation.new};
   }
@@ -358,16 +346,11 @@ export class SkillStore {
       return name + ': no learned project skill with that name';
     }
     if (!target.learned) return name + ': only learned project skills can be promoted';
-    const raw = await readFile(target.path, 'utf8'), parsed = fieldsOf(raw);
+    const bytes = await readFile(target.path), raw = bytes.toString('utf8'), parsed = fieldsOf(raw);
     if (parsed.fields['origin'] !== 'learned') return name + ': only learned project skills can be promoted';
     if (all.some(skill => skill.name === name && skill.origin !== 'project')) return name + ': a user or built-in skill with that name already exists';
-    if (options.requireReuse) {
-      const learnedSession = typeof parsed.fields['learned_session'] === 'string' ? parsed.fields['learned_session'] : undefined;
-      const learnedAt = typeof parsed.fields['learned_at'] === 'string' ? parsed.fields['learned_at'] : undefined;
-      const sessions = await this.reuseSessions(name);
-      if (!hasReuseEvidence(learnedSession, learnedAt, this.today(), sessions)) {
-        return name + ': not eligible to promote yet (must be loaded or patched in a different session first)';
-      }
+    if (options.requireReuse && !await this.deliveredElsewhere(name, bytes, parsed.fields)) {
+      return name + ': not eligible to promote yet (another session must load or read this project version in full)';
     }
     const projectPath = findProjectPath(parsed.body, this.projectCwd());
     if (projectPath) return name + ': cannot promote because the body names a project path (' + projectPath + ')';

@@ -38,9 +38,12 @@ import {ContextManager} from './context/manager.js';
 import {formatPlanDigest} from './context/round-memory.js';
 import {createAgent} from './kernel/agent.js';
 import {cacheLifetimeFor} from './app/cache-lifetime.js';
+import {collectProjectReentry, formatRestoreSummary, formatWelcomeBody, summarizeOpenPlan} from './app/reentry.js';
+import {memoryReadKey, skillReadKey} from './anamnesis/read-state.js';
 import {getScratchpadDir, ensureScratchpadDir, pastedImageDir} from './kernel/scratchpad.js';
 import {resolveProviderCapabilities, usesAppendOnlyHistory} from './providers/capabilities.js';
 import {ProviderRegistry} from './providers/registry.js';
+import {SessionAccount} from './providers/session-account.js';
 import {LoginFlow} from './providers/login.js';
 import {askPreferredName} from './providers/login-wizard.js';
 import {createProviderManagement} from './providers/management.js';
@@ -64,7 +67,7 @@ import {asksFor} from './runtime/asks.js';
 import {createManagedApplication} from './application-sessions.js';
 import type {Provider} from './runtime/messages.js';
 import {SystemHistory} from './store/system-history.js';
-import {previousWeekActors, readTelemetrySummary, refreshTelemetrySummary} from './store/telemetry-cache.js';
+import {previousWeekSummary, readTelemetrySummary, refreshTelemetrySummary} from './store/telemetry-cache.js';
 import {takeWorkbenchRefresh} from './commands/workbench-model.js';
 import {evalRoot, listEvalReportSummaries} from './store/eval-reports.js';
 import type {EvalRunnerFactory, WorkbenchEvals} from './commands/workbench-evals.js';
@@ -78,6 +81,7 @@ import {createCommandContext, workbenchEvalOptions} from './commands/command-con
 import {createPages} from './commands/pages.js';
 import {createSessionStatus} from './app/status.js';
 import {createRequestAssembly} from './app/request.js';
+import {consultColleague} from './app/consultation.js';
 import {createPlans} from './app/plans.js';
 import {createInput} from './app/input.js';
 import {createSubmit} from './app/submit.js';
@@ -121,6 +125,7 @@ export interface ApplicationOptions {
   seedBulletin?: boolean;
 }
 export interface SessionApplicationOptions extends ApplicationOptions {
+  arrival?: boolean;
   evals: WorkbenchEvals;
   sessionId: string;
   /** The project data folder holding `state/` (see `src/config/project-data.ts:projectDataDir()`). */
@@ -147,9 +152,11 @@ export interface SessionApplicationOptions extends ApplicationOptions {
   skillUsage?: SkillUsage;
 }
 export async function createSessionApplication(options: SessionApplicationOptions) {
-  const {cwd, config, registry, preferences, permissions, tools, usage, extensions, actors} = options;
+  const {cwd, config, preferences, permissions, tools, usage, extensions, actors} = options;
   const interactive = options.interactive !== false;
   const stateDir = join(options.dataDir, 'state'), session = options.sessionId;
+  const accounts = await new SessionAccount(options.registry.auth, join(stateDir, 'sessions', session), options.isPersistent).open();
+  const registry = options.registry.forSession(() => accounts.current());
   const initialSelection = registry.selection();
   const commands = new AbortController();
   const store = new RuntimeStore(), journal = new Journal(join(stateDir, 'sessions'));
@@ -201,7 +208,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   ]);
   tools.setRegistry(toolRegistry, session);
   tools.setActivityProbe(() => store.getSnapshot().activities, session);
-  const modelPool = options.modelPool ?? new ModelPool(registry, join(homeDir, '.logox', 'models-store.json'));
+  const modelPool = options.modelPool?.forRegistry(registry) ?? new ModelPool(registry, join(homeDir, '.logox', 'models-store.json'));
   const taskModelLedger = new TaskModelLedger(join(stateDir, 'task-models'));
   const taskModels = new TaskModels({registry, ledger: taskModelLedger,
     defaultModel: owner => actors.modelStorage.get(owner) ?? actors.find(owner)?.defaultModel,
@@ -235,6 +242,8 @@ export async function createSessionApplication(options: SessionApplicationOption
   await plans.load();
   const actorServices = new ActorServices({onRework: (owner, id) => systems.recordAction('rework', owner, id),
     sessionId: session, catalog: actors, registry, resources, journal, config, deliveries, toolRegistry, plans,
+    consult: (to, question, context) => consultColleague({cwd, actors, taskModels, resources, tools, contexts, snapshot: store.getSnapshot(),
+      memories: anamnesis.lifecycle.memoryIndex(), configureMeter: sessionStatus.configureMeter}, to, question, context),
     notice: text => notice(text, 'task_notice', DIRECTOR_ID),
     ...(options.outageDelaysMs ? {outageDelaysMs: options.outageDelaysMs} : {}),
     // The wait is process state: status line only, never a timeline row.
@@ -248,8 +257,8 @@ export async function createSessionApplication(options: SessionApplicationOption
     enqueue: (owner, prompt, source, origin) => ensemble.dispatch(owner, prompt, source, origin),
     getActiveTask: (owner) => ensemble.getActiveTask(owner),
     canReceiveMessage: owner => ensemble.canReceiveMessage(owner),
-    injectMessage: (target, msg, src, sum, mode) => ensemble.injectTaskMessage(target, msg, src, sum, mode),
-    interrupt: (target, message, source, summary) => ensemble.interruptTask(target, message, source, summary),
+    injectMessage: (target, msg, src, sum, mode, reply = false) => ensemble.injectTaskMessage(target, msg, src, sum, mode, {reply}),
+    expectsReply: (from, to) => asksFor(store).owed(session, from).some(ask => ask.from === to),
     cancelTool: (actorId, toolId, reason) => ensemble.cancelTool(actorId, toolId, reason),
     cancelActor: (actorId, scope, toolId, reason, activityId) => ensemble.cancelActor(actorId, scope, toolId, reason, activityId),
     cancelActivity: (activityId, reason) => ensemble.cancel(activityId, 'director_cancel', reason),
@@ -281,11 +290,13 @@ export async function createSessionApplication(options: SessionApplicationOption
     compacted: identity => systems.recordAction('compaction', identity.ownerId),
     // Plan segments for the routine fold and the cliff compaction: the newest plan's root, the open plan's root and the digest line of an ended plan.
     segments: () => {
-      const ended = new Map<string, string>();
+      const ended = new Map<string, (compact: boolean) => Promise<string>>();
       for (const plan of plans.inMemory()) {
-        if (plan.root && !ended.has(plan.root) && (plan.status === 'closed' || plan.status === 'abandoned')) ended.set(plan.root, formatPlanDigest(plan));
+        if (plan.root && !ended.has(plan.root) && (plan.status === 'closed' || plan.status === 'abandoned')) {
+          ended.set(plan.root, async compact => formatPlanDigest(plan, compact ? await plans.evidencePath(plan) : undefined));
+        }
       }
-      return {planRoot: plans.peek()?.root, openRoot: plans.openPlanRoot(), digest: root => ended.get(root)};
+      return {planRoot: plans.peek()?.root, openRoot: plans.openPlanRoot(), digest: (root, compact) => ended.get(root)?.(compact)};
     },
     // A cliff compaction is neither requested nor applied while the owner waits on peers: any companion activity of the session for the Director, an open ask for any actor.
     peerWork: identity => waitsOnPeers(store.getSnapshot(), deliveries.snapshot(), identity, asksFor(store)),
@@ -332,15 +343,17 @@ export async function createSessionApplication(options: SessionApplicationOption
   });
   const modelSelection = createModelSelection({config, registry, preferences, homeDir, initial: initialSelection, modelPool, tools, actors, actorServices,
     resources, surfaces, signal: commands.signal, receipt, onOverrideChanged: () => sessionStatus.bumpStatus(), requireIdle, isEnsembleBusy: () => ensemble.isBusy()});
-  const authentication = new LoginFlow(registry.auth, async provider => {
+  const authentication = new LoginFlow(registry.auth, async (provider, preserveModel) => {
     const owner = state.loginOwner;
     // A saved key or finished account sign-in always belongs to a provider record.
     await registry.ensureTemplateRecord(provider).catch(() => {});
-    try {await modelSelection.saveSelection(registry.candidate(provider));}
-    catch {notice('API key saved; model preference was not updated. The current model is unchanged.', 'command_error', owner);}
+    if (!preserveModel) {
+      try {await modelSelection.saveSelection(registry.candidate(provider));}
+      catch {notice('Sign-in saved; model preference was not updated. The current model is unchanged.', 'command_error', owner);}
+    }
     await modelPool.syncProvider(provider).catch(() => {});
-    receipt('API key saved for ' + provider + '.', 'status', undefined, owner);
-  }, (input, init) => registry.fetcher(input, init));
+    receipt('Signed in to ' + provider + '.', 'status', undefined, owner);
+  }, (input, init) => registry.fetcher(input, init), undefined, accounts, () => ensemble.isBusy());
   const providers = createProviderManagement({registry, modelPool, actors, actorServices, tools, config, env: options.env ?? process.env, authentication,
     signal: commands.signal, selection: modelSelection.current, saveSelection: modelSelection.saveSelection, notice, receipt});
   let loginError = '';
@@ -357,10 +370,9 @@ export async function createSessionApplication(options: SessionApplicationOption
   const anamnesis = await createAnamnesis({session, cwd, homeDir, stateDir, dataDir: options.dataDir, config, store, journal, actors, registry, provider: options.provider, busy,
     renameTitle: options.renameTitle,
     settled: who => settledForHarvest(store.getSnapshot(), deliveries.snapshot(), who, asksFor(store)),
-    configureMeter: sessionStatus.configureMeter, contexts, skillUsage: options.skillUsage, resources, options: options.anamnesis,
+    configureMeter: sessionStatus.configureMeter, contexts, snapshots: tools.snapshots, skillUsage: options.skillUsage, resources, options: options.anamnesis,
     postNotice: input => {notices.board.postNotice(input);},
-    dismissNotice: id => {notices.board.dismiss(id);},
-    sessionNotices: () => notices.board.getSnapshot()});
+    sessionNotices: () => notices.board.records()});
   surfaces.applyTitle = anamnesis.api.applyTitle;
   const {requestBase, keepAlive, automaContextPolicy, automaJournal} = createRequestAssembly({session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry,
     modelPool, actors, actorServices, taskModels, contexts, permissions, extensions, plans, terminalReload: !!options.requestReload,
@@ -407,6 +419,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     }),
   })), {
     concurrency: 'actor', deliveries,
+    captureScope: human => accounts.capture(human),
     member: owner => actors.find(owner),
     taskStart: async context => {
       if (context.inputKind !== 'human') return;
@@ -414,8 +427,9 @@ export async function createSessionApplication(options: SessionApplicationOption
       context.signal.throwIfAborted();
       if (isDirector(context.ownerId)) {
         const pending = actorServices.resumeDirector(context.activityId);
-        if (pending) directorReports.set(context.activityId, pending);
         await actorServices.flush();
+        const hint = await actorServices.elapsedResetHint(context);
+        if (pending || hint) directorReports.set(context.activityId, [pending, hint].filter(Boolean).join('\n'));
       }
     },
     roundStart: async (context, info) => {
@@ -455,14 +469,22 @@ export async function createSessionApplication(options: SessionApplicationOption
   surfaces.sidebarWidthStore = {get: () => ui.get().sidebarWidth, set: width => {void ui.save({sidebarWidth: width}).catch(() => {});}};
   surfaces.sidebarTabsStore = {get: () => ({open: ui.get().sidebarTabs, active: ui.get().sidebarActive}), set: tabs => {void ui.save({sidebarTabs: [...tabs.open], sidebarActive: tabs.active}).catch(() => {});}};
   const providersPage = createProvidersPage({registry, modelPool, management: providers, signal: commands.signal, selection: modelSelection.current,
-    isEnsembleBusy: () => ensemble.isBusy(), commandOwner: () => state.commandOwner, refreshPage: () => pages.refreshCurrentPage()});
+    isEnsembleBusy: () => ensemble.isBusy(), commandOwner: () => state.commandOwner, refreshPage: () => pages.refreshCurrentPage(),
+    saveSelection: modelSelection.saveSelection,
+    login: async (name, key) => {
+      requireIdle(name === 'openai-auth' && !!accounts.view().items.length);
+      state.loginOwner = state.pageOwner;
+      const outcome = await providers.loginWizard(state.loginOwner, name, key ? 'replace-key' : 'providers');
+      if (outcome !== 'cancelled' && outcome !== 'failed' && outcome !== 'selected') markOnboardingDone(ONBOARDING_VERSION, homeDir);
+      return outcome;
+    }});
   const telemetryJobs = new Set<Promise<unknown>>();
   const evalReports = () => listEvalReportSummaries(evalRoot(homeDir));
   surfaces.workbenchEvals = options.evals.actions(tier =>
     workbenchEvalOptions({cwd, homeDir, selection: modelSelection.current}, tier));
   const ownerIds = [...new Set([...owners, ANAMNESIS_ID])];
   const buildContext = createCommandContext({session, cwd, homeDir, toolRegistry, memoryIndex: anamnesis.lifecycle.memoryIndex, config, state, store, permissions, tools, statusbar, extensions, contexts, taskModels,
-    previousWeekActors, evalReports,
+    previousWeekSummary, evalReports,
     telemetry: async (window, skills = [], onRefresh) => {
       const query = {dataDir: options.dataDir, home: homeDir, sessionId: session, window, config, ownerIds, cwd,
         skills: skills.map(({name, scope, visibleActors, stale = false}) => ({name, scope, visibleActors, stale}))};
@@ -475,6 +497,9 @@ export async function createSessionApplication(options: SessionApplicationOption
   const pages = createPages({session, cwd, homeDir, config, state, store, surfaces, statusbar, permissions, ui, actors, actorServices, toolRegistry,
     extensions, registry, modelPool, modelSelection, providersPage, status: sessionStatus, buildContext});
   // Store changes and status bumps (usage recorded, subscriptions found) both refresh an open page, so `/usage` grows with the session.
+  const stopAccountUpdates = registry.auth.subscribeProfiles(() => {
+    void accounts.refresh().then(sessionStatus.refreshSubscriptions, sessionStatus.bumpStatus);
+  });
   const stopPageUpdates = sessionStatus.subscribe(() => {if (pages.pageIsOpen()) pages.refreshCurrentPage();});
   // `Notify when done`: a bell or OSC 9 notification when a stretch of work longer than 30 s ends (see `tui/terminal/notify.ts`).
   const roundNotifier = new RoundNotifier({sessionId: session, mode: () => uiSettings().notify, focused: terminalFocus,
@@ -543,13 +568,36 @@ export async function createSessionApplication(options: SessionApplicationOption
   };
   const welcomeTitle = 'Session ' + session;
   const welcomeSelection = modelSelection.current();
-  const welcomeBody = welcomeSelection.model
-    ? `${welcomeSelection.provider}/${welcomeSelection.model} · Type /help for assistance`
-    : 'Welcome to Logox Ensemble! No model configured yet.\n\nQuick setup:\n  • Run /login to connect providers (DeepSeek, OpenAI, Anthropic, or local)\n  • Or add your API key to .env in your project\n  • Type /doctor to diagnose environment readiness';
-  systems.emit(welcomeTitle + '\n' + welcomeBody, 'task_notice', DIRECTOR_ID, undefined, false, {presentation: 'welcome'});
+  const modelLabel = welcomeSelection.model ? `${welcomeSelection.provider}/${welcomeSelection.model}` : undefined;
+  const reentryBrief = replayed.hasHistory || !options.arrival ? undefined : await collectProjectReentry({
+    cwd,
+    dataDir: options.dataDir,
+    currentSessionId: session,
+    journal,
+    unreadAnamnesis: async () => {
+      const [memories, learnedSkills, seen] = await Promise.all([
+        anamnesis.api.memories(),
+        anamnesis.api.learnedSkills(),
+        anamnesis.api.readSet(),
+      ]);
+      const unreadMemories = memories.filter(record => record.scope === 'project' && !seen.has(memoryReadKey(record.scope, record.name))).length;
+      const unreadSkills = learnedSkills.filter(skill => skill.scope === 'project' && !seen.has(skillReadKey(skill.name))).length;
+      return {memories: unreadMemories, skills: unreadSkills};
+    },
+  }).catch(() => undefined);
+  const {body: welcomeBody} = formatWelcomeBody({modelLabel, brief: reentryBrief});
+  systems.emit(welcomeTitle + '\n' + welcomeBody, 'task_notice', DIRECTOR_ID, undefined, false, {
+    presentation: 'welcome',
+    ...(reentryBrief?.latestSession ? {reentry: true} : {}),
+  });
+  if (replayed.hasHistory) {
+    const restoreSummary = formatRestoreSummary({...replayed.summary, openPlan: summarizeOpenPlan(plans.active())});
+    if (restoreSummary) systems.emit(restoreSummary, 'task_notice', DIRECTOR_ID, undefined, false, {presentation: 'status'});
+  }
   if (statusbarLoadError) notice(statusbarLoadError, 'command_error');
   for (const issue of resources.snapshot().issues) notice('Resource failed to load: ' + issue.path + ' · ' + issue.reason, 'command_error');
-  const terminal = new Set(checkpoints.filter(task => isUnsuccessful(task.status)).map(task => task.activityId));
+  // Observe transitions after replay, not differences between round summaries and checkpoints.
+  const terminal = new Set(store.getSnapshot().activities.filter(task => isUnsuccessful(task.status)).map(task => task.activityId));
   const recalledActivities = new Set<string>();
   const stopSystemUpdates = store.subscribeTo(['activities'], snapshot => {
     for (const activity of snapshot.activities) {
@@ -560,7 +608,7 @@ export async function createSessionApplication(options: SessionApplicationOption
         activity.status === 'failed' ? 'model_error' : 'task_notice', activity.ownerId, activity.activityId);
     }
   });
-  const input = createInput({session, state, store, ensemble, openPlanRoot: () => plans.openPlanRoot(), systems, notice, beforeTask: options.beforeTask});
+  const input = createInput({session, state, store, ensemble, openPlanRoot: () => plans.openPlanRoot(), systems, notice, beforeTask: async () => {await options.beforeTask(); await accounts.persist();}});
   const submitCommand = createSubmit({onUndo: owner => systems.recordAction('undo', owner), session, cwd, homeDir, state, env: options.env ?? process.env, resourceOptions: options.resourceOptions, store, journal,
     surfaces, authentication, ensemble, permissions, tools, toolRegistry, actors, actorServices, plans, resources, contexts, registry, modelPool, owners,
     memory: {prompt: anamnesis.lifecycle.memoryPrompt, refresh: anamnesis.lifecycle.refreshMemory}, anamnesis: anamnesis.api, ...(options.editFile ? {editFile: options.editFile} : {}), shellJobs, ui, signal: commands.signal, notice, receipt, queryResult, input, modelSelection, providers, pages, buildContext,
@@ -579,9 +627,15 @@ export async function createSessionApplication(options: SessionApplicationOption
     anamnesis: anamnesis.api,
     /** The session's background Shell jobs for the footer pill and the jobs page (`app/shell-jobs.ts`). */
     shellJobs,
-    status: sessionStatus.status, isBusy: busy, isChanging: changing,
+    status: (owner: string) => {
+      const result = sessionStatus.status(owner);
+      return result.model?.provider === 'openai-auth' ? {...result, account: accounts.status(owner)} : result;
+    }, isBusy: busy, isChanging: changing,
     query: (query: SessionQuery, owner = DIRECTOR_ID) => queryPage(buildContext, query, owner),
     systemNotice: notice,
+    // A plugin report is timeline data, not a notification hook, task, or extra model turn.
+    externalReport: (report: NonNullable<import('./runtime/system-events.js').SystemEvent['externalReport']>, title: string, body: string, time: number) =>
+      systems.emit(body, 'task_notice', DIRECTOR_ID, undefined, true, {externalReport: report, title, presentation: 'timeline', time}),
     getInputQueue: (ownerId?: string) => ({queued: ensemble.queuedInputs(ownerId), steering: deliveries.snapshot().filter(item =>
       item.kind === 'human_steer' && item.status === 'pending' && (!ownerId || item.ownerId === ownerId))}),
     getStatusSnapshot: sessionStatus.revision,
@@ -616,7 +670,7 @@ export async function createSessionApplication(options: SessionApplicationOption
         })().catch(() => {});
       }
     },
-    commandContext: (): CommandContext => modelSelection.completionContext(),
+    commandContext: (actorId?: string): CommandContext => modelSelection.completionContext(actorId),
     /** A keystroke in the composer: the session is not idle. */
     noteDraft() {anamnesis.lifecycle.noteDraft();},
     /** Stops one running tool call (its child process) without ending the owner's step; false when the call is not cancellable or already done. */
@@ -652,7 +706,7 @@ export async function createSessionApplication(options: SessionApplicationOption
           try {await flush();} catch (error) {errors.push(error);}
         }
         if (errors.length) throw errors.length === 1 ? errors[0] : new AggregateError(errors, 'Session close did not complete');
-      } finally {replayed.stopHeld(); sessionStatus.stopGitWatch(); stopPermissionPolicy(); stopPermissions(); stopSystemUpdates(); input.stopPending(); stopSurfaceErrors(); stopLoginErrors();}
+      } finally {replayed.stopHeld(); sessionStatus.stopGitWatch(); stopPermissionPolicy(); stopPermissions(); stopSystemUpdates(); input.stopPending(); stopSurfaceErrors(); stopLoginErrors(); stopAccountUpdates();}
     },
     async submit(raw: string, source = DIRECTOR_ID, inputDelivery: SubmitDelivery = {mode: 'queue'}): Promise<void> {
       // The user spoke: a running recap or dream stops (and applies nothing) before the task starts.

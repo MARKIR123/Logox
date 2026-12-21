@@ -18,9 +18,9 @@ export interface MarkdownLine {
   readonly noSelect?: boolean;
   /**
    * The top rule of a code, math or mermaid block, or a table's top border: the columns of the `Copy` button, the text it copies and `key` (the block's
-   * start offset, its hover id). `hover` marks a button drawn only while the block is hovered.
+   * start offset, its hover id). The icon is persistent; the label is a paint-only overlay.
    */
-  readonly copy?: BlockCopy & {readonly startCol: number; readonly endCol: number; readonly hover?: true};
+  readonly copy?: BlockCopy & {readonly startCol: number; readonly endCol: number};
   /** Every row of a table: the `key` of its `copy`, so the whole table is one hover region. */
   readonly hoverKey?: number;
 }
@@ -256,24 +256,22 @@ function rememberMarkdown(entry: MarkdownCacheEntry): void {
   markdownCache.push(entry);
 }
 
-const RULE_TAIL = ' Copy ─';
-/** Narrowest width that still carries a `Copy` button. */
-const MIN_COPY_WIDTH = 10;
+export const COPY_ICON = '⧉';
+const COPY_BUTTON = ' ' + COPY_ICON + ' ';
+const COPY_HINT = ' Copy';
+const TAIL_WIDTH = stringWidth(COPY_BUTTON) + 1;
+const MIN_COPY_WIDTH = TAIL_WIDTH + COPY_HINT.length + 1;
 
-/**
- * A block's full-width top rule: `── label ───── Copy ─`. A label that does not fit is dropped before `Copy` is; below `MIN_COPY_WIDTH`, or without
- * `payload` (the text `Copy` copies), the rule carries the label alone, clipped.
- */
+/** Keep the last rule cell (or corner) and enough line to reveal the label without moving the icon. */
 function ruleRow(label: string, width: number, payload: string | undefined, start: number, end: number): MarkdownLine {
-  const tail = stringWidth(RULE_TAIL), head = 3 + stringWidth(label) + 1;
+  const head = 3 + stringWidth(label) + 1;
   if (payload !== undefined && width >= MIN_COPY_WIDTH) {
-    const labelled = head + 1 + tail <= width;
-    const left = labelled ? '── ' + label + ' ' + '─'.repeat(width - head - tail) : '─'.repeat(width - tail);
-    // Both variants pad the left side with single-cell rule glyphs.
-    const startCol = width - tail;
-    return {text: left + RULE_TAIL, pieces: [{text: left, muted: true}, {text: RULE_TAIL.slice(0, -1), button: true}, {text: '─', muted: true}],
+    const startCol = width - TAIL_WIDTH;
+    const labelled = head + COPY_HINT.length <= startCol;
+    const left = labelled ? '── ' + label + ' ' + '─'.repeat(startCol - head) : '─'.repeat(startCol);
+    return {text: left + COPY_BUTTON + '─', pieces: [{text: left, muted: true}, {text: COPY_BUTTON, button: true}, {text: '─', muted: true}],
       cells: labelled ? [{column: 0, width: head, start, end}] : [], start, end, softWrap: false, sourceBlock: {start, end},
-      copy: {startCol, endCol: startCol + tail - 1, text: payload, label, key: start}};
+      copy: {startCol, endCol: width - 1, text: payload, label, key: start}};
   }
   let left = '', used = 0;
   for (const {segment} of graphemes.segment('── ' + label)) {
@@ -293,10 +291,10 @@ function closeRule(width: number, start: number, end: number, source?: boolean):
   return {text, pieces: [{text, muted: true}], cells: [], start, end, softWrap: false, ...mapped};
 }
 
-/** A table's top border with ` Copy ` drawn over its right end: the pieces shown while the table is hovered. */
+/** Only the last five single-cell border glyphs change. Never index a wide language label by terminal column. */
 export function borderWithCopy(line: MarkdownLine): MarkdownLine['pieces'] {
-  const {startCol, endCol} = line.copy!;
-  return [{text: line.text.slice(0, startCol), muted: true}, {text: ' Copy ', button: true}, {text: line.text.slice(endCol), muted: true}];
+  const [left, button, corner] = line.pieces;
+  return [{text: left!.text.slice(0, -COPY_HINT.length), muted: true}, {text: COPY_HINT + button!.text, button: true}, corner!];
 }
 
 /** A display-math block starting at `input[index]` (`$$ … $$` or `\[ … \]`, one line or several): its LaTeX and last line; 'open' while the end is not written yet. */
@@ -377,11 +375,14 @@ export function layoutMarkdown(source: string, width: number, copy = false): rea
       if (table) {
         const lastTableLine = input[lineIndex + table.consumed - 1]!;
         const endOffset = lastTableLine.offset + lastTableLine.raw.length;
-        // A table has no rule rows: while it is hovered, `Copy` is drawn over the right end of its top border (the rows are fresh from `layoutTable`, so they are tagged in place).
-        const tableRows = table.rows, tableWidth = stringWidth(tableRows[0]!.text);
+        // Table borders consist exclusively of single-cell box glyphs. Keep the corner and all body rows intact.
+        const tableRows = table.rows, top = tableRows[0]!, tableWidth = stringWidth(top.text);
         if (copy && tableWidth >= MIN_COPY_WIDTH) {
           for (const row of tableRows) Object.assign(row, {hoverKey: offset});
-          Object.assign(tableRows[0]!, {copy: {startCol: tableWidth - 7, endCol: tableWidth - 1, text: source.slice(offset, endOffset), label: 'table', key: offset, hover: true}});
+          const startCol = tableWidth - TAIL_WIDTH, left = top.text.slice(0, startCol), corner = top.text.slice(-1);
+          Object.assign(top, { // Keep the original border text for selection.
+            pieces: [{text: left, muted: true}, {text: COPY_BUTTON, button: true}, {text: corner, muted: true}],
+            copy: {startCol, endCol: tableWidth - 1, text: source.slice(offset, endOffset), label: 'table', key: offset}});
         }
         blocks.push({offset, endOffset, raw, fenceAfter: undefined, isTable: true, open: pending, rows: tableRows});
         for (const row of tableRows) rows.push(row);

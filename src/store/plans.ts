@@ -10,7 +10,7 @@
 import {createHash} from 'node:crypto';
 import {mkdirSync, readdirSync, readFileSync} from 'node:fs';
 import {mkdir, readdir, readFile, rm, writeFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {basename, join} from 'node:path';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import {applyPlanOps, derivePlan, pathAndSubtree, planChanges, planDigest, renderOutline, type DerivedNode, type DerivedPlan, type Plan, type PlanLink, type PlanNode, type PlanOp, type PlanWork} from '../runtime/plan.js';
 import {mergePlans, parsePlan, renderPlan} from '../runtime/plan-file.js';
@@ -31,8 +31,8 @@ export interface PlanBoardOptions {
   readonly evidence?: (node: PlanNode) => Promise<readonly string[]>;
   /** Raised once per distinct problem with a plan file (an unreadable line, a deleted file, a failed write). */
   readonly notice?: (text: string) => void;
-  /** The whole plan was abandoned: its running work (everything of this root) should stop. Called after the file is written. */
-  readonly onAbandon?: (root: string) => void;
+  /** Called after the whole plan is abandoned and written. Only its links identify assigned work. */
+  readonly onAbandon?: (plan: Plan) => void;
   readonly now?: () => number;
 }
 export type PlanApply =
@@ -195,6 +195,17 @@ export class PlanBoard {
   inMemory(): DerivedPlan[] {
     return [...this.entries.values()].map(entry => entry.plan).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id)).map(plan => this.derive(plan));
   }
+  /** Only reference a readable file matching the closed plan, including its session, root and evidence. */
+  async evidencePath(plan: DerivedPlan): Promise<string | undefined> {
+    const entry = this.entries.get(plan.id);
+    if (!entry || plan.status !== 'closed' || plan.sessionId !== this.options.sessionId || !plan.root) return;
+    const name = basename(entry.path);
+    if (!/^[\w.-]+\.md$/.test(name)) return;
+    try {
+      if (await readFile(entry.path, 'utf8') === renderPlan(plan)) return '.logox/plans/' + name;
+    } catch { /* Fall back to inline evidence when the file isn't available. */ }
+    return;
+  }
   /** The plan still open: `active`, or `done` and awaiting its close. */
   private openEntry(): Entry | undefined {
     return [...this.entries.values()].filter(entry => entry.plan.status === 'active' || entry.plan.status === 'done').sort((a, b) => b.plan.updatedAt - a.plan.updatedAt || b.plan.id.localeCompare(a.plan.id, undefined, {numeric: true}))[0];
@@ -234,6 +245,16 @@ export class PlanBoard {
     const signature = JSON.stringify(this.inMemory().map(plan => [plan.id, plan.title, plan.status, plan.nodes.map(node => [node.id, node.title, node.owner, node.status, node.accepted ? 1 : 0, node.links.length, node.after.join(',')])]));
     this.picture = {key, signature};
     return signature;
+  }
+  /** A single unambiguous match only. Never substitute the most recent plan for a past act. */
+  forRoot(root: string): DerivedPlan | undefined {
+    let match: Plan | undefined;
+    for (const {plan} of this.entries.values()) {
+      if (plan.root !== root || plan.status === 'abandoned') continue;
+      if (match) return undefined;
+      match = plan;
+    }
+    return match && this.derive(match);
   }
   /** A plan of this session by id with live statuses, or undefined (it never reads files or the disk). */
   mine(id: string): DerivedPlan | undefined {
@@ -301,7 +322,7 @@ export class PlanBoard {
     await this.write(target);
     const next = this.derive(target.plan);
     this.acknowledge(actor, next, result.touched);
-    if (result.plan.status === 'abandoned' && result.plan.root && ops.some(op => op.op === 'abandon' && op.id === undefined)) this.options.onAbandon?.(result.plan.root);
+    if (result.plan.status === 'abandoned' && ops.some(op => op.op === 'abandon' && op.id === undefined)) this.options.onAbandon?.(result.plan);
     return {ok: true, lines: result.lines, plan: next, touched: result.touched};
   }
   /** The refusal (with its fix) for a dispatch that names a node the open plan does not have, else undefined. */

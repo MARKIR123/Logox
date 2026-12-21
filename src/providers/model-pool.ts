@@ -140,25 +140,23 @@ export class ModelPool {
       ...(signal ? [signal] : []),
       AbortSignal.timeout(5000),
     ]);
-    try {
-      const result = await this.registry.modelsFor(name, timeoutSignal);
-      const next: DiscoveredModel[] = [];
-      for (const modelId of result) {
-        const {window, maxOutput} = this.modelCapacity(name, modelId);
-        const levels = detectEffortLevels(modelId, name);
-        next.push({
-          provider: name,
-          id: modelId,
-          ...(window ? {window} : {}),
-          ...(maxOutput ? {maxOutput} : {}),
-          thinkingLevels: levels.length ? [...levels] : undefined,
-          isOffline: false,
-          lastSeen: Date.now(),
-        });
-      }
-      this.models = [...this.models.filter(m => m.provider !== name), ...next];
-      await this.saveCache().catch(() => {});
-    } catch {}
+    const result = await this.registry.modelsFor(name, timeoutSignal);
+    const next: DiscoveredModel[] = [];
+    for (const modelId of result) {
+      const {window, maxOutput} = this.modelCapacity(name, modelId);
+      const levels = detectEffortLevels(modelId, name);
+      next.push({
+        provider: name,
+        id: modelId,
+        ...(window ? {window} : {}),
+        ...(maxOutput ? {maxOutput} : {}),
+        thinkingLevels: levels.length ? [...levels] : undefined,
+        isOffline: false,
+        lastSeen: Date.now(),
+      });
+    }
+    this.models = [...this.models.filter(m => m.provider !== name), ...next];
+    await this.saveCache().catch(() => {});
     return this.visible();
   }
 

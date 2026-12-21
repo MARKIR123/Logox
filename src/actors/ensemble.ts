@@ -89,6 +89,8 @@ export interface ActorContext<Id extends string = string> extends TaskOrigin {
   inboundUserOrDirector?(): boolean;
   humanInputs?(): readonly string[];
   hasPendingInbox?(): boolean;
+  /** A targeted human Steer has been admitted but not yet read at a step boundary. */
+  steerPending?(): boolean;
   /** Change notification only; check hasPendingInbox for this recipient before yielding. */
   subscribeInbox?(listener: () => void): () => void;
   inboundRecovery?(): TaskOrigin['recovery'];
@@ -106,7 +108,7 @@ export interface ActorContext<Id extends string = string> extends TaskOrigin {
   report(stage: string, detail: string): void;
   say(text: string): void;
   record(message: ModelMessage, step?: Step, usage?: TurnUsage): Promise<void>;
-  ask(input: Omit<Extract<InteractionInput, {kind: 'question'}>, 'sessionId' | 'activityId' | 'ownerId'>): Promise<InteractionOutcome>;
+  ask(input: Omit<Extract<InteractionInput, {kind: 'question'}>, 'sessionId' | 'activityId' | 'ownerId'>, operation?: AbortSignal): Promise<InteractionOutcome>;
   permission(input: Omit<Extract<InteractionInput, {kind: 'permission'}>, 'sessionId' | 'activityId' | 'ownerId'>, operation?: AbortSignal): Promise<boolean>;
   /** Like `permission`, but returns the user's full answer (grant scope, denial note). Absent in minimal contexts; callers fall back to `permission`. */
   askPermission?(input: Omit<Extract<InteractionInput, {kind: 'permission'}>, 'sessionId' | 'activityId' | 'ownerId'>, operation?: AbortSignal): Promise<PermissionAnswer>;
@@ -118,6 +120,8 @@ export interface EnsembleOptions<Id extends string = ActorId> {
   deliveries?: DeliveryQueue;
   settled?(activityId: string, status: RoundStatus): Promise<void>;
   member?(ownerId: string): {name: string; title: string} | undefined;
+  /** Bind the execution context at dispatch; enter it only when this task acquires its slot. */
+  captureScope?(human: boolean): (owner: string, run: () => Promise<void>) => Promise<void>;
   taskStart?(context: ActorContext<Id>): Promise<void>;
   /**
    * Runs once the activity's input is recorded and before its first model request, only for activities that open a round (a Director
@@ -132,6 +136,7 @@ export interface EnsembleOptions<Id extends string = ActorId> {
 export interface TaskHandle {readonly activityId: string; readonly done: Promise<void>; cancel(): void}
 interface Task<Id extends string> {ownerId: Id; prompt: string}
 interface QueuedTask<Id extends string> extends Task<Id> {
+  scope?: ReturnType<NonNullable<EnsembleOptions<Id>['captureScope']>> | undefined;
   activityId: string; source: string; origin: TaskOrigin; controller: AbortController;
   receivedAt: number;
   stoppedAt?: number;
@@ -210,7 +215,8 @@ export class EnsembleRuntime<Id extends string> {
     this.controllers.set(activityId, controller);
     let resolve!: () => void;
     const done = new Promise<void>(finish => {resolve = finish;});
-    const task: QueuedTask<Id> = {ownerId, prompt, activityId, source, origin, controller, resolve, done, receivedAt: Date.now(), ready: Promise.resolve()};
+    const task: QueuedTask<Id> = {ownerId, prompt, activityId, source, origin, controller, resolve, done, receivedAt: Date.now(), ready: Promise.resolve(),
+      scope: this.options.captureScope?.(origin.inputKind === 'human')};
     // A restored paused task remains idle while its checkpoint is flushed.
     const status = this.store.activities.get(this.sessionId, activityId)?.status;
     task.ready = this.trackWrite(prepare(task), status !== 'paused');
@@ -283,7 +289,7 @@ export class EnsembleRuntime<Id extends string> {
   }
 
   async injectTaskMessage(targetOwnerId: string, message: string, source = DIRECTOR_ID, summary?: string, mode: 'interrupt' | 'queue' = 'queue',
-    delivery: {activityId?: string; attachments?: TaskOriginData['attachments']; inputKind?: InputKind; kind?: DeliveryKind; notice?: RuntimeNotice | undefined} = {}): Promise<boolean> {
+    delivery: {reply?: boolean; activityId?: string; attachments?: TaskOriginData['attachments']; inputKind?: InputKind; kind?: DeliveryKind; notice?: RuntimeNotice | undefined} = {}): Promise<boolean> {
     const active = this.getActiveTask(targetOwnerId);
     const inbox = active && this.inboxes.get(active.activityId);
     if (!active || !inbox || inbox.sealed || active.controller.signal.aborted ||
@@ -292,7 +298,7 @@ export class EnsembleRuntime<Id extends string> {
     const kind = human ? 'human_steer' : delivery.kind ?? 'collaboration';
     const input = human ? 'human' : mode === 'interrupt' ? 'collaboration_interrupt' : 'collaboration';
     // Automa keeps its result envelope for the model even though the timeline displays a notice.
-    const fullText = human || (delivery.notice && delivery.notice.kind !== 'automa') ? message : formatPeerEnvelope({kind: 'message', from: source, summary}, message);
+    const fullText = human || (delivery.notice && delivery.notice.kind !== 'automa') ? message : formatPeerEnvelope({kind: delivery.reply ? 'reply' : 'message', from: source, summary}, message);
     const write = this.trackWrite((async () => {
       await this.deliveries.enqueue({ownerId: targetOwnerId, targetActivityId: active.activityId,
         source, kind, inputKind: input, text: fullText, attachments: human ? delivery.attachments : undefined, time: Date.now(), ...(delivery.notice ? {notice: delivery.notice} : {})});
@@ -305,13 +311,6 @@ export class EnsembleRuntime<Id extends string> {
     })());
     inbox.pending.add(write);
     try {await write;} finally {inbox.pending.delete(write);}
-    return true;
-  }
-
-  interruptTask(targetOwnerId: string, message: string, source = DIRECTOR_ID, summary?: string): boolean {
-    const active = this.getActiveTask(targetOwnerId);
-    if (!active) return false;
-    void this.injectTaskMessage(targetOwnerId, message, source, summary, 'interrupt');
     return true;
   }
 
@@ -350,7 +349,9 @@ export class EnsembleRuntime<Id extends string> {
   }
   cancel(activityId: string, reason: StopReason = 'user', detail?: string, options?: {recall?: boolean}): boolean {
     const task = this.tasks.get(activityId);
-    if (!task) return false;
+    // Recall purges the live record before its exclusion finishes. Shutdown still
+    // waits for that work, but must not cancel the same task a second time.
+    if (!task || task.recalled) return false;
     const status = this.store.activities.get(this.sessionId, activityId)?.status;
     if (status !== undefined && isFinished(status)) return false;
     if (reason === 'user' || reason === 'director_cancel') task.stoppedAt ??= Date.now();
@@ -462,6 +463,7 @@ export class EnsembleRuntime<Id extends string> {
       ...(origin.recovery ? {recovery: {key: origin.recovery.key, attempt: origin.recovery.attempt,
         ...(origin.recovery.actorTask ? {actorTask: origin.recovery.actorTask} : {}),
         ...(origin.recovery.exhausted !== undefined ? {exhausted: origin.recovery.exhausted} : {})}} : {}),
+      ...(origin.commandKey ? {commandKey: origin.commandKey} : {}),
       ...(origin.attachments?.length ? {attachments: origin.attachments} : {}),
       ...(origin.inputKind ? {inputKind: origin.inputKind} : {}), ...(origin.authorization ? {authorization: [...origin.authorization]} : {})};
   }
@@ -485,7 +487,10 @@ export class EnsembleRuntime<Id extends string> {
       this.queue.splice(index, 1);
       index--;
       const execution = (async () => {
-        try {await task.ready; await this.run(task);}
+        try {
+          const run = async () => {await task.ready; await this.run(task);};
+          await (task.scope ? task.scope(task.ownerId, run) : run());
+        }
         catch (error) {
           const diagnostic = diagnosticOf('error', error);
           this.store.activities.update(this.sessionId, task.activityId, {status: 'failed', stage: 'Checkpoint save failed', stopReason: 'error', ...(diagnostic ? {diagnostic} : {}), detail: error instanceof Error ? error.message : String(error)});
@@ -681,9 +686,19 @@ export class EnsembleRuntime<Id extends string> {
         if (authorization.length > 8) authorization.splice(0, authorization.length - 8);
         return received.messages;
       };
+      // Multiple gates (especially Script children) share one lookup until delivery state changes.
+      let steerRevision = -1, pendingSteer = false;
       context = {
         ...identity, ...origin, source, history: entries, signal, ...(promptImages ? {promptImages} : {}),
         drainInbox: drain,
+        steerPending: () => {
+          if (steerRevision !== this.deliveries.revision()) {
+            steerRevision = this.deliveries.revision();
+            pendingSteer = this.deliveries.snapshot().some(item => item.status === 'pending' && item.kind === 'human_steer' &&
+              item.inputKind === 'human' && item.targetActivityId === activityId && item.ownerId === ownerId && !item.deferredUntilHuman);
+          }
+          return pendingSteer;
+        },
         inboundUserOrDirector: () => inboundUserOrDirector,
         humanInputs: () => authorization,
         subscribeInbox: listener => this.deliveries.subscribe(listener),
@@ -705,7 +720,7 @@ export class EnsembleRuntime<Id extends string> {
         },
         report: (stage, detail) => { signal.throwIfAborted(); update('running', stage, detail); },
         say: text => { signal.throwIfAborted(); output.push(text); this.store.message(this.sessionId, ownerId, 'assistant', text, {activityId}); },
-        ask: input => request({...identity, ...input}),
+        ask: (input, operation) => request({...identity, ...input}, operation),
         askPermission: async (input, operation) => {
           const result = await request({...identity, ...input}, operation);
           signal.throwIfAborted();

@@ -87,6 +87,80 @@ function environment(provider: AutomaProvider, overrides: Partial<AutomaEnvironm
 }
 const job = (brief: string, extra: Record<string, unknown> = {}) => ({title: brief, brief, scope: 'bounded', ...extra});
 const dispatch = (args: unknown, name = 'Automa') => ({id: 'dispatch', name, arguments: JSON.stringify(args)});
+test('compact reports defer citations without changing dependencies, cards, or the grant; results only reads retained reports', async () => {
+  const {tools, done} = await project();
+  const frames: AutomaSwarm[] = [], seen: string[] = [];
+  const script = workers({
+    draft: [['Write', {file_path: 'out.txt', content: 'sample'}], ['Finish', {status: 'done', summary: 'Saved sample.', evidence: ['out.txt:1 private citation'], notVerified: ['no live run']}]],
+    verify: ['Verdict: reviewed'],
+  });
+  try {
+    tools.setAutomaEnvironment(environment({async respond(request, delta, signal) {
+      seen.push(request.messages.map(m => m.text).join('\n'));
+      return script.respond(request, delta, signal);
+    }}));
+    const result = await tools.execute(dispatch({compact: true, jobs: [job('draft', {name: 'writer', writes: ['out.txt'], acceptance: ['deliver the sample']}), job('verify', {after: ['#1']})]}), principal(undefined, {reportSwarm: frame => frames.push(frame)}));
+    assert.match(result.text, /compact="true"/);
+    assert.match(result.text, /Saved sample\./);
+    assert.match(result.text, /Not verified:\n- no live run/);
+    assert.match(result.text, /Changed \(measured\): out.txt/);
+    assert.doesNotMatch(result.text, /private citation|deliver the sample/);
+    assert.match(seen.at(-1)!, /private citation/);
+    const full = frames.at(-1)!.jobs[0]!.receipt!;
+    assert.match(full, /private citation/);
+    assert.match(full, /Acceptance: deliver the sample/);
+    const count = seen.length;
+    const read = (args: unknown, ctx = principal()) => tools.execute(dispatch(args), ctx);
+    const reports = await read({results: ['WRITER', 't1']});
+    assert.ok(reports.text.includes(full), reports.text);
+    assert.equal(reports.text.match(/<automa-result /g)?.length, 1);
+    for (const ctx of [{activityId: 'other'}, {ownerId: 'kalon'}, {sessionId: 'other'}]) {
+      const foreign = await read({results: ['T1']}, principal(undefined, ctx));
+      assert.equal(foreign.isError, true);
+      assert.doesNotMatch(foreign.text, /private citation/);
+    }
+    for (const arg of [{jobs: [job('verify')]}, {release: ['T1']}, {wait: ['T1']}]) assert.equal((await read({results: ['T1'], ...arg})).isError, true);
+    assert.ok((await read({results: ['T1']})).text.includes(full));
+    await read({release: ['T1']});
+    assert.equal((await read({results: ['T1']})).isError, true);
+    assert.equal(seen.length, count);
+  } finally {await done();}
+});
+
+test('compact background delivery, late wait and explicit report retrieval are separate operations', async () => {
+  const {tools, done} = await project();
+  try {
+    let resolve!: (result: string) => void;
+    const delivered = new Promise<string>(accept => {resolve = accept;});
+    tools.setAutomaEnvironment(environment(workers({sample: ['Verdict: good\nEvidence: citation from sample']}), {
+      deliver: (_scope, text) => {resolve(text); return true;},
+    }));
+    const run = (args: unknown) => tools.execute(dispatch(args), principal());
+    const start = await run({compact: true, mode: 'background', jobs: [job('sample')]});
+    assert.equal(start.isError, false, start.text);
+    const notice = await delivered;
+    assert.match(notice, /compact="true"/);
+    assert.doesNotMatch(notice, /citation from sample/);
+    assert.equal((await run({wait: ['T1']})).text, 'Automa wait · already delivered: T1 (done)');
+    assert.match((await run({results: ['T1']})).text, /citation from sample/);
+  } finally {await done();}
+});
+
+test('compact reports keep failures, blocked questions, skipped dependencies and failed commands in full', async () => {
+  const {tools, done} = await project();
+  try {
+    tools.setAutomaEnvironment(environment(workers({
+      missing: [['Finish', {status: 'blocked', question: 'Which file?', summary: 'Missing', evidence: ['missing proof']}]],
+      bad: [['Finish', {status: 'failed', summary: 'Broken', evidence: ['failed proof']}]],
+      command: [['Shell', {command: 'node -e "process.exit(1)"', description: 'Return a nonzero test exit'}], 'Verdict: done\nEvidence: command proof'],
+    })));
+    const result = await tools.execute(dispatch({compact: true, jobs: [job('missing'), job('bad'), job('command'), job('skip', {after: ['#1']})]}), principal());
+    assert.match(result.text, /Question: Which file\?/);
+    for (const word of ['missing proof', 'failed proof', 'command proof', 'exit 1', 'status="skipped"']) assert.ok(result.text.includes(word), result.text);
+    assert.doesNotMatch(result.text, /compact="true"/);
+  } finally {await done();}
+});
+
 /** The host context messages (reminders) in a worker request. */
 const contexts = (messages: readonly ModelMessage[]) => messages.flatMap(message => message.role === 'context' ? [message] : []);
 /** Tool results a worker received, in order. */

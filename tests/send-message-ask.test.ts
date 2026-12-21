@@ -21,7 +21,7 @@ import type {ActorContext} from '../src/actors/ensemble.js';
 const call = (id: string, name: string, args: unknown): ToolCall => ({id, name, arguments: JSON.stringify(args)});
 const tools = (...calls: ToolCall[]): ModelTurn => ({message: {role: 'assistant', text: '', toolCalls: calls}, stop: 'tools'});
 const closing = (text: string): ModelTurn => ({message: {role: 'assistant', text: text + '\n\n' + synopsisBlock({title: 'Done', summary: 'Round outcome.'})}, stop: 'complete'});
-const send = (id: string, to: string, type: string, message = 'text') => call(id, 'SendMessage', {to, type, message});
+const send = (id: string, to: string, type: string, message = 'text') => call(id, 'SendMessage', {to, type, message, ...(type === 'ask' ? {about: 'work'} : {})});
 
 async function fixture(respond: (request: ModelRequest, index: number) => ModelTurn, ownerId = 'techne') {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-ask-'));
@@ -118,6 +118,18 @@ test('a recipient is reminded twice at closing, can answer, and may finish anywa
   } finally { await ignoring.cleanup(); }
 });
 
+test('one partial reply reports the number of waits it ended, not a claim of completeness', async () => {
+  const f = await fixture((_request, n) => n === 1 ? tools(send('r', 'techne', 'reply', 'Warm.')) : closing('Done.'), 'kalon');
+  try {
+    for (const label of ['Palette?', 'Size?']) f.board.open({sessionId: 's', from: 'techne', fromActivityId: 'asker', to: 'kalon', label});
+    await f.ensemble.dispatch('kalon', 'Review', 'direct').done;
+    assert.ok(said(f.requests[1]!, /reply closed 2 waits/));
+    assert.equal(f.board.awaited('asker').length, 0);
+    f.board.open({sessionId: 's', from: 'techne', fromActivityId: 'asker', to: 'kalon', label: 'Size again?'});
+    assert.equal(f.board.awaited('asker').length, 1);
+  } finally {await f.cleanup();}
+});
+
 test('a working recipient is reminded once, and an inform does not close the question', async () => {
   const f = await fixture((_request, index) => {
     if (index === 1) return tools(send('s', 'techne', 'inform', 'Still drawing; I need the rig size'));
@@ -199,40 +211,33 @@ test('the Director can ask and end its round: it never parks', async () => {
   } finally { await f.cleanup(); }
 });
 
-function collaboration(over: {active?: boolean; onStage?: boolean} = {}) {
-  const injected: string[] = [], enqueued: string[] = [], posted: string[] = [];
-  const cooperate = new Collaboration({sessionId: 's', journal: {collaborations: async () => [], saveCollaborations: async () => {}} as unknown as Journal,
-    member: () => true, members: () => ['techne', 'kalon'],
-    enqueue: (_owner, prompt) => { enqueued.push(prompt); return {activityId: 'new', done: Promise.resolve(), cancel() {}}; },
-    getActiveTask: () => over.active ? {activityId: 'x'} : undefined,
-    injectMessage: (_to, message) => { injected.push(message); return true; },
-    hasOnStageActivity: () => over.onStage ?? false,
-    post: async (_to, text) => { posted.push(text); }});
-  const context = {sessionId: 's', activityId: 'me', ownerId: 'techne', signal: new AbortController().signal} as unknown as ActorContext<string>;
-  return {injected, enqueued, posted, send: (to: string, type?: string) => cooperate.execute(call('c', 'SendMessage', {to, message: 'Art ready?', ...(type ? {type} : {})}), context)};
+function collaboration(active = false) {
+  const injected: string[] = [], posted: string[] = [];
+  const cooperate = new Collaboration({sessionId: 's', member: () => true, members: () => ['techne', 'kalon'],
+    getActiveTask: () => active ? {activityId: 'x'} : undefined,
+    injectMessage: (_to, message) => {injected.push(message); return true;},
+    consult: async () => ({answer: 'ochre', model: 'test'}),
+    post: async (_to, text) => {posted.push(text);}});
+  const context = {sessionId: 's', activityId: 'me', ownerId: 'techne', signal: new AbortController().signal} as ActorContext;
+  return {injected, posted, ask: (to: string, work = false) => cooperate.execute(call('c', 'SendMessage',
+    {to, type: 'ask', message: 'Art ready?', ...(work ? {about: 'work'} : {})}), context)};
 }
 
-test('the recipient sees it must reply; an ask to all, to yourself or to a teammate never dispatched is refused', async () => {
-  const running = collaboration({active: true});
-  assert.equal((await running.send('kalon', 'ask')).isError, false);
+test('opinion never enters a running task, while a question about its work asks it for a reply', async () => {
+  const running = collaboration(true);
+  assert.equal((await running.ask('kalon')).facts?.consultation?.answer, 'ochre');
+  assert.equal(running.injected.length, 0);
+  assert.equal((await running.ask('kalon', true)).isError, false);
   assert.match(running.injected[0]!, /Question for you.*type "reply" to techne/);
-  assert.equal((await running.send('all', 'ask')).isError, true);
-  assert.equal((await running.send('techne', 'ask')).isError, true);
-  const offstage = await collaboration().send('kalon', 'ask');
-  assert.equal(offstage.isError, true);
-  assert.match(offstage.text, /has not been dispatched.*Ask Director/);
+  for (const to of ['all', 'techne']) assert.equal((await running.ask(to)).isError, true);
 });
 
-test('an ask wakes a completed teammate; an inform to one stays passive', async () => {
-  const asked = collaboration({onStage: true});
-  assert.equal((await asked.send('kalon', 'ask')).isError, false);
-  assert.equal(asked.enqueued.length, 1);
-  const informed = collaboration({onStage: true});
-  const receipt = await informed.send('kalon', 'inform');
-  assert.equal(receipt.isError, false);
-  assert.equal(informed.enqueued.length, 0);
-  assert.equal(informed.posted.length, 1, 'the inform waits in the inbox');
-  assert.match(receipt.text, /kalon is idle.*reads it when it next works.*wake: true/);
+test('a work dependency cannot silently become an opinion, a dispatch or a message to the next task', async () => {
+  const idle = collaboration();
+  const result = await idle.ask('kalon', true);
+  assert.equal(result.isError, true);
+  assert.match(result.text, /No wait opened/);
+  assert.deepEqual(idle.posted, []);
 });
 
 test('an ask is refused before delivery when the recipient is queued after the asker, including transitively', async () => {
@@ -242,17 +247,18 @@ test('an ask is refused before delivery when the recipient is queued after the a
   add('kalon', 'review', 'running');
   add('aletheia', 'audit', 'queued', ['review']);
   add('techne', 'polish', 'paused', ['audit']);
-  let enqueued = 0;
-  const cooperate = new Collaboration({sessionId: 's', journal: {collaborations: async () => [], saveCollaborations: async () => {}} as unknown as Journal,
-    member: () => true, hasOnStageActivity: () => true, getSnapshot: () => store.getSnapshot(),
-    enqueue: () => {enqueued++; return {activityId: 'new', done: Promise.resolve(), cancel() {}};}});
+  const injected: string[] = [];
+  const cooperate = new Collaboration({sessionId: 's', members: () => ['kalon','aletheia','techne'],
+    member: () => true, getSnapshot: () => store.getSnapshot(), async post() {},
+    getActiveTask: owner => store.activities.list().find(a => a.ownerId === owner && a.status === 'running'),
+    injectMessage: owner => {injected.push(owner); return true;}});
   const context = {sessionId: 's', activityId: 'review', ownerId: 'kalon', signal: new AbortController().signal} as ActorContext;
   for (const recipient of ['aletheia', 'techne']) {
     const result = await cooperate.execute(send('a', recipient, 'ask'), context);
     assert.equal(result.isError, true);
     assert.match(result.text, /start only after this task ends.*report or handoff.*send an inform.*ask the Director/);
   }
-  assert.equal(enqueued, 0);
+  assert.equal(injected.length, 0);
   assert.equal((await cooperate.execute(send('i', 'techne', 'inform'), context)).isError, false);
   add('techne', 'engine', 'running');
   assert.equal((await cooperate.execute(send('r', 'techne', 'ask'), context)).isError, false, 'running work can take the question');
@@ -275,7 +281,7 @@ test('a parked actor releases an ask when a queued recipient gains a dependency 
 
 test('withdraw releases questions from the current activity only, without parking', async () => {
   const f = await fixture((_request, index) => index === 1 ? tools(send('a', 'kalon', 'ask'))
-    : index === 2 ? tools(send('w', 'kalon', 'withdraw', 'The input is available.')) : closing('Done.'));
+    : index === 2 ? tools(send('w', 'kalon', 'withdraw', 'The input is available.'), send('none', 'kalon', 'withdraw')) : closing('Done.'));
   try {
     f.peer('kalon');
     f.board.open({sessionId: 's', from: 'techne', fromActivityId: 'old', to: 'kalon', label: 'Another question'});
@@ -284,5 +290,7 @@ test('withdraw releases questions from the current activity only, without parkin
     assert.equal(f.status(task.activityId), 'completed');
     assert.equal(f.requests.length, 3);
     assert.deepEqual(f.board.owed('s', 'kalon').map(ask => ask.fromActivityId), ['old']);
+    assert.ok(said(f.requests[2]!, /Withdrew 1 .*No message sent/));
+    assert.ok(said(f.requests[2]!, /Nothing to withdraw.*No message sent/));
   } finally {await f.cleanup();}
 });

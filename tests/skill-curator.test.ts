@@ -11,8 +11,7 @@ import {skillsFor, type EnsembleSources} from '../src/commands/ensemble-model.js
 import {synopsisBlock} from '../src/context/synopsis.js';
 import {projectDataDir} from '../src/config/project-data.js';
 import {PermissionEngine} from '../src/permissions/engine.js';
-import {ensureUserSkillsSeeded, Resources} from '../src/resources/manager.js';
-import {archiveSkillFile} from '../src/resources/skill-archive.js';
+import {Resources} from '../src/resources/manager.js';
 import {ARCHIVE_ACTIVE_DAYS, STALE_ACTIVE_DAYS, SkillCurator, type SkillRestored} from '../src/resources/skill-curator.js';
 import {SkillUsage, dayOf} from '../src/resources/skill-usage.js';
 import {Tools} from '../src/tools/tools.js';
@@ -180,29 +179,7 @@ test('the prompt names the archive in one line only when something is archived, 
   } finally {await f.done();}
 });
 
-test('seeding skips built-in skills whose archived copy exists, and a shipped skill stays archived across reloads', async () => {
-  const f = await world();
-  try {
-    const builtin = join(f.root, 'builtin');
-    await mkdir(join(builtin, 'techne', 'eng'), {recursive: true});
-    await writeFile(join(builtin, 'techne', 'eng', 'shipped.md'), skillText('shipped'));
-    await writeFile(join(builtin, 'techne', 'eng', 'other.md'), skillText('other'));
-    await ensureUserSkillsSeeded(f.userRoot, builtin);
-    const seeded = join(f.userRoot, 'techne', 'eng', 'shipped.md');
-    assert.ok(existsSync(seeded));
-    await archiveSkillFile(f.userRoot, await realpath(seeded));
-    assert.ok(!existsSync(seeded));
-    await ensureUserSkillsSeeded(f.userRoot, builtin);
-    assert.ok(!existsSync(seeded), 'seeding must not bring an archived built-in back');
-    assert.ok(existsSync(join(f.userRoot, 'techne', 'eng', 'other.md')));
-    // With a never-deleted archive but a missing one, seeding still fills in the gap.
-    await rm(join(f.userRoot, 'techne', 'eng', 'other.md'));
-    await ensureUserSkillsSeeded(f.userRoot, builtin);
-    assert.ok(existsSync(join(f.userRoot, 'techne', 'eng', 'other.md')));
-  } finally {await f.done();}
-});
-
-test('the shipped skills archive through their seeded copy and no reload brings them back', async () => {
+test('package skills never age into the user archive; an archived customization stays recoverable', async () => {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'logox-skill-curator-ship-')));
   try {
     const home = join(root, 'home'), cwd = join(root, 'proj');
@@ -210,19 +187,24 @@ test('the shipped skills archive through their seeded copy and no reload brings 
     await mkdir(join(home, '.logox', 'skills'), {recursive: true});
     const resources = new Resources(cwd, {home});
     await resources.reload();
-    assert.ok(resources.snapshot().skills.some(skill => skill.name === 'browser-screenshot'), 'the shipped skill is seeded and loaded');
+    assert.ok(resources.snapshot().skills.some(skill => skill.name === 'browser-screenshot'), 'the shipped skill is loaded');
     const usage = new SkillUsage({home, cwd, dataDir: projectDataDir(cwd, home), resources, now: () => NOON});
     const curator = resources.curator = new SkillCurator({usage, resources, now: () => NOON});
     await writeFile(join(home, '.logox', 'skills', '.usage.json'), JSON.stringify({version: 1, activeDays: [LONG_AGO, ...activeDays(40)], skills: {}, seen: {'browser-screenshot': LONG_AGO}, archive: {}}) + '\n');
     const run = await curator.run();
-    assert.ok(run.archived.includes('browser-screenshot'));
-    assert.ok(!resources.snapshot().skills.some(skill => skill.name === 'browser-screenshot'));
-    await resources.reload();
-    assert.ok(!resources.snapshot().skills.some(skill => skill.name === 'browser-screenshot'), 'neither the seeded copy nor the shipped root loads it');
-    assert.ok(resources.snapshot().archivedSkills.some(skill => skill.name === 'browser-screenshot'));
-    await curator.restore('browser-screenshot');
-    await resources.reload();
-    assert.ok(resources.snapshot().skills.some(skill => skill.name === 'browser-screenshot'));
+    assert.ok(!run.archived.includes('browser-screenshot'));
+    await assert.rejects(curator.archive('browser-screenshot'), /outside/);
+    const user = join(home, '.logox', 'skills', 'public');
+    await mkdir(user, {recursive: true});
+    const file = join(user, 'browser-screenshot.md');
+    await writeFile(file, skillText('browser-screenshot'));
+    const current = async () => (await resources.reload()).skills.find(item => item.name === 'browser-screenshot');
+    assert.equal((await current())?.source, 'user');
+    await curator.archive('browser-screenshot');
+    assert.equal(await current(), undefined);
+    assert.equal((await curator.restore('browser-screenshot')).source, 'user');
+    assert.equal((await current())?.source, 'user');
+    assert.equal(await readFile(file, 'utf8'), skillText('browser-screenshot'));
   } finally {await rm(root, {recursive: true, force: true});}
 });
 

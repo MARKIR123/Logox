@@ -97,7 +97,26 @@ test('permissions page: Esc with a draft closes without ever sending an action',
   await view.close();
 });
 
-test('an inline confirmation captures keys: y confirms, anything else cancels, Esc does not close the page', async () => {
+test('reference sheets compare complete groups on wide terminals, stack on compact terminals, and scroll with WASD', async () => {
+  const rows = ['First', 'Second', 'Third', 'Fourth'].flatMap((title, i) => [row.heading(title),
+    ...Array.from({length: 6}, (_, n) => row.field('Action ' + i + '-' + n, 'A short description')), row.blank()]);
+  for (const width of [213, 84, 38]) {
+    const tab = {id: 'models', title: 'Models', ...tabContent(rows)};
+    const view = await mount(<TabbedPage title="Models" tabs={[tab]} initialTab="models" width={width} height={18} onClose={() => {}}/>, width, 18);
+    try {
+      assert.equal(view.output.lines[0]!.trimEnd().endsWith('×'), true);
+      assert.equal(view.output.lines[2]!.includes('Third'), width === 213);
+      assert.equal(view.output.lines.filter(line => line.includes('│')).length, width === 213 ? 15 : 0);
+      if (width < 100) {
+        await view.press('s'); assert.doesNotMatch(view.frame(), /First/);
+        await view.press('w'); assert.match(view.frame(), /First/);
+        await view.press('\x1b[F'); assert.match(view.frame(), /Action 3-5/);
+      }
+    } finally {await view.close();}
+  }
+});
+
+test('a provider confirmation captures keys: y confirms, n and Esc cancel without closing the page', async () => {
   const tabs: CommandTab[] = [{id: 'providers', title: 'Providers', lines: ['x']}];
   const actions: string[] = []; let closed = 0;
   const view = await mount(<TabbedPage title="Providers" tabs={tabs} initialTab="providers" width={70} height={12}

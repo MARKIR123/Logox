@@ -24,7 +24,7 @@ export function askWaitsForAsker(activities: readonly Activity[], sessionId: str
   return false;
 }
 
-/** An open question from one actor to another: `SendMessage` with `type: 'ask'`. */
+/** A delivered work dependency. A direct opinion is complete in its tool result. */
 export interface Ask {
   readonly id: string;
   readonly sessionId: string;
@@ -49,12 +49,16 @@ export class AskBoard {
   }
 
   /** `responder` sent a final reply to `asker`. */
-  answer(sessionId: string, responder: string, asker: string): void {
+  answer(sessionId: string, responder: string, asker: string): number {
+    const before = this.asks.length;
     this.asks = this.asks.filter(ask => !(ask.sessionId === sessionId && ask.to === responder && ask.from === asker));
+    return before - this.asks.length;
   }
 
-  withdraw(activityId: string, recipient: string): void {
+  withdraw(activityId: string, recipient: string): number {
+    const before = this.asks.length;
     this.asks = this.asks.filter(ask => !(ask.fromActivityId === activityId && ask.to === recipient));
+    return before - this.asks.length;
   }
 
   /** Questions this actor still has to answer. */

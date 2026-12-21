@@ -1,5 +1,5 @@
 /**
- * Pure layout and reducer for `/anamnesis`: four tabs (`Overview`, `Memory`, `Skills`, `Controls`), rounded-corner group cards for Overview,
+ * Pure layout and reducer for `/anamnesis`: four tabs (`Overview`, `Memory`, `Skills`, `Controls`), unboxed label/value sections for Overview,
  * rounded-corner item cards for Memory and learned Skills (with unread Anamnesis border + `NEW!`, accent border + `❯` on selection),
  * full-text detail view on open, external edit (`e`), delete/archive with inline confirmation (`d`), and promote/demote (`p`).
  * Drawing and mouse hit-testing come from this one plan.
@@ -14,7 +14,7 @@ import {panePadding, panelRows} from '../components/panel-frame.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
 import {clipLine, displayWidth as stringWidth, safeText, wrapCells} from '../terminal/text.js';
 import {tabRow, tabRowLights} from '../components/tab-row.js';
-import {CARD_HEIGHT, roundedCard, roundedGroupCard, type GroupCardRow} from './card-frame.js';
+import {CARD_HEIGHT, groupSection, roundedCard, type GroupCardRow} from './card-frame.js';
 import type {Seg} from './settings-layout.js';
 import {selectionLook} from '../appearance/selection.js';
 
@@ -487,7 +487,7 @@ export function anamnesisLayout(input: {
       rows.push([padSeg(), ...line]);
     }
   } else if (tab === 'overview') {
-    // Build all 4 rounded group cards vertically and track which virtual row holds each interactive target.
+    // Build all 4 unboxed sections vertically (title row, entries, blank row) and track which virtual row holds each interactive target.
     interface VirtualOverviewRow {readonly segs: Seg[]; readonly target?: OverviewTarget; readonly targetIndex?: number}
     const virtualRows: VirtualOverviewRow[] = [];
     const targetRowPositions: number[] = [];
@@ -537,7 +537,7 @@ export function anamnesisLayout(input: {
           hovered: Boolean(entry.target) && vRow === hoveredVirtualRow,
         };
       });
-      const drawn = roundedGroupCard({width: columns, title: card.title, rows: groupRows, hoverColor});
+      const drawn = groupSection({width: columns, title: card.title, rows: groupRows, hoverColor});
       drawn.forEach((segs, rowOffset) => {
         const entryIdx = rowOffset - 1;
         const entry = entryIdx >= 0 && entryIdx < card.entries.length ? card.entries[entryIdx] : undefined;

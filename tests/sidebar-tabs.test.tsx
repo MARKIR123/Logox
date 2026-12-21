@@ -179,7 +179,7 @@ test('the + menu lists every page with its icon and name, ✓ on open tabs, ❯ 
 });
 
 test('Plan shows one act with its own tasks and progress, a fixed pager, Programme and an empty state', () => {
-  const empty = planModel({acts: [], stageAct: -1, name: id => id}, 36);
+  const empty = planModel({act: undefined, count: 0, name: id => id}, 36);
   assert.match(text(empty.head[0]!), /^No plan yet +⛶$/);
   assert.equal(empty.items.length, 0);
   assert.equal(empty.headAction?.id, PLAN_PROGRAMME_ID);
@@ -192,8 +192,7 @@ test('Plan shows one act with its own tasks and progress, a fixed pager, Program
   assert.deepEqual(stepListMouse(empty, emptyListView, 8, {x: 35, y: 0, action: 'press'}).effects, [{kind: 'focus'}, {kind: 'open', id: PLAN_PROGRAMME_ID}]);
 
   // Two-act plan with running task, duration, after prerequisite, fork, workers and failed count.
-  const input: Parameters<typeof planModel>[0] = {
-    stageAct: 1,
+  const input: {name: (id: string) => string; acts: NonNullable<Parameters<typeof planModel>[0]['act']>[]} = {
     name: id => ({logox: 'Logox', kalon: 'Kalon', techne: 'Techne', aletheia: 'Aletheia'}[id] ?? id),
     acts: [
       {index: 0, title: 'Pelican', status: 'done', progress: {done: 2, failed: 0, interrupted: 0, total: 2}, open: false, tasks: [
@@ -209,7 +208,7 @@ test('Plan shows one act with its own tasks and progress, a fixed pager, Program
       ]},
     ],
   };
-  const model = planModel(input, 40);
+  const model = planModel({act: input.acts[1], count: 2, name: input.name}, 40);
   assert.match(text(model.head[0]!), /^Pelican +⛶$/);
   assert.match(text(model.head[1]!), /‹ Act 2 of 2 ›  running +━+─+ 1\/3$/);
   assert.deepEqual(model.items.map(item => item.id), ['2', '2.1', '2.2', '2.3'].map(id => PLAN_TASK_PREFIX + id));
@@ -218,7 +217,7 @@ test('Plan shows one act with its own tasks and progress, a fixed pager, Program
   assert.match(allText, /Techne · ◦2/);
   assert.match(allText, /Kalon · after Pedal loop · ⑂/);
   assert.match(allText, /● Final check +running/);
-  const first = planModel({...input, stageAct: 0}, 40);
+  const first = planModel({act: input.acts[0], count: 2, name: input.name}, 40);
   const painted = paintList(first, {scroll: 0, selected: 0}, 42, 12, true);
   assert.ok(painted.every(line => line.every(seg => seg.bg === undefined)));
   assert.match(text(painted[1]!), /Act 1 of 2.*2\/2$/);
@@ -234,8 +233,8 @@ test('Plan shows one act with its own tasks and progress, a fixed pager, Program
   assert.deepEqual(click(4), [{kind: 'focus'}, {kind: 'open', id: PLAN_ACT_PREFIX + '1'}]);
   assert.deepEqual(click(text(model.head[1]!).indexOf('›')), [{kind: 'focus'}]);
   assert.deepEqual(stepListKey(model, emptyListView, 7, {right: true}).effects, []);
-  assert.equal(planModel({...input, stageAct: -1}, 40).pager?.index, 1);
-  const single = planModel({...input, acts: input.acts.slice(0, 1)}, 32);
+  assert.equal(planModel({act: input.acts.at(-1), count: 2, name: input.name}, 40).pager?.index, 1);
+  const single = planModel({act: input.acts[0], count: 1, name: input.name}, 32);
   assert.doesNotMatch(text(single.head[1]!), /‹|›|of 1/);
 });
 
@@ -561,6 +560,54 @@ test('/sidebar validates its arguments, is in the command catalog and the help, 
     const icon = rig.output.lines[0]!.lastIndexOf(TOGGLE_ICON);
     await rig.click(icon, 0);
     await waitFor(() => rig.screen(), screen => !/No team activity yet/.test(screen), {label: 'the overlay closes by its toggle'});
+  } finally {if (rig) await unmount(rig); await f.close();}
+});
+
+test('Plan recovers an earlier root’s three goals, not eighteen worker steps; expand, inspect and return', {timeout: 40000}, async () => {
+  const f = await fixture(); let rig!: Rig;
+  try {
+    const app = await f.open(), root = 'growth', now = Date.now();
+    app.store.activities.create({sessionId: app.sessionId, stage: '', detail: '', activityId: root, ownerId: 'logox', kind: 'director', title: 'Research',
+      status: 'completed', stopReason: 'completed', rootActivityId: root, inputKind: 'human', startedAt: now - 1000, finishedAt: now + 1000});
+    const goals = ['Check evidence', 'Compare handoffs', 'Publish findings'];
+    assert.ok((await app.plans.apply([{op: 'create', title: 'Team Growth 01', nodes: goals.map(title => ({title}))}], 'logox', {root})).ok);
+    for (const id of ['1', '2', '3']) assert.ok((await app.plans.apply([{op: 'accept', id, evidence: ['Reviewed']}], 'logox')).ok);
+    assert.ok((await app.plans.apply([{op: 'close'}], 'logox')).ok);
+    let n = 0;
+    for (const size of [12, 4, 2]) {
+      const jobs = Array.from({length: size}, () => ({id: 'L' + ++n, title: 'Sample ' + n, state: 'done', elapsedMs: 100, calls: [], route: 'read',
+        model: 'mock/reader', stopReason: 'completed', summary: 'Read sample ' + n}));
+      app.store.message(app.sessionId, 'logox', 'assistant', '', {activityId: root, kind: 'tool',
+        step: {title: 'Automa', state: 'completed', elapsedMs: 0, swarm: {name: 'experiment', jobs}}} as never);
+    }
+    assert.ok((await app.plans.apply([{op: 'create', title: 'Other plan', nodes: [{title: 'Different first node'}]}], 'logox', {root: 'another'})).ok);
+    rig = await mount(app, 120, 36);
+    await waitFor(() => rig.screen(), screen => screen.includes('Ready when you are.'), {label: 'mounted'});
+    await submit(rig, '/sidebar plan');
+    const side = () => rig.output.lines.map(line => line.slice(rig.sidebarX)).join('\n');
+    await waitFor(side, s => s.includes('Act 1'), {label: 'act selected'});
+    assert.match(side(), /Team Growth 01/);
+    assert.match(side(), /3\/3/);
+    for (const goal of goals) assert.ok(side().includes(goal));
+    assert.doesNotMatch(side(), /18\/18|Sample 1|Different first node/);
+    const node = rig.find('Compare handoffs', rig.sidebarX);
+    await rig.click(node.x, node.y);
+    await waitFor(() => app.surfaces.getSnapshot(), s => s?.kind === 'page' && s.title === 'Plan node · Compare handoffs');
+    await rig.send('\x1b');
+    await waitFor(() => app.surfaces.getSnapshot(), s => s === null);
+    const group = rig.find('18 workers', rig.sidebarX);
+    await rig.click(group.x, group.y);
+    await waitFor(side, s => s.includes('Sample 1'));
+    await rig.send('\r');
+    await waitFor(side, s => !s.includes('Sample 1'));
+    await rig.send('\r');
+    await waitFor(side, s => s.includes('Sample 1'));
+    await rig.send('\x1b[F');
+    await waitFor(side, s => s.includes('Sample 18'));
+    await rig.send('\r');
+    await waitFor(() => app.surfaces.getSnapshot(), s => s?.kind === 'page' && s.tabs.some(t => t.lines.join(' ').includes('Read sample 18')));
+    await rig.send('\x1b');
+    await waitFor(side, s => s.includes('Sample 18'));
   } finally {if (rig) await unmount(rig); await f.close();}
 });
 

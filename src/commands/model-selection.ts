@@ -371,7 +371,7 @@ export function createModelSelection(deps: ModelSelectionDeps) {
     receipt('Current model: ' + resolved.provider + '/' + resolved.model + impact(), 'status', undefined, source);
   };
   /** Completion data for the command line: providers, actors and every model id seen so far. */
-  const completionContext = (): CommandContext => {
+  const completionContext = (actorId: string = DIRECTOR_ID): CommandContext => {
     const knownPresets: Record<string, string[]> = {
       openai: ['gpt-4o', 'gpt-4o-mini', 'o1', 'o3-mini', 'gpt-4-turbo'],
       antigravity: ['gemini-3.8-flash', 'claude-sonnet-4-6', 'gemini-3.7-flash', 'claude-opus-4-6', 'gemini-3.1-pro-high', 'gpt-oss-120b-medium'],
@@ -379,7 +379,7 @@ export function createModelSelection(deps: ModelSelectionDeps) {
       anthropic: ['claude-sonnet-4-6', 'claude-opus-4-6', 'claude-haiku-4-5'],
     };
     const providerModels = modelCandidates.get(settings.provider) ?? knownPresets[settings.provider] ?? [];
-    return {providers: registry.names(), loginProviders: registry.loginNames(), customCommands: resources.snapshot().commands,
+    return {providers: registry.names(), loginProviders: registry.loginNames(), customCommands: resources.commandsFor({actorId, skills: actors.find(actorId)?.skills ?? []}),
       actors: actors.list().map(actor => actor.id),
       actorDetails: actors.list().map(actor => ({id: actor.id, name: actor.name, title: actor.title})),
       models: [...new Set([settings.model, ...providerModels,

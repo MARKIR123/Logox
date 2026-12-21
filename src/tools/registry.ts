@@ -24,6 +24,7 @@ export class ToolRegistry {
   private readonly registrations = new Map<string, ResolvedTool>();
   private readonly userOverrides = new Map<string, UserToolConfig>();
   private readonly categories: ReadonlyMap<string, string>;
+  categoryDescription(category: string): string | undefined {return this.categories.get(category);}
   constructor(readonly projectDir: string, readonly userHomeDir = homedir(),
     toolsDirectory = defaultToolsDirectory(), private readonly script: boolean | (() => boolean) = false) {
     this.categories = readToolCategories(toolsDirectory);

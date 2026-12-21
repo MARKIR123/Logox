@@ -19,7 +19,7 @@ export function screenHeights({loginState, loginFolded, surface, screenRows, inp
         screenRows,
         loginState.phase === 'wizard'
           ? loginFolded ? Math.min(4, screenRows) : Math.max(1, Math.min(24, screenRows - 2))
-          : 8,
+          : loginState.phase === 'accounts' ? Math.min(18, Math.max(10, (loginState.accounts?.items.length ?? 0) + 9)) : 8,
       )
     : 0;
   const sessions = surface?.kind === 'picker' && surface.layout === 'sessions';

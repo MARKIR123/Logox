@@ -24,7 +24,8 @@ export interface Marker {
 }
 
 /** The rest of a paragraph: every following line up to the next blank line. */
-const REST = '[^\\n]*(?:\\n(?![ \\t]*\\n)[^\\n]*)*';
+// `\x20`, not a literal space: `tolerant` widens every literal space, which would break this character class and let a marker swallow the next paragraph.
+const REST = '[^\\n]*(?:\\n(?![\\x20\\t]*\\n)[^\\n]*)*';
 
 /** Every literal space of a pattern accepts any run of spaces and tabs, so reflowed echoes still match (the hint keeps only its first word for the same reason). */
 const tolerant = (markers: readonly Marker[]): Marker[] =>
@@ -43,8 +44,8 @@ export const MARKERS: readonly Marker[] = tolerant([
   {source: 'src/context/images.ts:imageReference', hint: '[image: ', pattern: /\[image: [^\]\n]*\]/g},
   {source: 'src/prompts/runtime/director.ts:RUNTIME_RECORD_LABELS', hint: '[Runtime record of this activity:',
     pattern: new RegExp('\\[Runtime record of this activity: [^\\]\\n]*\\]' + REST, 'g')},
-  {source: 'src/prompts/runtime/interruption.ts:USER_INTERRUPT_MARKER, directorStopMarker', hint: '[',
-    pattern: new RegExp('\\[(?:Interrupted by user|Stopped by Director)\\]\\n' + REST, 'g')},
+  {source: 'src/prompts/runtime/interruption.ts:USER_INTERRUPT_MARKER, directorStopMarker, MODEL_FAILURE_MARKER', hint: '[',
+    pattern: new RegExp('\\[(?:Interrupted by user|Stopped by Director|Reply cut off by a model failure)\\]\\n' + REST, 'g')},
   {source: 'src/prompts/runtime/interruption.ts:USER_STEER_NOTICE', hint: '[The user sent this while you were working', pattern: new RegExp(escapeRegex(USER_STEER_NOTICE), 'g')},
   {source: 'src/tools/orchestration/ActorTool/prompt.ts:dispatchedResult', hint: 'Dispatched to ',
     pattern: new RegExp('^Dispatched to [^\\n]* \\(Batch [^)\\n]*\\):' + REST, 'gm')},

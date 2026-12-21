@@ -1,6 +1,6 @@
 import {createHash} from 'node:crypto';
 import {z} from 'zod';
-import type {UsageRecord} from '../context/budget.js';
+import {estimateText, type UsageRecord} from '../context/budget.js';
 import {costOf} from '../context/cost.js';
 import type {HistoryEntry, TaskCheckpoint} from '../store/journal.js';
 import {programRunSchema, type ProgramVerificationFact, type SettledProgramRun} from '../store/program-usage.js';
@@ -12,8 +12,8 @@ import type {SystemEvent} from './system-events.js';
 import {
   LATENCY_HISTOGRAM_BOUNDS_V1 as bounds, programAssetId, skillAssetId, toolAssetId,
   type ActorTelemetryV1, type AssetRefCountV1, type LatencyHistogramV1, type ProgramTelemetryV1,
-  type ProgramVerificationV1, type SkillTelemetryV1, type TelemetryDailyPointV1, type TelemetrySummaryV1, type TelemetryWindowV1,
-  type ToolTelemetryV1, type UsageSummaryV1,
+  type CapabilityDayV1, type ProgramVerificationV1, type SkillTelemetryV1, type TelemetryDailyPointV1, type TelemetrySummaryV1, type TelemetryWindowV1,
+  type ToolTelemetryV1, type ToolDayV1, type ToolTraceV1, type UsageSummaryV1,
 } from './workbench-contracts.js';
 
 type Mutable<T> = {-readonly [K in keyof T]: T[K]};
@@ -43,12 +43,19 @@ const actorStats = z.object({
   offloads: count.optional(), rapidSameFileRereads: count.optional(), undoCount: count.optional(), userInterrupts: count.optional(),
   prosocheInterventions: count.optional(), reworkCount: count.optional(),
 });
+const recentLimit = 6;
+const trace = z.object({
+  time: count, outcome: outcomes.keyof(), child: z.boolean(), worker: z.boolean().optional(),
+  elapsedMs: count.optional(), resultTokens: count.optional(), callId: z.string().max(256).optional(), activityId: z.string().max(256).optional(),
+});
+const toolStats = z.object({topLevelNonScriptCalls: count, scriptSubCalls: count, outcomes, latency: bins,
+  samples: count, total: count, recent: z.array(trace).max(recentLimit)});
 const daySchema = z.object({
   actors: z.record(z.string(), actorStats),
-  tools: z.record(z.string(), z.object({name: z.string(), topLevelNonScriptCalls: count, scriptSubCalls: count, outcomes,
-    latency: bins, byActor: counts, subByActor: counts})),
+  tools: z.record(z.string(), z.record(z.string(), toolStats)),
   programs: z.record(z.string(), z.object({name: z.string(), revision: z.string(), stats: programCounts, byActor: counts, latency: bins})),
-  skills: z.record(z.string(), z.object({name: z.string(), scope: z.enum(['user', 'project']), activations: count, lastUsed: count, byActor: counts})),
+  skills: z.record(z.string(), z.object({name: z.string(), scope: z.enum(['built-in', 'user', 'project']), activations: count, lastUsed: count, byActor: counts,
+    unattributed: counts.optional(), byRevision: counts.optional(), unknownRevision: count.optional(), byActorRevision: z.record(z.string(), counts).optional()})),
   dispatchSucceeded: count.optional(), dispatchFailed: count.optional(),
 });
 type Day = z.infer<typeof daySchema>;
@@ -163,10 +170,9 @@ export function usageShard(owner: string, records: readonly UsageRecord[], price
 }
 
 type Result = Pick<Step, 'state' | 'disposition'> & {elapsedMs?: number | undefined; unexecuted?: boolean | undefined};
-function recordCall(day: Day, owner: string, call: ToolCall, result: Result, child: boolean) {
+export function toolCallAssetId(call: ToolCall, child = false): string | undefined {
   const canonical = canonicalToolName(call.name) ?? call.name;
-  const stats = actor(day, owner);
-  if (canonical === 'Script') {stats.scriptBlocks = (stats.scriptBlocks ?? 0) + 1; return;}
+  if (canonical === 'Script') return;
   let assetId = '';
   if (canonical === 'mcp') {
     let args;
@@ -180,16 +186,36 @@ function recordCall(day: Day, owner: string, call: ToolCall, result: Result, chi
     const remote = child && /^([a-z0-9_][\w-]*)\/([a-z0-9_][\w-]*)$/i.exec(canonical);
     assetId = remote ? toolAssetId('mcp', remote[1], remote[2]) : toolAssetId(canonical);
   }
-  const t = day.tools[assetId] ??= {name: assetId.slice(5), topLevelNonScriptCalls: 0, scriptSubCalls: 0, outcomes: emptyOutcomes(),
-    latency: emptyBins(), byActor: {}, subByActor: {}};
-  inc(t.byActor, owner);
-  if (child) {t.scriptSubCalls++; inc(t.subByActor, owner);} else t.topLevelNonScriptCalls++;
+  return assetId;
+}
+
+function recordCall(day: Day, owner: string, call: ToolCall, result: Result, child: boolean,
+  entry: {time?: number | undefined; text?: string | undefined; activityId?: string | undefined}, callId?: string) {
+  const id = toolCallAssetId(call, child);
+  const stats = actor(day, owner);
+  if (!id) {stats.scriptBlocks = (stats.scriptBlocks ?? 0) + 1; return;}
+  const actors = day.tools[id] ??= {};
+  if (!Object.hasOwn(actors, owner)) Object.defineProperty(actors, owner, {enumerable: true, value: {
+    topLevelNonScriptCalls: 0, scriptSubCalls: 0, outcomes: emptyOutcomes(), latency: emptyBins(), samples: 0, total: 0, recent: [],
+  }});
+  const t = actors[owner]!;
+  if (child) t.scriptSubCalls++; else t.topLevelNonScriptCalls++;
   if (result.state === 'running' || result.state === 'queued' || result.state === 'waiting') return;
   const d = result.disposition;
   const key = d === 'denied' || d === 'skipped' || d === 'timeout' ? d : result.unexecuted || result.state === 'cancelled' ? 'unexecuted'
     : result.state === 'failed' || d === 'error' ? 'failed' : 'succeeded';
   t.outcomes[key]++;
   if (result.elapsedMs !== undefined && key !== 'unexecuted' && key !== 'skipped') sample(t.latency, result.elapsedMs);
+  // Child receipts are previews, not text sent to the model. Never apportion a Script's output among them.
+  const tokens = !child && entry.text !== undefined && (key === 'succeeded' || key === 'failed' || key === 'timeout')
+    ? estimateText(entry.text) : undefined;
+  if (tokens !== undefined) {t.samples++; t.total += tokens;}
+  if (entry.time === undefined) return;
+  t.recent.unshift({time: entry.time, child, outcome: key,
+    ...(result.elapsedMs !== undefined ? {elapsedMs: result.elapsedMs} : {}), ...(tokens !== undefined ? {resultTokens: tokens} : {}),
+    ...(callId === undefined ? {worker: true} : callId.length <= 256 ? {callId} : {}),
+    ...(entry.activityId && entry.activityId.length <= 256 ? {activityId: entry.activityId} : {})});
+  t.recent.sort((a, b) => b.time - a.time).splice(recentLimit);
 }
 function programs(day: Day, runs: readonly SettledProgramRun[] = []) {
   for (const run of runs) {
@@ -219,10 +245,10 @@ function observe(shard: TelemetryShard, entry: HistoryEntry) {
   if (message?.role !== 'tool') return;
   const call = step?.call ?? {id: message.callId, name: message.name, arguments: ''};
   recordCall(day, ownerId, call, {state: step?.state ?? (message.isError ? 'failed' : 'completed'),
-    disposition: step?.disposition, elapsedMs: step?.elapsedMs, unexecuted: message.unexecuted}, false);
+    disposition: step?.disposition, elapsedMs: step?.elapsedMs, unexecuted: message.unexecuted}, false, entry, message.callId);
   if (!step) return;
   a.toolMs = (a.toolMs ?? 0) + step.elapsedMs;
-  for (const sub of step.script ?? []) recordCall(day, ownerId, sub.call, sub, true);
+  for (const sub of step.script ?? []) recordCall(day, ownerId, sub.call, sub, true, entry, message.callId);
   programs(day, step.programRuns);
   if (canonicalToolName(call.name) === 'Read' && step.state === 'completed' && time !== undefined) {
     let path;
@@ -242,7 +268,7 @@ export function journalShard(entries: Iterable<HistoryEntry>, previous?: Telemet
   return shard;
 }
 export const workerFactSchema = z.object({
-  principal: z.string(), time: count, event: z.string(), state: z.string().optional(), call: toolCallSchema.optional(),
+  principal: z.string(), time: count, event: z.string(), text: z.string().optional(), state: z.string().optional(), call: toolCallSchema.optional(),
   isError: z.boolean().optional(), unexecuted: z.boolean().optional(), disposition: z.enum(['denied', 'error', 'skipped', 'timeout']).optional(),
   elapsedMs: count.optional(), programRuns: z.array(programRunSchema).optional(),
 });
@@ -253,7 +279,7 @@ export function workerShard(entries: Iterable<z.infer<typeof workerFactSchema>>,
     if (!row.call || row.event !== 'tool' && row.event !== 'script-child') continue;
     const day = getDay(shard, row.time);
     recordCall(day, row.principal, row.call, {state: row.isError ? 'failed' : 'completed', disposition: row.disposition,
-      elapsedMs: row.elapsedMs, unexecuted: row.unexecuted}, row.event === 'script-child');
+      elapsedMs: row.elapsedMs, unexecuted: row.unexecuted}, row.event === 'script-child', row);
     programs(day, row.programRuns);
   }
   return shard;
@@ -282,14 +308,28 @@ export function eventShard(rows: readonly SystemEvent[]): TelemetryShard {
   }
   return shard;
 }
-export function skillShards(scope: SkillScope, file: SkillUsageFile, include: (time: number) => boolean = () => true): Map<string, TelemetryShard> {
+function actorVersions(skill: Day['skills'][string], actorId: string) {
+  const versions = skill.byActorRevision ??= {};
+  if (!Object.hasOwn(versions, actorId)) Object.defineProperty(versions, actorId, {value: {}, enumerable: true});
+  return versions[actorId]!;
+}
+
+export function skillShards(storage: SkillScope, file: SkillUsageFile, include: (time: number) => boolean = () => true): Map<string, TelemetryShard> {
   const shards = new Map<string, TelemetryShard>();
   for (const row of Object.values(file.activations)) {
     if (!include(row.time)) continue;
     const shard = shards.get(row.sessionId) ?? blankShard();
     shards.set(row.sessionId, shard);
-    const t = getDay(shard, row.time).skills[skillAssetId(scope, row.name)] ??= {name: row.name, scope, activations: 0, lastUsed: 0, byActor: {}};
+    const scope = row.source ?? storage;
+    const t: Day['skills'][string] = getDay(shard, row.time).skills[skillAssetId(scope, row.name)] ??= {name: row.name, scope, activations: 0, lastUsed: 0, byActor: {}};
     t.activations++;
+    // Both installed and personal skills use the user file. A legacy row alone cannot distinguish them.
+    if (!row.source && storage === 'user') inc(t.unattributed ??= {}, row.actorId ?? '');
+    for (const revision of new Set(row.revisions?.length ? row.revisions : ['unknown'])) {
+      if (revision === 'unknown') t.unknownRevision = (t.unknownRevision ?? 0) + 1;
+      else inc(t.byRevision ??= {}, revision);
+      if (row.actorId) inc(actorVersions(t, row.actorId), revision);
+    }
     t.lastUsed = Math.max(t.lastUsed, row.time);
     if (row.actorId) inc(t.byActor, row.actorId);
   }
@@ -320,16 +360,7 @@ function combine(target: Day, source: Day) {
       else a[key] = (a[key] ?? 0) + stats[key]!;
     }
   }
-  for (const [id, item] of Object.entries(source.tools)) {
-    const t = target.tools[id];
-    if (!t) {target.tools[id] = structuredClone(item); continue;}
-    t.topLevelNonScriptCalls += item.topLevelNonScriptCalls;
-    t.scriptSubCalls += item.scriptSubCalls;
-    plus(t.outcomes, item.outcomes);
-    plus(t.byActor, item.byActor);
-    plus(t.subByActor, item.subByActor);
-    addBins(t.latency, item.latency);
-  }
+
   for (const [id, item] of Object.entries(source.programs)) {
     const p = target.programs[id];
     if (!p) {target.programs[id] = structuredClone(item); continue;}
@@ -343,6 +374,9 @@ function combine(target: Day, source: Day) {
     s.activations += item.activations;
     s.lastUsed = Math.max(s.lastUsed, item.lastUsed);
     plus(s.byActor, item.byActor);
+    if (item.byRevision) plus(s.byRevision ??= {}, item.byRevision);
+    if (item.unknownRevision) s.unknownRevision = (s.unknownRevision ?? 0) + item.unknownRevision;
+    for (const [id, versions] of Object.entries(item.byActorRevision ?? {})) plus(actorVersions(s, id), versions);
   }
 }
 
@@ -411,24 +445,98 @@ export function summarizeDailyActivity(daily: readonly TelemetryDailyPointV1[], 
 }
 
 /** Sub-day queries can supply the rest of the same source reads for the calendar only. */
+type Activity = Map<number, {calls: number; tokens: number; sessions: Set<string>}>;
+function pointFor(series: Activity, index: number, sessionId: string) {
+  let point = series.get(index);
+  if (!point) series.set(index, point = {calls: 0, tokens: 0, sessions: new Set()});
+  point.sessions.add(sessionId);
+  return point;
+}
+function dailyActivity(series?: Activity) {
+  return Array.from(series ?? [], ([day, {calls, tokens, sessions}]) => ({day, calls, tokens, sessions: sessions.size}))
+    .sort((a, b) => a.day - b.day);
+}
+
+// Both views reduce the same actor buckets. Merge sums and sample counts before taking a mean.
+function toolTotals() {
+  return {topLevelNonScriptCalls: 0, scriptSubCalls: 0, outcomes: emptyOutcomes(), latency: emptyBins(),
+    byActor: {} as Record<string, number>, total: 0, samples: 0, daily: new Map<number, Mutable<ToolDayV1>>(), recent: [] as ToolTraceV1[]};
+}
+type ToolTotals = Record<string, ReturnType<typeof toolTotals>>;
+function addTool(tools: ToolTotals, id: string, part: z.infer<typeof toolStats>, actorId: string, sessionId: string, day: number) {
+  const t = tools[id] ??= toolTotals();
+  const calls = part.topLevelNonScriptCalls + part.scriptSubCalls;
+  t.topLevelNonScriptCalls += part.topLevelNonScriptCalls;
+  t.scriptSubCalls += part.scriptSubCalls;
+  inc(t.byActor, actorId, calls);
+  plus(t.outcomes, part.outcomes);
+  addBins(t.latency, part.latency);
+  t.total += part.total;
+  t.samples += part.samples;
+  if (!Number.isFinite(day)) return;
+  const point = t.daily.get(day) ?? {day, calls: 0, samples: 0, failed: 0, timeout: 0};
+  point.calls += calls;
+  point.failed += part.outcomes.failed;
+  point.timeout += part.outcomes.timeout;
+  point.samples += part.outcomes.succeeded + part.outcomes.failed + part.outcomes.timeout;
+  t.daily.set(day, point);
+  for (const trace of part.recent) t.recent.push({...trace, actorId, sessionId});
+  t.recent.sort((a, b) => b.time - a.time).splice(recentLimit);
+}
+function finishTools(totals: ToolTotals) {
+  const tools: Record<string, ToolTelemetryV1> = {};
+  for (const [assetId, {latency, total, samples, daily, ...item}] of Object.entries(totals)) {
+    tools[assetId] = {assetId, name: assetId.slice(5), ...item, latency: histogram(latency),
+      daily: [...daily.values()].sort((a, b) => a.day - b.day), resultTokens: {total, samples, ...(samples ? {mean: total / samples} : {})}};
+  }
+  return tools;
+}
+
+function capabilityDay(rows: Map<string, Mutable<CapabilityDayV1>>, day: number, part: Day, missing: Set<string>) {
+  function add(assetId: string, actorId: string, count: number, errors = 0, revisions?: Record<string, number>) {
+    if (!count) return;
+    const key = JSON.stringify([day, assetId, actorId]);
+    const item = rows.get(key) ?? {day, assetId, ...(actorId ? {actorId} : {}), count: 0, errors: 0};
+    item.count += count;
+    item.errors += errors;
+    if (revisions) {
+      const counts = {...item.revisions};
+      for (const [revision, n] of Object.entries(revisions)) inc(counts, revision, n);
+      item.revisions = counts;
+    }
+    rows.set(key, item);
+  }
+  for (const [id, actors] of Object.entries(part.tools)) for (const [owner, tool] of Object.entries(actors)) {
+    add(id, owner, tool.topLevelNonScriptCalls + tool.scriptSubCalls, tool.outcomes.failed + tool.outcomes.timeout);
+  }
+  for (const [id, skill] of Object.entries(part.skills)) {
+    let anonymous = skill.activations;
+    if (skill.unattributed) missing.add('skills.source');
+    for (const [owner, count] of Object.entries(skill.byActor)) {
+      anonymous -= count;
+      const unknown = skill.unattributed?.[owner] ?? 0;
+      add(id, owner, count - unknown, 0, unknown ? undefined : skill.byActorRevision?.[owner]);
+    }
+    if (anonymous) {
+      missing.add('skills.byActor');
+      add(id, '', anonymous - (skill.unattributed?.[''] ?? 0));
+    }
+  }
+}
+
 export function aggregateTelemetry(sessions: readonly SessionShards[], query: TelemetryQuery,
   facts: readonly ProgramVerificationFact[] = [], sessionsStaleOrPending = 0,
   calendarOnly: readonly SessionShards[] = []): TelemetrySummaryV1 {
   const window = query.window ?? {label: 'session'};
   const {from, to} = telemetryRange(window, query.now);
+  const capabilityDays = new Map<string, Mutable<CapabilityDayV1>>();
+  const today = dayOf(query.now);
   const day = blankDay(), included = new Set<string>(), missing = new Set<string>();
   const programSessions = new Map<string, Set<string>>();
-  const activity = new Map<number, {calls: number; tokens: number; sessions: Set<string>}>();
-  const addActivity = (sessionId: string, index: number, part: Day) => {
-    let point = activity.get(index);
-    if (!point) {
-      point = {calls: 0, tokens: 0, sessions: new Set()};
-      activity.set(index, point);
-    }
-    point.sessions.add(sessionId);
-    for (const tool of Object.values(part.tools)) point.calls += tool.topLevelNonScriptCalls + tool.scriptSubCalls;
-    for (const {usage} of Object.values(part.actors)) if (usage) point.tokens += usage.inputTokens + usage.outputTokens;
-  };
+  const skillSessions = new Map<string, Set<string>>();
+  const repeats = new Map<string, Record<string, number>>();
+  const activity: Activity = new Map(), actorDays = new Map<string, Activity>();
+  const teamTools: ToolTotals = {}, actorTools = new Map<string, ToolTotals>();
   for (const [batch, onlyDays] of [[sessions, false], [calendarOnly, true]] as const) for (const {sessionId, sources, missingFields} of batch) {
     if (window.label === 'session' && sessionId !== query.sessionId) continue;
     for (const field of missingFields ?? []) missing.add(field);
@@ -440,11 +548,40 @@ export function aggregateTelemetry(sessions: readonly SessionShards[], query: Te
         // A session can contribute many sources to one day. Only KPI totals use the window.
         const index = Number(stamp);
         if (!Number.isSafeInteger(index)) {missing.add('time'); continue;}
-        addActivity(sessionId, index, part);
+        if (window.label === '7d' && index >= today - 97 && index <= today) capabilityDay(capabilityDays, index, part, missing);
+        const point = pointFor(activity, index, sessionId);
+        for (const actors of Object.values(part.tools)) for (const t of Object.values(actors)) point.calls += t.topLevelNonScriptCalls + t.scriptSubCalls;
+        for (const {usage} of Object.values(part.actors)) if (usage) point.tokens += usage.inputTokens + usage.outputTokens;
         if (onlyDays || index < dayOf(from) || index > dayOf(to)) continue;
       }
       included.add(sessionId);
       combine(day, part);
+      const index = Number(stamp);
+      if (Number.isFinite(index)) for (const [owner, {usage}] of Object.entries(part.actors)) {
+        if (!actorDays.has(owner)) actorDays.set(owner, new Map());
+        const point = pointFor(actorDays.get(owner)!, index, sessionId);
+        if (usage) point.tokens += usage.inputTokens + usage.outputTokens;
+      }
+      for (const [id, owners] of Object.entries(part.tools)) for (const [owner, tool] of Object.entries(owners)) {
+        if (!actorTools.has(owner)) actorTools.set(owner, {});
+        addTool(teamTools, id, tool, owner, sessionId, index);
+        addTool(actorTools.get(owner)!, id, tool, owner, sessionId, index);
+        const point = actorDays.get(owner)?.get(index);
+        if (point) point.calls += tool.topLevelNonScriptCalls + tool.scriptSubCalls;
+      }
+      // Use the actual (actor, revision) pair. Separate byActor and byRevision totals cannot establish reuse.
+      for (const [id, skill] of Object.entries(part.skills)) {
+        for (const [owner, versions] of Object.entries(skill.byActorRevision ?? {})) for (const revision of Object.keys(versions)) {
+          if (revision === 'unknown') continue;
+          const key = JSON.stringify([id, revision, owner]);
+          const seen = skillSessions.get(key) ?? new Set<string>();
+          skillSessions.set(key, seen);
+          if (seen.add(sessionId).size < 2) continue;
+          const counts = repeats.get(id) ?? Object.create(null);
+          counts[owner] = Math.max(counts[owner] ?? 0, seen.size);
+          repeats.set(id, counts);
+        }
+      }
       for (const [key, p] of Object.entries(part.programs)) {
         for (const id of [key, p.name]) {
           const set = programSessions.get(id) ?? new Set<string>();
@@ -454,13 +591,12 @@ export function aggregateTelemetry(sessions: readonly SessionShards[], query: Te
       }
     }
   }
-  const tools: Record<string, ToolTelemetryV1> = {}, skills: Record<string, SkillTelemetryV1> = {};
+  const tools = finishTools(teamTools), skills: Record<string, SkillTelemetryV1> = {};
   const programs = programAssets(day, programSessions, facts, query);
   let totalTopLevelNonScriptCalls = 0, totalScriptSubCalls = 0;
-  for (const [assetId, {subByActor, latency, ...item}] of Object.entries(day.tools)) {
+  for (const item of Object.values(tools)) {
     totalTopLevelNonScriptCalls += item.topLevelNonScriptCalls;
     totalScriptSubCalls += item.scriptSubCalls;
-    tools[assetId] = {assetId, ...item, latency: histogram(latency)};
   }
   for (const info of query.skills ?? []) {
     const assetId = skillAssetId(info.scope, info.name);
@@ -468,9 +604,12 @@ export function aggregateTelemetry(sessions: readonly SessionShards[], query: Te
     skills[assetId] = {assetId, name, scope, visibleActors: [...visibleActors], stale,
       ...(triggerScope ? {triggerScope} : {}), ...(provenance ? {provenance: {...provenance}} : {})};
   }
-  for (const [assetId, {name, scope, byActor, activations, lastUsed}] of Object.entries(day.skills)) {
+  for (const [assetId, {name, scope, byActor, byRevision, unknownRevision, byActorRevision, activations, lastUsed}] of Object.entries(day.skills)) {
+    const repeatSessions = repeats.get(assetId);
     skills[assetId] = {visibleActors: [], stale: false, ...skills[assetId], assetId, name, scope, activations,
-      lastUsedAt: new Date(lastUsed).toISOString(), ...(Object.keys(byActor).length ? {byActor} : {})};
+      ...(repeatSessions ? {repeatSessions} : {}), ...(byActorRevision ? {byActorRevision} : {}),
+      ...(unknownRevision ? {unknownRevision} : {}),
+      ...(byRevision ? {byRevision} : {}), lastUsedAt: new Date(lastUsed).toISOString(), ...(Object.keys(byActor).length ? {byActor} : {})};
     if (!Object.keys(byActor).length) missing.add('skills.byActor');
     for (const id of Object.keys(byActor)) actor(day, id);
   }
@@ -484,22 +623,22 @@ export function aggregateTelemetry(sessions: readonly SessionShards[], query: Te
       if (used.reasoningTokens === undefined) missing.add('usage.reasoningTokens');
     } else missing.add('usage');
     if (stats.prosocheInterventions !== undefined) prosoche = (prosoche ?? 0) + stats.prosocheInterventions;
-    const topTools = refs(Object.values(tools), actorId);
+    const personal = finishTools(actorTools.get(actorId) ?? {});
+    const topTools = refs(Object.values(personal), actorId);
     let n = 0, sub = 0;
-    for (const {assetId, count} of topTools) {
-      const map = day.tools[assetId]!.subByActor;
-      n += count;
-      if (Object.hasOwn(map, actorId)) sub += map[actorId]!;
+    for (const item of Object.values(personal)) {
+      n += item.topLevelNonScriptCalls + item.scriptSubCalls;
+      sub += item.scriptSubCalls;
     }
     const result: Mutable<ActorTelemetryV1> = {actorId, scriptBlocks: scriptBlocks ?? 0, usage: finishUsage(used ?? emptyUsage()),
       topLevelNonScriptCalls: n - sub, scriptSubCalls: sub, ...(n ? {scriptCoverageRate: sub / n} : {}),
-      topTools, topPrograms: refs(Object.values(programs), actorId), topSkills: refs(Object.values(skills), actorId)};
+      daily: dailyActivity(actorDays.get(actorId)), tools: personal, topTools, topPrograms: refs(Object.values(programs), actorId), topSkills: refs(Object.values(skills), actorId)};
     for (const key of Object.keys(stats) as (keyof typeof stats)[]) result[key] = stats[key]!;
     actors[actorId] = result;
   }
-  const daily = Array.from(activity, ([day, {calls, tokens, sessions}]) => ({day, calls, tokens, sessions: sessions.size}))
-    .sort((a, b) => a.day - b.day);
-  return immutable<TelemetrySummaryV1>({schemaVersion: 1, generatedAt: new Date(query.now).toISOString(), window: {...window}, daily, actors, assets: {tools, skills, programs},
+  const daily = dailyActivity(activity);
+  return immutable<TelemetrySummaryV1>({schemaVersion: 1, generatedAt: new Date(query.now).toISOString(), window: {...window}, daily, actors,
+    ...(window.label === '7d' ? {capabilityDays: [...capabilityDays.values()]} : {}), assets: {tools, skills, programs},
     coverage: {sessionsIncluded: included.size, sessionsStaleOrPending, missingFields: [...missing].sort()},
     team: {usage: finishUsage(usage), totalTopLevelNonScriptCalls, totalScriptSubCalls,
       ...(prosoche !== undefined ? {prosocheInterventions: prosoche} : {}),

@@ -1,6 +1,7 @@
+import {createHash} from 'node:crypto';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp, mkdir, writeFile, readdir, rm, realpath} from 'node:fs/promises';
+import {mkdtemp, mkdir, readFile, writeFile, readdir, rm, realpath} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {join, sep} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -29,7 +30,7 @@ async function setup(now: () => number = () => NOON) {
   const errors: unknown[] = [];
   const usage = new SkillUsage({home, cwd, dataDir, resources, now, onError: error => errors.push(error)});
   const tools = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home, dataDir});
-  tools.onSkillRead = (path, context) => usage.read(path, context);
+  tools.onSkillRead = (path, context, bytes, skill, complete) => usage.read(path, context, bytes, skill, complete);
   const context = (activityId = 'act', via?: ActorContext['via']): ActorContext => ({sessionId: 's', activityId, ownerId: 'techne', history: [], signal: new AbortController().signal,
     report() {}, say() {}, async record() {}, async ask() {return {status: 'cancelled', reason: 'Unused'};}, async permission() {throw new Error('Unexpected approval');},
     ...(via ? {via} : {})});
@@ -42,6 +43,29 @@ async function setup(now: () => number = () => NOON) {
   return {root, home, cwd, dataDir, usage, tools, read, context, errors, userDir, projectDir,
     async done() {await rm(root, {recursive: true, force: true});}};
 }
+
+test('only a complete delivery from this project qualifies; old revisions without a range remain observations', async () => {
+  const f = await setup();
+  try {
+    const file_path = join(f.projectDir, 'beta.md'), user = join(f.userDir, 'beta.md');
+    const bytes = await readFile(file_path), revision = createHash('sha256').update(bytes).digest('hex');
+    await writeFile(user, bytes);
+    assert.equal((await f.read(user)).isError, false);
+    await f.usage.update('project', state => {
+      state.activations.old = {sessionId: 'old', activityId: 'old', time: NOON, name: 'beta', source: 'project', revisions: [revision]};
+      return state;
+    });
+    const tail = await f.tools.execute({id: 'tail', name: 'Read', arguments: JSON.stringify({file_path, offset: 2})}, f.context());
+    assert.equal(tail.isError, false);
+    assert.deepEqual(await f.usage.projectDeliveries('beta', revision), []);
+    assert.deepEqual(await f.usage.sessionsFor('user', 'beta'), ['s']);
+    assert.deepEqual(await f.usage.sessionsFor('project', 'beta'), ['s']);
+    assert.equal((await f.read(file_path)).isError, false);
+    assert.deepEqual(await f.usage.projectDeliveries('beta', revision), ['s']);
+    assert.equal((await f.usage.usage()).project.beta?.count, 1);
+    assert.deepEqual(f.errors, []);
+  } finally {await f.done();}
+});
 
 test('a successful Read of a skill counts it in the user file; agent.md and other files never count', async () => {
   const f = await setup();
@@ -68,6 +92,37 @@ test('a skill counts once per activity and again in the next one', async () => {
     await f.read(file, f.context('act-2'));
     assert.equal((await f.usage.usage()).user.alpha?.count, 2);
   } finally {await f.done();}
+});
+
+test('Read retains distinct byte revisions in one activation without storing the instructions', async t => {
+  const f = await setup(); t.after(f.done);
+  const path = join(f.userDir, 'alpha.md');
+  const texts = [skillText('alpha'), skillText('alpha') + 'Private body'];
+  for (const text of texts) {
+    await writeFile(path, text);
+    await f.read(path);
+    await f.read(path);
+  }
+  const raw = await readFile(join(f.home, '.logox', 'skills', '.usage.json'), 'utf8');
+  assert.doesNotMatch(raw, /Private body|Steps/);
+  const {activations, skills} = JSON.parse(raw);
+  assert.equal(skills.alpha.count, 1);
+  assert.equal(Object.keys(activations).length, 1);
+  const row = activations[Object.keys(activations)[0]!];
+  assert.equal(row.source, 'user');
+  assert.deepEqual(row.revisions, texts.map(text => createHash('sha256').update(text).digest('hex')));
+});
+
+test('an unverified read cannot borrow a discovered revision; a later verified Read still counts once', async t => {
+  const f = await setup(); t.after(f.done);
+  const path = join(f.userDir, 'alpha.md');
+  f.usage.read(path, f.context());
+  await f.usage.idle();
+  await f.read(path);
+  const raw = await readFile(join(f.home, '.logox', 'skills', '.usage.json'), 'utf8');
+  const {activations, skills} = JSON.parse(raw);
+  assert.equal(skills.alpha.count, 1);
+  assert.deepEqual(activations[Object.keys(activations)[0]!].revisions, ['unknown', createHash('sha256').update(skillText('alpha')).digest('hex')]);
 });
 
 test('a failed Read does not count', async () => {

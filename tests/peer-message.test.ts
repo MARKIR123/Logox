@@ -23,6 +23,21 @@ test('short messages use display columns, even on a very wide terminal', () => {
 
 const QUESTION = '[Question for you. Answer with SendMessage type "reply" to techne once you can, and before you finish.]';
 
+test('reply is a delivery kind, not an instruction inferred from the body', () => {
+  const reply = '[Reply from techne · Palette]\n' + QUESTION + '\nWarm';
+  const wake = '[Event help:1; help; source techne]\n' + reply;
+  for (const peer of [parsePeerEnvelope(reply), parseWakeEnvelope(wake)]) {
+    assert.equal(peer.reply, true);
+    assert.equal(peer.ask, false);
+    assert.equal(peer.body, QUESTION + '\nWarm');
+    assert.equal(peer.summary, 'Palette');
+  }
+  assert.equal(parseInformEnvelope(reply).body, QUESTION + '\nWarm');
+  assert.equal(peerEnvelopeSummary(reply), 'Palette');
+  assert.ok(isEchoedEnvelope(reply));
+  assert.equal(parsePeerEnvelope('[Message from techne]\n' + reply).reply, undefined);
+});
+
 test('collaboration envelope formatting pins the model input and display report bytes', () => {
   assert.equal(formatPeerEnvelope({kind: 'message', from: 'techne'}, 'Keep the spaces.  '), '[Message from techne]\nKeep the spaces.  ');
   assert.equal(formatPeerEnvelope({kind: 'message', from: 'techne', summary: 'Rig'}, 'Ready.'), '[Message from techne · Rig]\nReady.');

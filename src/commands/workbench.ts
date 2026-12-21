@@ -5,6 +5,8 @@ import type {ActorTelemetryV1, EvalReportSummaryV1, EvalTaskSideResultV1, Latenc
 import type {CommandContextDeps} from './command-context.js';
 import type {EvalConfirmation, EvalProgress} from './workbench-evals.js';
 import {amount, duration, latencyBound, rate, tokens} from './workbench-format.js';
+import {capabilityLibrary} from './workbench-activity.js';
+import {toolRows} from './workbench-growth.js';
 import {row, tabContent} from './tab-rows.js';
 import {workbenchSnapshot, type ActorWorkbenchSnapshot, type TeamWorkbenchSnapshot, type WorkbenchMemory,
   type WorkbenchProgram, type WorkbenchSkill, type WorkbenchView} from './workbench-model.js';
@@ -74,7 +76,7 @@ const byActor = (counts?: Readonly<Record<string, number>>) => {
   const entries = Object.entries(counts ?? {}).sort((a, b) => b[1] - a[1]);
   return entries.length ? [row.field('By actor', entries.map(([id, n]) => id + ' ×' + n).join(' · '))] : [];
 };
-function latency(h?: LatencyHistogramV1): TabRow[] {
+export function latency(h?: LatencyHistogramV1): TabRow[] {
   if (!h?.sampleCount) return [];
   const bounds = [h.p50Ms === undefined ? '' : 'P50 ' + latencyBound(h.p50Ms),
     h.p95Ms === undefined ? '' : 'P95 ' + latencyBound(h.p95Ms)].filter(Boolean);
@@ -140,6 +142,9 @@ export interface WorkbenchAsset {
   status: string;
   count?: number | undefined;
   byActor?: Readonly<Record<string, number>> | undefined;
+  description?: string | undefined;
+  skill?: WorkbenchSkill;
+  historical?: boolean;
   scriptShare?: number | undefined;
   usage: TabRow[];
   evidence: TabRow[];
@@ -166,9 +171,9 @@ export function assetGroups(s: TeamWorkbenchSnapshot): {label: string; items: Wo
     })},
     {label: 'Skills', items: s.skills.map(skill => {
       const t = stats?.skills[skill.assetId], origin = t?.provenance;
-      return {kind: 'Skill', name: skill.name, id: skill.assetId, scope: skill.scope + (skill.pinned ? ' · pinned' : ''),
+      return {kind: 'Skill', skill, historical: skill.current === false, description: skill.description, name: skill.name, id: skill.assetId, scope: skill.scope + (skill.pinned ? ' · pinned' : ''),
         status: skill.stale ? '! stale' : '', count: t?.activations, byActor: t?.byActor,
-        usage: [...optional('Activations', t?.activations), ...(t?.lastUsedAt ? [row.field('Last used', t.lastUsedAt)] : [])],
+        usage: [...optional('Activations', t?.activations), ...(t?.lastUsedAt ? [row.field('Last used', t.lastUsedAt.slice(0, 16).replace('T', ' ') + ' UTC')] : [])],
         evidence: [visibility(skill), ...(skill.triggerScope ? [row.field('Trigger scope', skill.triggerScope)] : []),
           ...(origin?.reason ? [row.field('Reason', origin.reason)] : []),
           ...(origin?.sourceRef ? [row.field('Provenance', origin.sourceRef)] : []),
@@ -178,15 +183,12 @@ export function assetGroups(s: TeamWorkbenchSnapshot): {label: string; items: Wo
       kind: 'Decision', name: m.name, id: 'memory:' + m.scope + ':' + m.name, scope: m.scope,
       status: '', usage: [], evidence: memoryRows(m).slice(1),
     }))},
-    {label: 'Tools', items: [...s.tools].sort((a, b) => callsFor(b.assetId) - callsFor(a.assetId)).map(({name, assetId}) => {
+    {label: 'Tools', items: [...s.tools].sort((a, b) => callsFor(b.assetId) - callsFor(a.assetId)).map(({name, assetId, description, current}) => {
       const t = stats?.tools[assetId], o = t?.outcomes, count = callsFor(assetId);
-      return {kind: 'Tool', name, id: assetId, scope: assetId.startsWith('tool:mcp:') ? 'MCP · ' + assetId.split(':')[2] : 'built-in',
+      return {kind: 'Tool', historical: current === false, description, name, id: assetId, scope: assetId.startsWith('tool:mcp:') ? 'MCP · ' + assetId.split(':')[2] : 'built-in',
         status: o && (o.failed || o.timeout) ? '✗ errors' : '', count, byActor: t?.byActor,
         scriptShare: t && count ? t.scriptSubCalls / count : undefined,
-        usage: t && o ? [row.field('Calls', t.topLevelNonScriptCalls + ' direct · ' + t.scriptSubCalls + ' in Script'),
-          row.field('Outcomes', o.succeeded + ' succeeded · ' + o.failed + ' failed · ' + o.denied + ' denied'),
-          row.text(o.unexecuted + ' unexecuted · ' + o.skipped + ' skipped · ' + o.timeout + ' timeout'),
-          ...latency(t.latency)] : [], evidence: []};
+        usage: t ? [...toolRows(t), ...latency(t.latency)] : [], evidence: []};
     })},
   ];
 }
@@ -201,7 +203,9 @@ function assets(s: TeamWorkbenchSnapshot): WorkbenchBlock[] {
       const info = a.kind === 'Tool' ? calls?.kind === 'field' && calls.value :
         a.kind === 'Program' ? a.status : [a.scope, a.status.replace(/^! /, '')].filter(Boolean).join(' · ');
       return fold(a.id, [a.name, info].filter(Boolean).join(' · '),
-        [row.field('Asset', a.id), ...a.usage, ...byActor(a.byActor), ...a.evidence], a.status.startsWith('!'));
+        [...(a.description ? [row.text(a.description)] : []), row.field('Asset', a.id), ...a.usage, ...byActor(a.byActor), ...a.evidence,
+          ...(a.skill?.revision ? [row.field('SHA-256', a.skill.revision),
+            ...optional('This revision', s.telemetry?.assets.skills[a.id]?.byRevision?.[a.skill.revision])] : [])], a.status.startsWith('!'));
     }),
   ]);
 }
@@ -221,7 +225,7 @@ function dashboard(t?: TelemetrySummaryV1): WorkbenchBlock[] {
     ...executionDetails(t)];
 }
 
-export function executionDetails(t: TelemetrySummaryV1): WorkbenchBlock[] {
+export function executionDetails(t: TelemetrySummaryV1, library = 'Assets'): WorkbenchBlock[] {
   const team = t.team;
   const errors = Object.values(t.assets.tools).filter(tool => tool.outcomes.failed || tool.outcomes.timeout)
     .sort((a, b) => b.outcomes.failed + b.outcomes.timeout - a.outcomes.failed - a.outcomes.timeout).slice(0, 5);
@@ -234,7 +238,7 @@ export function executionDetails(t: TelemetrySummaryV1): WorkbenchBlock[] {
     })),
     section(...(!errors.length ? [row.muted('None reported.')] : []), row.rule('Stale skills')),
     {rows: stale.length ? stale.slice(0, 5).map(skill => row.text(skill.name + ' · ' + skill.scope)) : [row.muted('None reported.')], warning: !!stale.length},
-    ...(stale.length > 5 ? [section(row.muted('+' + (stale.length - 5) + ' more in Assets'))] : [])];
+    ...(stale.length > 5 ? [section(row.muted('+' + (stale.length - 5) + ' more in ' + library))] : [])];
 }
 
 function evalSide(label: string, side?: EvalTaskSideResultV1): TabRow[] {
@@ -321,7 +325,7 @@ function growth(t?: ActorTelemetryV1, previous?: ActorTelemetryV1): WorkbenchBlo
       primary + (script === undefined ? '' : trend(script, previous?.scriptCoverageRate, true))));
   }
   if (t.singleCallStreakCount !== undefined) efficiency.push(metric('streaks', 'Single-call streaks', String(t.singleCallStreakCount),
-    [row.muted('≥3 consecutive single-tool turns'), row.muted('Fewer is better.'), ...optional('Longest', t.longestSingleCallStreak)],
+    [row.muted('≥3 consecutive single-tool turns'), ...optional('Longest', t.longestSingleCallStreak)],
     t.singleCallStreakCount + trend(t.singleCallStreakCount, previous?.singleCallStreakCount)));
   if (t.replayedReasoningTokens !== undefined) efficiency.push(metric('replay', 'Replayed reasoning', tokens(t.replayedReasoningTokens), []));
   if (t.modelWaitMs !== undefined && t.toolMs !== undefined) {
@@ -335,12 +339,26 @@ function growth(t?: ActorTelemetryV1, previous?: ActorTelemetryV1): WorkbenchBlo
     section(row.rule('Efficiency')), ...(efficiency.length ? efficiency : [section(row.muted('None recorded.'))]),
     section(row.rule('Corrections'), ...(corrections.length ? corrections : [row.muted('None recorded.')]))];
   for (const [label, refs] of [['Top tools', t.topTools], ['Top programs', t.topPrograms], ['Top skills', t.topSkills]] as const) {
-    if (refs.length) blocks.push(section(row.heading(label)), ...refs.map(ref => link(ref.assetId, ref.name + ' ×' + ref.count)));
+    if (refs.length) blocks.push(section(row.heading(label)), ...refs.map(ref => link(ref.assetId, ref.name + ' ×' + ref.count +
+      (label === 'Top skills' ? ' · ' + ref.assetId.split(':')[1] : ''))));
   }
   return blocks;
 }
 
-function actorBlocks(a: ActorWorkbenchSnapshot, tab: string): WorkbenchBlock[] {
+/** The terminal has a full-width library. Text clients keep one unfolded Knowledge / Assets projection. */
+export function capabilityCards(s: TeamWorkbenchSnapshot, actorId: string | null, tab: 'skills' | 'tools') {
+  const items = capabilityLibrary(s, actorId, tab === 'skills' ? 'skill' : 'tool');
+  const sorted = [...items].sort((a, b) => a.name.localeCompare(b.name) || a.assetId.localeCompare(b.assetId));
+  return sorted.map(({assetId, name, description, category, public: shared}, i) => {
+    const duplicate = name === sorted[i - 1]?.name || name === sorted[i + 1]?.name;
+    const source = assetId.startsWith('tool:mcp:') ? assetId.split(':')[2] : tab === 'skills' ? assetId.split(':')[1] : 'built-in';
+    return {id: assetId, category: actorId && tab === 'skills' && shared ? 'Shared' : category || 'Core',
+      title: duplicate ? name + ' · ' + source : name,
+      description: description?.trim() || 'No description available.'};
+  });
+}
+
+export function actorBlocks(a: ActorWorkbenchSnapshot, tab: string): WorkbenchBlock[] {
   if (tab === 'growth') return growth(a.telemetry, a.previousWeek);
   if (tab === 'programs') return [
     section(row.rule('Maintained or used'), ...(!a.programs.length ? [row.muted('No programs recorded.')] : [])),
@@ -350,26 +368,26 @@ function actorBlocks(a: ActorWorkbenchSnapshot, tab: string): WorkbenchBlock[] {
     ...(a.runs ?? []).map(r => fold('run:' + r.name + ':' + r.revision, r.name + ' · ' + (r.returned + r.threw + r.blocked) + ' runs',
       [row.field('Revision', r.revision), row.text(r.returned + ' returned · ' + r.threw + ' threw · ' + r.blocked + ' blocked · ' +
         r.workers + ' via Automa' + (r.acrossSessions ? ' · returned in multiple sessions' : ''))]))];
-  if (tab === 'knowledge') {
+  if (tab === 'knowledge' || tab === 'memory') {
     const shared = a.memory.filter(m => !decision(m)), decisions = a.memory.filter(decision);
     return [
-      section(row.rule('Active skills'), row.muted(a.archived + ' archived · open /skills to manage')),
-      ...a.skills.map(skill => ({warning: !!skill.stale, rows: [row.text(skillLabel(skill)), visibility(skill),
-        ...(skill.triggerScope ? [row.field('Trigger scope', skill.triggerScope)] : [])]})),
+      ...(tab === 'memory' ? [] : [section(row.rule('Active skills'), row.muted(a.archived + ' archived · open /skills to manage')),
+      ...a.skills.map(skill => ({...link(skill.assetId, skillLabel(skill), !!skill.stale), rows: [row.text(skillLabel(skill)), visibility(skill), ...(skill.description ? [row.text(skill.description)] : []),
+        ...(skill.triggerScope ? [row.field('Trigger scope', skill.triggerScope)] : [])]}))]),
       ...(shared.length ? [section(row.rule('Shared memory')), ...shared.map(memoryBlock)] : []),
       ...(decisions.length ? [section(row.rule('Decisions')), ...decisions.map(memoryBlock)] : []),
       section(row.muted('Read-only · open /anamnesis to inspect learned records.'))];
   }
-  return [section(row.heading(a.name + ' · ' + a.role), row.field('Model', a.model)),
-    {rows: [row.field('State', a.state + ' · ' + a.permissions + ' permissions'), row.field('Loadout', loadout(a))],
-      narrow: [row.field('State', a.state), row.field('Permissions', a.permissions), row.field('Programs', a.programs.length),
-        row.field('Skills', a.skills.length), row.field('Rules', a.rules)]},
-    section(row.rule('Recent growth · 7d'), ...(a.highlights.length ? a.highlights.slice(0, 6).map(row.bullet) : [row.muted('No highlights yet')]),
-    row.rule('Environment'), row.field('Project', a.project), row.field('Scratchpad', a.scratchpad),
+  const environment = [row.field('Project', a.project), row.field('Scratchpad', a.scratchpad),
     row.field('Programs', a.script ? 'Script and Read available' : 'Requires Script and Read'),
     row.rule('MCP · cached inventory'), ...a.servers.map(server => row.field(server.name, server.state + (server.count === undefined ? '' : ' · ' + server.count + ' tools'))),
     row.muted(a.servers.length ? 'Only cached counts are shown.' : 'No servers available.'),
-    row.field('Registered tools', a.tools.join(', ') || 'None'))];
+    row.field('Registered tools', a.tools.join(', ') || 'None')];
+  return [section(...(tab === 'profile' ? [] : [row.heading(a.name + ' · ' + a.role)]), row.field('Model', a.model)),
+    {rows: [row.field('State', a.state + ' · ' + a.permissions + ' permissions'), row.field('Loadout', loadout(a))],
+      narrow: [row.field('State', a.state), row.field('Permissions', a.permissions), row.field('Programs', a.programs.length),
+        row.field('Skills', a.skills.length), row.field('Rules', a.rules)]},
+    tab === 'profile' ? fold('environment:' + a.actorId, 'Environment', environment) : section(row.rule('Environment'), ...environment)];
 }
 
 export function workbenchBlocks(view: WorkbenchView, tab: string, summary?: TelemetrySummaryV1,
@@ -381,7 +399,7 @@ export function workbenchBlocks(view: WorkbenchView, tab: string, summary?: Tele
   if (view.actorId !== null) {
     const actor = s.actors.find(a => a.actorId === view.actorId);
     if (!actor) throw new Error('Unknown workbench owner');
-    return [...status, ...actorBlocks(actor, tab)];
+    return [...status, ...(tab === 'overview' ? [section(row.rule('Recent changes · 7d'), ...(actor.changes ?? []).map(row.bullet))] : []), ...actorBlocks(actor, tab)];
   }
   if (tab === 'assets') return [...status, ...assets(s)];
   if (tab === 'telemetry') return dashboard(summary);

@@ -1,6 +1,6 @@
 import stringWidth from 'string-width';
 import wrapAnsi from 'wrap-ansi';
-import type {EnsembleActor, EnsembleData, EnsembleSkill, EnsembleTool} from '../../runtime/ensemble-view.js';
+import type {EnsembleActor, EnsembleData, EnsembleSkill, EnsembleSkillAction, EnsembleTool} from '../../runtime/ensemble-view.js';
 import {palette} from '../appearance/theme.js';
 import {hoverStyle} from '../appearance/hover.js';
 import {SELECT_BLANK, selectionLook} from '../appearance/selection.js';
@@ -30,6 +30,8 @@ export interface EnsembleState {
   readonly tree: Overrides;
   /** A restored skill to select once the refreshed data lists it in its normal place. */
   readonly reveal?: {readonly path: readonly string[]; readonly name: string};
+  /** A share or retire waiting for its second press (or a click on the footer's confirm); any other command cancels it. */
+  readonly confirm?: 'share' | 'retire';
 }
 export const initialState = (tab = 0, route: Route = {kind: 'main'}): EnsembleState => ({tab, route, scroll: 0, selected: 0, tree: {}});
 export type EnsembleCommand =
@@ -37,12 +39,13 @@ export type EnsembleCommand =
   | {readonly kind: 'move'; readonly delta: number} | {readonly kind: 'scroll'; readonly delta: number} | {readonly kind: 'page'; readonly delta: number}
   | {readonly kind: 'edge'; readonly end: boolean}
   | {readonly kind: 'select'; readonly index: number} | {readonly kind: 'open'; readonly index: number}
-  | {readonly kind: 'fold'} | {readonly kind: 'restore'}
+  | {readonly kind: 'fold'} | {readonly kind: 'restore'} | {readonly kind: 'retire'} | {readonly kind: 'share'} | {readonly kind: 'unshare'}
   | {readonly kind: 'back'} | {readonly kind: 'crumb'; readonly depth: number}
   | {readonly kind: 'model'} | {readonly kind: 'edit'};
 export type EnsembleEffect =
   | {readonly kind: 'close'} | {readonly kind: 'model'; readonly actorId: string}
-  | {readonly kind: 'edit'; readonly path: string} | {readonly kind: 'notice'; readonly text: string} | {readonly kind: 'restore'; readonly name: string};
+  | {readonly kind: 'edit'; readonly path: string} | {readonly kind: 'notice'; readonly text: string} | {readonly kind: 'restore'; readonly name: string}
+  | {readonly kind: 'skill'; readonly action: EnsembleSkillAction};
 export interface EnsembleHit {readonly region: Region; readonly command: EnsembleCommand}
 /** One leaf of the Tools or Skills tree: what its row shows. */
 export interface Leaf extends TreeItem {readonly detail: string; readonly marks: string; readonly dim: boolean}
@@ -65,7 +68,7 @@ export interface EnsemblePlan {
 
 interface Line {readonly segs: readonly Seg[]; readonly hit?: EnsembleCommand; readonly selected?: boolean; readonly hover?: boolean}
 const LABEL = 11;
-export const hintOrder = ['←→ actor', '↑↓ scroll', '↑↓ choose', 'Space fold', 'Enter open', 'm model', 'e edit', 'r restore', 'Esc back'] as const;
+export const hintOrder = ['←→ actor', '↑↓ scroll', '↑↓ choose', 'Space fold', 'Enter open', 'm model', 'e edit', 'r restore', 's share', 'u only <actor>', 'x retire', 'Esc back'] as const;
 /** The folder name an archived skill's branch uses; real folders never start with a dot (skill scans skip them). */
 export const ARCHIVE = '.archive';
 
@@ -83,7 +86,7 @@ const skillPath = (skill: EnsembleSkill, archived: boolean): string[] => [scopeL
 const leaves = (actor: EnsembleActor, list: List): Leaf[] => list === 'tools'
   ? actor.tools.map(tool => ({path: tool.folder, name: tool.name, detail: tool.summary, marks: '', dim: false}))
   : [...actor.skills.map(skill => ({path: skillPath(skill, false), name: skill.name, detail: skill.description, marks: skill.stale ? 'stale' : skill.pinned ? 'pinned' : '', dim: false})),
-    ...actor.archivedSkills.map(skill => ({path: skillPath(skill, true), name: skill.name, detail: skill.description, marks: skill.pinned ? 'pinned' : '', dim: true}))];
+    ...actor.archivedSkills.map(skill => ({path: skillPath(skill, true), name: skill.name, detail: skill.description, marks: skill.retired ? 'retired' : skill.pinned ? 'pinned' : '', dim: true}))];
 const treeScope = (actor: EnsembleActor, list: List) => actor.id + ':' + list;
 /** The visible rows of one actor's Tools or Skills tree: scope roots open, everything deeper closed until toggled; archived skills hang under a trailing `Archived` branch of their scope. */
 export function treeFor(actor: EnsembleActor, list: List, overrides: Overrides): TreeRow<Leaf>[] {
@@ -91,6 +94,16 @@ export function treeFor(actor: EnsembleActor, list: List, overrides: Overrides):
     ? {scope: treeScope(actor, list), defaultOpen: depth => depth === 0, rootOrder: scopeOrder, trailing: ARCHIVE, label: name => name === ARCHIVE ? 'Archived' : name}
     : {scope: treeScope(actor, list), defaultOpen: () => false});
 }
+/** The actor folders whose name makes a project skill personal (`skill-archive.ts:PERSONAL_FOLDERS`); `public` shares it with every actor. */
+const PERSONAL = ['logox', 'kalon', 'techne', 'aletheia'];
+/** What the person may do to one skill on its detail page: retire a live user or project skill; share or unshare a live project skill by its folder. */
+export function skillMoves(actor: EnsembleActor, skill: EnsembleSkill, archived: boolean): {readonly retire: boolean; readonly share: boolean; readonly unshare: boolean} {
+  // A skill whose frontmatter names `actors:` keeps that list wherever it lies, so a move would change nothing: no share or unshare.
+  const live = !archived && skill.scope !== 'built-in', top = skill.scope === 'project' && !skill.declaredActors ? skill.folder[0] : undefined;
+  return {retire: live, share: live && top !== undefined && PERSONAL.includes(top), unshare: live && top === 'public' && PERSONAL.includes(actor.id)};
+}
+/** The unshare hint names who keeps the skill: the actor whose tab is open (`u only Techne`). */
+const unshareLabel = (actor: EnsembleActor) => 'u only ' + actor.name;
 const findTool = (actor: EnsembleActor, route: Route): EnsembleTool | undefined => route.kind === 'tool' ? actor.tools.find(tool => tool.name === route.name && tool.folder.join('/') === route.path.join('/')) : undefined;
 const findSkill = (actor: EnsembleActor, route: Route): {readonly skill: EnsembleSkill; readonly archived: boolean} | undefined => {
   if (route.kind !== 'skill') return undefined;
@@ -259,8 +272,13 @@ function skillContent(actor: EnsembleActor, skill: EnsembleSkill, archived: bool
   const lines: Line[] = [], faint = faintColor(), margin: Seg = {text: ' '.repeat(pad), color: palette.fg};
   const push = (...segs: Seg[]) => {lines.push({segs: [margin, ...segs]});};
   push({text: skill.name, color: palette.fg, bold: true}, {text: '  ' + scopeLabels[skill.scope], color: faint},
-    ...(archived ? [{text: '  Archived · r restores it', color: palette.warning}] : []), ...(skill.stale ? [{text: '  stale', color: faint}] : []), ...(skill.pinned ? [{text: '  pinned', color: faint}] : []));
+    ...(archived ? [{text: skill.retired ? '  Retired · only r here restores it' : '  Archived · r restores it', color: palette.warning}] : []),
+    ...(skill.declaredActors ? [{text: '  visible to ' + (skill.declaredActors.join(', ') || 'nobody') + ' (frontmatter actors)', color: faint}]
+      : !archived && skill.scope === 'project' && skill.folder[0] === 'public' ? [{text: '  shared with every actor', color: faint}]
+      : !archived && skill.scope === 'project' && PERSONAL.includes(skill.folder[0] ?? '') ? [{text: '  personal to ' + skill.folder[0], color: faint}] : []),
+    ...(skill.stale ? [{text: '  stale', color: faint}] : []), ...(skill.pinned ? [{text: '  pinned', color: faint}] : []));
   for (const part of wrap(skill.description, columns)) push({text: part, color: palette.muted});
+  if (skill.revision) for (const part of wrap('SHA-256  ' + skill.revision, columns)) push({text: part, color: faint});
   for (const part of wrap(homeShort(skill.path, home), columns)) push({text: part, color: faint, italic: true});
   lines.push({segs: [margin]});
   lines.push(...markdownLines(skillBody(text) || '*(empty file)*', columns, pad));
@@ -299,6 +317,7 @@ function fitHints(parts: readonly string[], columns: number): string[] {
 const hintCommand: Record<string, EnsembleCommand> = {
   '←→ actor': {kind: 'tabStep', delta: 1}, 'Space fold': {kind: 'fold'}, 'r restore': {kind: 'restore'}, '↑↓ scroll': {kind: 'scroll', delta: 1}, '↑↓ choose': {kind: 'move', delta: 1}, 'Enter open': {kind: 'open', index: -1},
   'm model': {kind: 'model'}, 'e edit': {kind: 'edit'}, 'Esc back': {kind: 'back'},
+  's share': {kind: 'share'}, 'x retire': {kind: 'retire'}, 's confirm': {kind: 'share'}, 'x confirm': {kind: 'retire'}, 'Esc cancel': {kind: 'back'},
 };
 
 export interface LayoutInput {
@@ -379,16 +398,31 @@ export function ensembleLayout(input: LayoutInput): EnsemblePlan {
   let labels: string[];
   if (route.kind === 'main') labels = ['←→ actor', '↑↓ scroll', 'Enter open', 'm model', 'e edit', 'Esc back'];
   else if (listRoute) labels = ['←→ actor', '↑↓ choose', 'Space fold', 'Enter open', 'Esc back'];
-  else labels = ['←→ actor', '↑↓ scroll', ...(route.kind === 'skill' ? [...(findSkill(actor, route)?.archived ? ['r restore'] : []), 'e edit'] : []), 'Esc back'];
+  else {
+    const found = route.kind === 'skill' ? findSkill(actor, route) : undefined, moves = found ? skillMoves(actor, found.skill, found.archived) : undefined;
+    labels = ['←→ actor', '↑↓ scroll', ...(found && editPath ? [...(found.archived ? ['r restore'] : []), 'e edit'] : []),
+      ...(moves?.share ? ['s share'] : []), ...(moves?.unshare ? [unshareLabel(actor)] : []), ...(moves?.retire ? ['x retire'] : []), 'Esc back'];
+  }
   const shown = fitHints(labels, columns);
-  const footer = {text: input.notice || shown.join(' · '), actions: input.notice ? [] : shown.map(label => ({label, command: hintCommand[label]!}))};
-  return {actor, color, tabs: tabs.segs, rows, hits, footer, state: {tab: tabIndex, route, scroll, selected, tree: overrides, ...(reveal ? {reveal} : {})}, viewHeight, total, maxScroll, tree, actionable: content.actionable, sections: content.sections,
+  const pending = input.state.confirm && route.kind === 'skill' ? findSkill(actor, route) : undefined;
+  // A pending share or retire replaces the hints with its question; the confirm key (or a click on it) runs it, Esc cancels.
+  const footer = pending && !input.notice
+    ? (() => {
+      const key = input.state.confirm === 'share' ? 's confirm' : 'x confirm';
+      const question = input.state.confirm === 'share' ? 'Share ' + pending.skill.name + ' with every actor?' : 'Retire ' + pending.skill.name + '? Only r here brings it back.';
+      return {text: question + ' ' + key + ' · Esc cancel', actions: [{label: key, command: hintCommand[key]!}, {label: 'Esc cancel', command: hintCommand['Esc cancel']!}]};
+    })()
+    : {text: input.notice || shown.join(' · '), actions: input.notice ? [] : shown.map(label => ({label, command: label === unshareLabel(actor) ? {kind: 'unshare'} as const : hintCommand[label]!}))};
+  return {actor, color, tabs: tabs.segs, rows, hits, footer, state: {tab: tabIndex, route, scroll, selected, tree: overrides, ...(reveal ? {reveal} : {}), ...(pending ? {confirm: input.state.confirm!} : {})}, viewHeight, total, maxScroll, tree, actionable: content.actionable, sections: content.sections,
     ...(editPath ? {editPath} : {})};
 }
 
 /** The file `e` opens: the skill on a skill page, else the prompt section at the top of the viewport (the first one in view while the top is still above them). */
 function editTarget(actor: EnsembleActor, route: Route, content: Content, scroll: number, viewHeight: number, _read: (path: string) => string | undefined): string | undefined {
-  if (route.kind === 'skill') return findSkill(actor, route)?.skill.path;
+  if (route.kind === 'skill') {
+    const skill = findSkill(actor, route)?.skill;
+    return skill?.scope === 'built-in' ? undefined : skill?.path;
+  }
   if (route.kind !== 'main' || !content.sections.length) return undefined;
   const containing = content.sections.find(section => section.from <= scroll && scroll < section.to);
   const target = containing ?? content.sections.find(section => section.from >= scroll && section.from < scroll + viewHeight) ?? content.sections[0]!;
@@ -399,7 +433,9 @@ export interface StepResult {readonly state: EnsembleState; readonly effect?: En
 /** Applies one command to the state the plan was drawn from. */
 export function stepEnsemble(from: EnsembleState, command: EnsembleCommand, plan: EnsemblePlan, data: EnsembleData): StepResult {
   // A pending reveal belongs to the restore that set it; any other command forgets it.
-  const {reveal: _pending, ...rest} = from, state: EnsembleState = command.kind === 'restore' ? from : rest;
+  // A pending confirm belongs to the share or retire that asked; any other command (Esc included) cancels it.
+  const {reveal, confirm, ...rest} = from, state: EnsembleState = command.kind === 'restore' && reveal ? {...rest, reveal} : rest;
+  if (confirm && command.kind === 'back') return {state};
   const actor = plan.actor, route = state.route, count = data.actors.length, rows = plan.tree, overrides = plan.state.tree;
   const clampScroll = (value: number) => Math.max(0, Math.min(plan.maxScroll, value));
   const listRoute = route.kind === 'tools' || route.kind === 'skills';
@@ -474,7 +510,25 @@ export function stepEnsemble(from: EnsembleState, command: EnsembleCommand, plan
       return {state: {...state, tree: overrides, route: {kind: 'skills'}, scroll: 0, selected: 0, reveal: {path: route.path.filter(name => name !== ARCHIVE), name: route.name}},
         effect: {kind: 'restore', name: found.skill.name}};
     }
-    case 'edit': return plan.editPath ? {state, effect: {kind: 'edit', path: plan.editPath}}
+    case 'retire': case 'share': case 'unshare': {
+      const found = findSkill(actor, route);
+      if (!found || route.kind !== 'skill') return {state};
+      const moves = skillMoves(actor, found.skill, found.archived);
+      if (!moves[command.kind]) return {state, effect: {kind: 'notice', text: command.kind === 'retire' ? 'Only live user and project skills can be retired.'
+        : found.skill.declaredActors ? 'Its frontmatter actors: list decides who sees it; edit that list (e) instead.'
+        : command.kind === 'share' ? 'Only a project skill in an actor folder can be shared.' : 'Only a shared project skill can be made personal, from a built-in actor tab.'}};
+      // Sharing widens who sees the skill and retiring hides it from the Skill tool: both ask once more before they run.
+      if (command.kind !== 'unshare' && confirm !== command.kind) return {state: {...state, confirm: command.kind}};
+      const folder = found.skill.folder, scope = route.path[0]!;
+      const path = command.kind === 'retire' ? [scope, ARCHIVE, ...folder] : [scope, command.kind === 'share' ? 'public' : actor.id, ...folder.slice(1)];
+      return {state: {...state, tree: overrides, route: {kind: 'skills'}, scroll: 0, selected: 0, reveal: {path, name: route.name}},
+        effect: {kind: 'skill', action: {kind: command.kind, name: found.skill.name, path: found.skill.path, actorId: actor.id}}};
+    }
+    case 'edit':
+      if (route.kind === 'skill' && findSkill(actor, route)?.skill.scope === 'built-in') {
+        return {state, effect: {kind: 'notice', text: 'Built-in skills are read-only.'}};
+      }
+      return plan.editPath ? {state, effect: {kind: 'edit', path: plan.editPath}}
       : {state, effect: {kind: 'notice', text: route.kind === 'tool' || listRoute ? 'Nothing to edit here.' : 'No file to edit for this section.'}};
   }
 }

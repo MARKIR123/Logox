@@ -14,8 +14,12 @@ export const systemEventSchema = z.strictObject({version: z.literal(1), id: z.st
   text: z.string(), activityId: z.string().optional(),
   presentation: systemPresentationSchema.optional(), title: z.string().optional(),
   networkNotice: networkNoticeSchema.optional(),
+  /** Display-only correspondence, keyed by plugin and external message. Never a collaboration input. */
+  externalReport: z.strictObject({source: z.string().min(1), sender: z.string().min(1), key: z.string().min(1)}).optional(),
   /** Machine facts for later diagnosis (a retried network failure's timings and byte counts). Kept in `events.json`, never drawn, never sent to a model. */
-  diagnostic: z.string().max(600).optional()});
+  diagnostic: z.string().max(600).optional(),
+  /** Ephemeral welcome flag: true when the project has a prior session to resume from the welcome hairline. */
+  reentry: z.boolean().optional()});
 export type SystemEvent = z.infer<typeof systemEventSchema>;
 
 /** Legacy messages remain visible; only explicitly routed system events leave the timeline. */

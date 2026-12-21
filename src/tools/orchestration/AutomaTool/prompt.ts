@@ -1,22 +1,23 @@
 export const AUTOMA_TOOL_NAME = 'Automa';
 export const FINISH_TOOL_NAME = 'Finish';
 
-export const AUTOMA_DESCRIPTION = `Run stateless workers in parallel. Workers start from your brief, project rules and shared context. You split and verify the work, receiving one result per job.
+export const AUTOMA_DESCRIPTION = `Parallel workers start from your brief, project rules and shared context. Verify each result.
 
-Dispatch independent slices together for parallelism. Once a method works, hand off repeats with steps or a program, checks and stop conditions. Use background to keep exploring other problems. A single job can isolate context for distilled findings from four or more calls or more than 15 KB of raw output, such as a broad search, log triage or test run. Handle shorter or tightly coupled steps yourself. Worker reads do not unlock your edits, so ask for path:start-end evidence and Read only the spans you will Edit.
+Dispatch independent slices together for parallelism. Delegate repeats with proven steps or a program, checks and stop conditions. A single job can isolate context for distilled findings from four or more calls or more than 15 KB of raw output, such as a broad search, log triage or test run. Handle shorter or tightly coupled steps yourself. Worker reads do not unlock your edits, so ask for path:start-end evidence and Read only the spans you will Edit.
 
-Minimal call: {"jobs":[{"brief":"List every caller of parseConfig under src/ as path:line, and say which pass a second argument.","scope":"exact"}]}
+Minimal call: {"jobs":[{"brief":"List callers of parseConfig under src/ as path:line.","scope":"exact"}]}
 
-- \`context\` is written once for all jobs: the goal, conventions, interfaces and what is out of scope. Put shared facts here, not in every brief.
-- \`brief\` stands alone: what to do, where, and what to report. \`acceptance\` lists the checks that define done; the worker is told to meet them and the result shows them beside its claims.
-- \`scope\` says how open the problem is, not how much work it is: \`exact\` (the change or answer is fully specified), \`bounded\` (a known goal with room for judgment), \`open\` (the cause or approach is unknown). Never mention other jobs or coordination in it.
+- \`context\` is written once for all jobs: goals, conventions, interfaces and exclusions.
+- \`brief\` specifies work, location and deliverable. \`acceptance\` sets checks, echoed in full reports.
+- \`scope\` means uncertainty, not size: \`exact\` (fully specified), \`bounded\` (known goal, use judgment), \`open\` (unknown cause or approach). Never mention other jobs or coordination in it.
 - \`writes\` lists workspace paths or globs the job may edit, disjoint across jobs. Leave it out for read-only work: reading, searching, commands and scratch scripts in your scratchpad need no grant.
 - Jobs without \`writes\` default to read, others to code. Override per job with \`route: "code"\` for hard analysis or \`route: "read"\` for routine work. Only \`writes\` grants edits. Continue keeps the model. Rerouting may lose cache. Forks use your model.
 - \`after\` orders jobs: a job starts when the jobs it names (by id \`T1\`…, \`#n\` or title) are done, and receives their results. Jobs without \`after\` run in parallel; a job whose prerequisite does not finish is skipped. Ordered jobs may write the same files.
-- \`mode: "background"\` returns at once and delivers each result as a message when it is ready, so you can act on the first findings while the rest run. Use it when early results let you move on; use the default when you need all results together. \`{"wait": ["T3"]}\` waits for specific background jobs.
+- \`mode: "background"\` returns at once and delivers each result as a message when it is ready, so you can act on the first findings while the rest run. Use it when early results let you move on; use the default when you need all results together. \`{"wait": ["T3"]}\` waits for specific background jobs without repeating delivered text.
 - \`fork: true\` gives a slice that needs your full context a copy of this conversation. It costs more than a worker and only a few run at once.
 - \`vision: true\` when the job must look at images (screenshots, mockups, image files); the job then runs on a model that can see images.
-- Workers read whatever you can read and run commands; every call is judged by your permission rules and can never exceed them.
+- Your permissions apply to every worker call, including commands.
+- For batches you verify separately, use \`compact: true\` to defer citations. \`{"results":["T3"]}\` reads the last retained report without rerunning.
 - Every finished worker can be continued with \`continue: "<id from the result>"\` and a new \`brief\`; it keeps its context. \`release\` ends workers you no longer need; all of them end with your task.
 - \`name\` is an optional short handle for a worker you may continue or refer to later: lowercase kebab-case, at most 24 characters (\`scout\`, \`api-tests\`), unique among your workers. Wherever an id is accepted (\`continue\`, \`after\`, \`wait\`, \`release\`) its name works too; ids still work.
 

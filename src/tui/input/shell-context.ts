@@ -182,6 +182,17 @@ export interface ShellContext {
   scroll(amount: number, height?: number): void;
   presentReading(): void;
   readingRows(): readonly Row[];
+  messageActions?: import('./message-actions.js').MessageControls;
+  echoes?: {
+    active: boolean;
+    available: boolean;
+    canQuote: boolean;
+    control?: {x: number; width: number} | undefined;
+    open(): void;
+    activate(): void;
+    quote(): void;
+    selected(value: boolean): void;
+  };
   copySelection(): string;
   clearSelection(): void;
   stopEdgeScroll(): void;

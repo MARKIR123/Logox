@@ -211,7 +211,7 @@ test('正式 /model 实际 Ink 查询、筛选、跨提供商切换，取消和 
     assert.equal(app.commandContext().models[0], 'beta-only');
     await openModels(); await key('alpha'); await key('\x1b');
     assert.equal(app.commandContext().models[0], 'beta-only');
-    await key('/status'); await key('\r'); assert.match(frame(output), /(?:提供商：|Provider: )beta/);
+    await key('/status'); await key('\r'); assert.match(frame(output), /(?:提供商：|Provider: +)beta/);
     await key('\x1b[C'); assert.match(frame(output), /(?:最大输出 token|Max tokens)/);
     await key('\x1b'); assert.equal(app.surfaces.getSnapshot(), null); assert.equal(calls, 0);
     assert.deepEqual(await app.journal.load(app.sessionId, 'logox'), []);

@@ -16,6 +16,7 @@ import {tool as WebFetch} from './WebFetchTool/WebFetchTool.js';
 import {tool as WebSearch} from './WebSearchTool/WebSearchTool.js';
 import {tool as _GitStatus} from './protocol/_GitStatusTool/_GitStatusTool.js';
 import {tool as SendMessage} from './coordination/SendMessageTool/SendMessageTool.js';
+import {tool as Echoes} from './coordination/EchoesTool/EchoesTool.js';
 import {tool as ListActors} from './coordination/ListActorsTool/ListActorsTool.js';
 import {tool as Actor} from './orchestration/ActorTool/ActorTool.js';
 import {tool as CraftActor} from './orchestration/CraftActorTool/CraftActorTool.js';
@@ -32,7 +33,7 @@ export interface ResolvedTool {metadata: ToolMetadata; definition: ToolDefinitio
 // SendMessage is validated by the collaboration service, not by Tools.execute.
 // Script's description is generated from its allowlisted children, never the executor.
 const core = {Read, Write, Edit, Glob, Grep, Shell, Skill, ShellJob, AskUserQuestion, WebFetch, WebSearch, _GitStatus};
-const ensemble = {ListActors, Actor, CraftActor, ReadActor, CancelActor, Plan, Reload, Automa};
+const ensemble = {ListActors, Actor, CraftActor, ReadActor, CancelActor, Plan, Reload, Automa, Echoes};
 function schemasOf<T extends Record<string, {schema: unknown}>>(tools: T) {
   return Object.fromEntries(Object.entries(tools).map(([name, t]) => [name, t.schema])) as {[K in keyof T]: T[K]['schema']};
 }

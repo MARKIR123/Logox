@@ -6,9 +6,13 @@ import type {ScriptData} from './ScriptTool/contracts.js';
 export const pathArg = z.string().trim().min(1);
 
 export interface ToolResult {
+  /** The whole invocation was withheld before dispatch, not just its follow-up. */
+  unexecuted?: true;
   facts?: import('./facts.js').ToolFacts;
   programRuns?: import('../store/program-usage.js').SettledProgramRun[];
   text: string;
+  /** Shorter equivalent for an inline model message only. Archives and Script keep the self-contained rows. */
+  inline?: {text: string; facts: import('./facts.js').ToolFacts};
   isError: boolean;
   /** Structured child result for the JS guest only. Never part of a model message or ledger step. */
   scriptData?: ScriptData | Record<string, z.infer<ReturnType<typeof z.json>>>;
@@ -78,6 +82,8 @@ export const toolAliases = {
   read_actor: 'ReadActor',
   readactor: 'ReadActor',
   ReadActor: 'ReadActor',
+  echoes: 'Echoes',
+  Echoes: 'Echoes',
   list_actors: 'ListActors',
   listactors: 'ListActors',
   ListActors: 'ListActors',

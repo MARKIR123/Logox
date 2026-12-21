@@ -196,6 +196,34 @@ test('stopping Logox while companions keep working: the marker names them, and a
   } finally {await f.cleanup();}
 });
 
+test('closing immediately after recalling active and queued inputs waits for both exclusions', {timeout: 20000}, async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-close-recall-'));
+  try {
+    const config = await loadConfig(cwd, {provider: {model: 'test', context_window: 131072}}, {}, cwd, cwd);
+    const open = (provider: Provider) => createApplication({cwd, resourceOptions: {home: cwd, boundary: cwd}, sessionId: 'test', config, provider});
+    let started!: () => void;
+    const entered = new Promise<void>(resolve => {started = resolve;});
+    const first = await open({async respond(_request, _onDelta, signal) {
+      started();
+      await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), {once: true}));
+      signal.throwIfAborted();
+      return done();
+    }});
+    const active = first.ensemble.dispatch('logox', 'recall active');
+    await entered;
+    const queued = first.ensemble.dispatch('logox', 'recall queued');
+    for (const handle of [queued, active]) first.cancel(handle.activityId, {recall: true});
+    await first.close(); // Deliberately don't wait for either task to settle before closing.
+    const second = await open(scripted([]));
+    try {
+      const ids = new Set([active.activityId, queued.activityId]);
+      assert.ok(!(await second.journal.activeTasks('test')).some(t => ids.has(t.activityId)));
+      assert.ok(!(await second.journal.load('test', 'logox')).some(e => e.activityId && ids.has(e.activityId)));
+      assert.ok(!second.store.getSnapshot().messages.some(m => m.text.includes('recall ')));
+    } finally {await second.close();}
+  } finally {await rm(cwd, {recursive: true, force: true});}
+});
+
 test('recalling an input with {recall: true} erases every trace from live store and restored session; non-recallable stop stays', {timeout: 20000}, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-recall-'));
   const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'test', context_window: 131072}}, {}, cwd, cwd);

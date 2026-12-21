@@ -1,5 +1,6 @@
 import {DIRECTOR_ID} from '../runtime/director-id.js';
 import {randomUUID} from 'node:crypto';
+import {messageFrame} from '../runtime/message-frame.js';
 import type {RuntimeStore} from '../runtime/store.js';
 import type {SystemEvent, SystemPresentation} from '../runtime/system-events.js';
 import type {Journal} from './journal.js';
@@ -8,6 +9,7 @@ import type {Journal} from './journal.js';
 export class SystemHistory {
   private readonly pending: SystemEvent[] = [];
   private tail: Promise<void> = Promise.resolve();
+  private reports?: Set<string>;
   constructor(private readonly sessionId: string, private readonly store: RuntimeStore,
     private readonly journal: Journal, private readonly isPersistent: () => boolean) {}
   async restore(): Promise<void> {
@@ -19,13 +21,27 @@ export class SystemHistory {
     this.emit(action, 'task_notice', ownerId, activityId, true, {presentation: 'silent', action});
   }
   emit(text: string, kind: SystemEvent['kind'] = 'command_result', ownerId = DIRECTOR_ID, activityId?: string, persist = true,
-    options?: {action?: NonNullable<SystemEvent['action']>; presentation?: SystemPresentation; title?: string; diagnostic?: string; networkNotice?: NonNullable<SystemEvent['networkNotice']>}): void {
+    options?: {action?: NonNullable<SystemEvent['action']>; presentation?: SystemPresentation; title?: string; diagnostic?: string; networkNotice?: NonNullable<SystemEvent['networkNotice']>;
+      externalReport?: NonNullable<SystemEvent['externalReport']>; time?: number; reentry?: boolean}): void {
+    const report = options?.externalReport;
+    if (report) {
+      // Replay has already populated the store, including after a restart. Index only if a plugin publishes.
+      const key = (r: typeof report) => JSON.stringify([r.source, r.key]);
+      if (!this.reports) {
+        const seen = new Set<string>();
+        for (const m of messageFrame(this.store.getSnapshot())) if (m.externalReport) seen.add(key(m.externalReport));
+        this.reports = seen;
+      }
+      if (this.reports.has(key(report))) return;
+      this.reports.add(key(report));
+    }
     const event: SystemEvent = {version: 1, id: randomUUID(), sessionId: this.sessionId, ownerId, kind, text,
-      time: Date.now(), ...(options?.action ? {action: options.action} : {}), ...(activityId ? {activityId} : {}),
+      time: options?.time ?? Date.now(), ...(report ? {externalReport: report} : {}), ...(options?.action ? {action: options.action} : {}), ...(activityId ? {activityId} : {}),
       ...(options?.presentation !== undefined ? {presentation: options.presentation} : {}),
       ...(options?.title !== undefined ? {title: options.title} : {}),
       ...(options?.diagnostic ? {diagnostic: options.diagnostic} : {}),
-      ...(options?.networkNotice ? {networkNotice: options.networkNotice} : {})};
+      ...(options?.networkNotice ? {networkNotice: options.networkNotice} : {}),
+      ...(options?.reentry ? {reentry: true} : {})};
     this.store.system(event);
     if (!persist) return;
     this.pending.push(event);

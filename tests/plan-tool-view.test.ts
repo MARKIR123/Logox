@@ -194,6 +194,8 @@ test('Plan card is live: it draws the plan as it stands now, companion steps and
     assert.equal(added.res.isError, false);
     const accepted = await call('c3', {op: 'accept', id: '1.1', evidence: ['wheels drawn']});
     assert.equal(accepted.res.isError, false);
+    assert.equal(accepted.res.text, 'Accepted 1.1; p1 active · 1/2 top-level accepted.');
+    assert.match(accepted.res.planOutline!, /accepted by logox: wheels drawn/);
     const view = await call('c4', {}, 'kalon');
     const all = rows({[created.id]: true});
     for (const later of [added, accepted, view]) assert.equal(all.filter(r => r.messageId.startsWith(later.id)).length, 0, 'later calls draw nothing');
@@ -203,7 +205,8 @@ test('Plan card is live: it draws the plan as it stands now, companion steps and
     assert.match(rowText(rows().find(r => r.messageId === created.id)!), /Plan · "Pelican ride" · 0 of 2 done|1 of 2 done/);
 
     // Close once everything is settled: the same card says so.
-    await call('c5', {ops: [{op: 'accept', id: '1', evidence: ['done']}, {op: 'accept', id: '2', evidence: ['done']}]});
+    const batch = await call('c5', {ops: [{op: 'accept', id: '1', evidence: ['done']}, {op: 'accept', id: '2', evidence: ['done']}]});
+    assert.match(batch.res.text, /^Accepted 1, 2; p1 done · 2\/2 top-level accepted\./);
     // A board edit outside the transcript must invalidate the live card even on a patched snapshot.
     const reply = store.message('s', 'logox', 'assistant', 'Finishing', {activityId: 'main'});
     rows();

@@ -14,10 +14,12 @@ await cp(new URL('../src/actors/profiles/', import.meta.url), output, {recursive
 await rm(new URL('../dist/src/tools/bin/', import.meta.url), {recursive: true, force: true});
 await rm(new URL('../dist/src/tools/BrowserShot/', import.meta.url), {recursive: true, force: true});
 
-// 复制内置标准技能库 (builtin-skills)
-const skillsOutput = new URL('../dist/src/resources/builtin-skills/', import.meta.url);
-await rm(skillsOutput, {recursive: true, force: true});
-await cp(new URL('../src/resources/builtin-skills/', import.meta.url), skillsOutput, {recursive: true});
+// Ship method declarations alongside the skills they reference. Never leave deleted entries in dist.
+for (const kind of ['builtin-skills', 'builtin-commands']) {
+  const output = new URL('../dist/src/resources/' + kind + '/', import.meta.url);
+  await rm(output, {recursive: true, force: true});
+  await cp(new URL('../src/resources/' + kind + '/', import.meta.url), output, {recursive: true});
+}
 
 // Ship the shared navigation/category signpost and remove the retired singular filename.
 await rm(new URL('../dist/src/tools/AGENT.md', import.meta.url), {force: true});

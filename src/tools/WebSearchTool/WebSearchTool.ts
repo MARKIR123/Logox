@@ -12,7 +12,7 @@ const domain = z.string().trim().toLowerCase().min(1).max(253)
   .transform(value => domainToASCII(value).replace(/\.$/, ''))
   .pipe(z.string().min(1).max(253));
 export const webSearchSchema = z.strictObject({
-  query: z.string().trim().min(1).max(128).describe('Search terms, with distinctive names, versions or error text'),
+  query: z.string().trim().min(1).max(512).describe('Search terms, with distinctive names, versions or error text. For site filters prefer allowed_domains.'),
   allowed_domains: z.array(domain).max(20).optional().describe('Only these hostnames and their subdomains'),
   blocked_domains: z.array(domain).max(20).optional().describe('Exclude these hostnames and their subdomains'),
   count: z.number().int().min(1).max(20).optional().describe('Maximum results (default 8)'),

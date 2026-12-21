@@ -1,9 +1,11 @@
-import {mkdir, readFile, readdir, rm, stat, writeFile, rename} from 'node:fs/promises';
+import {mkdir, realpath, readFile, readdir, rm, stat, writeFile, rename} from 'node:fs/promises';
 import {homedir} from 'node:os';
-import {dirname, join} from 'node:path';
-import {randomUUID} from 'node:crypto';
+import {basename, dirname, join} from 'node:path';
+import {createHash, randomUUID} from 'node:crypto';
 import {parse as parseYaml, stringify as stringifyYaml} from 'yaml';
 import {z} from 'zod';
+import {normalizeForHash} from '../config/project-data.js';
+import type {Snapshots} from '../tools/snapshots.js';
 
 export const memoryTypeSchema = z.enum(['user', 'feedback', 'project', 'reference']);
 export type MemoryType = z.infer<typeof memoryTypeSchema>;
@@ -97,13 +99,34 @@ export function parseMemoryFile(raw: string, teamSource?: {name: string}): Omit<
   }
 }
 
+const validRecord = (record: MemoryDraft, scope: MemoryScope): MemoryRecord => memoryRecordSchema.parse({
+  name: record.name, description: record.description, type: record.type, content: record.content, scope,
+  reason: record.reason, provenance: record.provenance, recordedAt: record.recordedAt, visibleScope: record.visibleScope,
+  ...(record.learnedAt ? {learnedAt: record.learnedAt} : {}),
+  ...(record.learnedBy ? {learnedBy: record.learnedBy} : {}),
+});
+
 const bySlot = (a: MemoryRecord, b: MemoryRecord) => (a.scope === b.scope ? 0 : a.scope === 'project' ? -1 : 1) || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
+
+export interface MemorySnapshot {
+  readonly records: readonly MemoryRecord[];
+  readonly revisions: ReadonlyMap<string, string>;
+}
+export interface MemoryGuard {readonly snapshot: MemorySnapshot; readonly written: ReadonlySet<string>}
+/** A guarded write refused because the record changed since the snapshot (or the actor wrote it itself): the newer version wins. */
+export class MemoryConflictError extends Error {}
+/** What a record file holds after a write whose receipt was lost: exactly that draft, still the snapshot's version, something else, or unknown. */
+export type MemoryReadBack = 'persisted' | 'unchanged' | 'changed' | 'unreadable';
+const revision = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+/** The revision a snapshot would record for this file now: `null` when it is missing, `undefined` when it cannot be read. */
+export const fileRevision = (path: string): Promise<string | null | undefined> =>
+  readFile(path).then(revision, (error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : undefined);
 
 export class MemoryStore {
   readonly projectDir: string;
   readonly userDir: string;
 
-  constructor(projectDir: string, userDir: string = homedir()) {
+  constructor(projectDir: string, userDir: string = homedir(), private readonly locks?: Pick<Snapshots, 'withLock'>) {
     this.projectDir = projectDir;
     this.userDir = userDir;
   }
@@ -116,8 +139,18 @@ export class MemoryStore {
     return join(this.dirFor(scope), 'MEMORY.md');
   }
 
+  /** Capture the exact bytes parsed for this request, not a second read after the model responds. */
+  async snapshot(): Promise<MemorySnapshot> {
+    const revisions = new Map<string, string>();
+    return {records: await this.scan(undefined, revisions), revisions};
+  }
+
   /** Records sorted by scope (project first) and name, so the order never depends on the file system. A file that is not a valid record is skipped. */
   async list(scope?: MemoryScope): Promise<readonly MemoryRecord[]> {
+    return this.scan(scope);
+  }
+
+  private async scan(scope?: MemoryScope, revisions?: Map<string, string>): Promise<readonly MemoryRecord[]> {
     const scopes: MemoryScope[] = scope ? [scope] : ['project', 'user'];
     const results: MemoryRecord[] = [];
     const seenDirs = new Set<string>();
@@ -131,41 +164,76 @@ export class MemoryStore {
         if (!file.endsWith('.md') || file === 'MEMORY.md') continue;
         const fullPath = join(dir, file);
         try {
-          const parsed = parseMemoryFile(await readFile(fullPath, 'utf8'));
+          const bytes = await readFile(fullPath);
+          const parsed = parseMemoryFile(bytes.toString('utf8'));
           if (!parsed) continue;
           const learnedAt = parsed.learnedAt ?? (await stat(fullPath)).mtime.toISOString().slice(0, 10);
           const record = memoryRecordSchema.safeParse({...parsed, learnedAt, name: file.slice(0, -3), scope: s, filePath: fullPath});
-          if (record.success) results.push(record.data);
+          if (record.success) {
+            results.push(record.data);
+            revisions?.set(fullPath, revision(bytes));
+          }
         } catch {}
       }
     }
     return results.sort(bySlot);
   }
 
+  /** Commit only against the version used to compose the request. Missing is not the same as unreadable. */
+  private async commit(path: string, guard: MemoryGuard | undefined, change: () => Promise<void>): Promise<void> {
+    if (!guard) return change();
+    const canonical = join(await realpath(dirname(path)), basename(path));
+    if (guard.written.has(normalizeForHash(path)) || guard.written.has(normalizeForHash(canonical))) throw new MemoryConflictError('Already written');
+    const checked = async () => {
+      const current = await readFile(path).then(revision, error => {
+        if (error.code !== 'ENOENT') throw error;
+        return undefined;
+      });
+      if (current !== guard.snapshot.revisions.get(path)) throw new MemoryConflictError('Memory changed');
+      await change();
+    };
+    return this.locks ? this.locks.withLock(canonical, checked) : checked();
+  }
+
   /** Validates the record, then writes its file and the derived index. Throws on an invalid record. */
-  async save(record: MemoryDraft, scope: MemoryScope = 'project'): Promise<string> {
-    const valid = memoryRecordSchema.parse({
-      name: record.name, description: record.description, type: record.type, content: record.content, scope,
-      reason: record.reason, provenance: record.provenance, recordedAt: record.recordedAt, visibleScope: record.visibleScope,
-      ...(record.learnedAt ? {learnedAt: record.learnedAt} : {}),
-      ...(record.learnedBy ? {learnedBy: record.learnedBy} : {}),
-    });
+  async save(record: MemoryDraft, scope: MemoryScope = 'project', guard?: MemoryGuard): Promise<string> {
+    const valid = validRecord(record, scope);
     const dir = this.dirFor(valid.scope);
     await mkdir(dir, {recursive: true});
     const targetFile = join(dir, `${valid.name}.md`);
-    await this.atomicWrite(targetFile, serializeMemoryFile(valid));
+    await this.atomicWrite(targetFile, serializeMemoryFile(valid), guard);
     await this.rebuildIndex(valid.scope);
     return targetFile;
   }
 
-  /** True when the record existed and was removed. */
-  async delete(name: string, scope: MemoryScope = 'project'): Promise<boolean> {
+  /**
+   * Reads the record file back after a save that threw: `persisted` when it holds exactly the bytes `save` writes for this draft (the index is rebuilt
+   * then), `unchanged` when it still holds the snapshot's version (or is still missing), `changed` for any other version, `unreadable` when it cannot be read.
+   */
+  async readBack(record: MemoryDraft, scope: MemoryScope, snapshot: MemorySnapshot): Promise<MemoryReadBack> {
+    let valid: MemoryRecord;
+    try {valid = validRecord(record, scope);} catch {return 'unchanged';}
+    const path = join(this.dirFor(valid.scope), `${valid.name}.md`);
+    let bytes: Buffer | undefined;
+    try {bytes = await readFile(path);} catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'unreadable';
+    }
+    if (bytes && bytes.toString('utf8') === serializeMemoryFile(valid)) {
+      await this.rebuildIndex(valid.scope).catch(() => {});
+      return 'persisted';
+    }
+    return (bytes ? revision(bytes) : undefined) === snapshot.revisions.get(path) ? 'unchanged' : 'changed';
+  }
+
+  /** True when the record existed and was removed; with a guard, a record changed since the snapshot throws `MemoryConflictError`. */
+  async delete(name: string, scope: MemoryScope = 'project', guard?: MemoryGuard): Promise<boolean> {
     if (!memoryNameSchema.safeParse(name).success) return false;
     const targetFile = join(this.dirFor(scope), `${name}.md`);
     try {
       if (!(await stat(targetFile)).isFile()) return false;
-      await rm(targetFile, {force: true});
-    } catch {
+      await this.commit(targetFile, guard, () => rm(targetFile, {force: true}));
+    } catch (error) {
+      if (error instanceof MemoryConflictError) throw error;
       return false;
     }
     await this.rebuildIndex(scope).catch(() => {});
@@ -214,12 +282,12 @@ export class MemoryStore {
     await this.atomicWrite(this.indexPathFor(scope), lines.length > 0 ? `${lines.join('\n')}\n` : '');
   }
 
-  private async atomicWrite(path: string, content: string): Promise<void> {
+  private async atomicWrite(path: string, content: string, guard?: MemoryGuard): Promise<void> {
     await mkdir(dirname(path), {recursive: true});
     const temp = `${path}.${randomUUID()}.tmp`;
     try {
       await writeFile(temp, content, 'utf8');
-      await rename(temp, path);
+      await this.commit(path, guard, () => rename(temp, path));
     } finally {
       await rm(temp, {force: true}).catch(() => {});
     }

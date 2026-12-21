@@ -1,4 +1,5 @@
 import {isFinished} from '../runtime/activity-status.js';
+import {skippedForSteer} from '../runtime/steer.js';
 import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import type {ThinkingEffort} from '../config/model-preferences.js';
@@ -28,6 +29,7 @@ import {filePathOf} from './aliases.js';
 import {executeRead} from './ReadTool/ReadTool.js';
 import {executeSkill, type SkillLibrary} from './SkillTool/SkillTool.js';
 import {executeWrite} from './WriteTool/WriteTool.js';
+import {boardWriteNote} from '../actors/bulletin-handoff.js';
 import {executeEdit} from './EditTool/EditTool.js';
 import {executeGlob} from './GlobTool/GlobTool.js';
 import {executeGrep} from './GrepTool/GrepTool.js';
@@ -225,7 +227,7 @@ export class Tools {
   }
 
   /** Told the canonical path of every file a Read returned successfully (skill usage counting); an observer's failure never reaches the call. */
-  onSkillRead: ((path: string, context: ActorContext) => void) | undefined;
+  onSkillRead: ((path: string, context: ActorContext, evidence: string | Buffer, skill?: import('../resources/manager.js').SkillResource, complete?: boolean) => void) | undefined;
   /** Known remote observations can share the Script read queue. */
   mcpReadOnly?: (server: string, name: string, scope: Pick<ActorContext, 'sessionId' | 'ownerId'>) => boolean;
   /** Milliseconds a foreground Shell command may run before it moves to the background (0 never); read per call so a `/settings` change applies at once. */
@@ -306,6 +308,7 @@ export class Tools {
       [finish, watched] = await Promise.all([beginWorkspaceAudit(root), this.snapshots.views.watchShell(owner, context.sessionId, context.activityId)]);
     } finally {release?.();}
     if (stopped) return stoppedBeforeStart(stopped.by, stopped.reason);
+    if (context.steerPending?.()) return skippedForSteer();
     const result = await run();
     if (context.signal.aborted) return result;
     return finish(result, path => (this.toolWrites.get(process.platform === 'win32' ? path.toLowerCase() : path) ?? 0) < started, async changed => {
@@ -341,9 +344,9 @@ export class Tools {
   }
   /** Forgets what an actor saw of files: its context was folded or compacted, so no content or note is in its view any more. */
   forgetFileViews(sessionId: string, ownerId: string): void {this.snapshots.views.reset(ownerId, sessionId);}
-  /** A fold re-attached these files to the actor's request (`context/file-restore.ts`): they count as read at exactly the bytes it was shown, so an Edit right after works and a later outside change is still caught by the stale-read guards. */
-  noteRestoredReads(sessionId: string, ownerId: string, files: readonly {path: string; bytes: Uint8Array; shown: number}[]): void {
-    for (const file of files) this.snapshots.observe(file.path, file.bytes, ownerId, sessionId, {from: 1, to: file.shown});
+  /** A fold can establish an Edit baseline, never acknowledge a peer write on behalf of a real Read. */
+  noteRestoredReads(sessionId: string, ownerId: string, files: readonly import('../context/file-restore.js').RestoredRead[]): void {
+    for (const file of files) this.snapshots.views.restore(file.path, file.bytes, ownerId, sessionId, file.ranges);
   }
   /** Releases everything a closed session registered here; other sessions keep their guards, probes, workers and environments. */
   async releaseSession(sessionId: string): Promise<void> {
@@ -498,6 +501,7 @@ export class Tools {
     let normalizedInput: unknown;
     try {
       context.signal.throwIfAborted();
+      if (context.steerPending?.()) return skippedForSteer();
       const canonical = canonicalToolName(call.name);
       // Before its arguments are parsed: whatever a fork passes to a dispatching or coordinating tool, the answer is the same refusal.
       if (context.via?.fork && canonical && ((FORK_REFUSED_TOOLS as readonly string[]).includes(canonical) || this.registryFor(context.sessionId)?.getMetadata(canonical)?.category === 'orchestration')) {
@@ -533,18 +537,16 @@ export class Tools {
       if (name === 'AskUserQuestion') {
         const args = schemas.AskUserQuestion.parse(parsed);
         const access = await this.permissionGuard(context).authorizeDetailed({tool: 'ask_user', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
-        if (!access.allowed) {
-          return refused(access);
-        }
+        if (context.steerPending?.()) return skippedForSteer();
+        if (!access.allowed) return refused(access);
         return executeAskUserQuestion(args, context);
       }
 
       if (name === 'WebFetch') {
         const args = schemas.WebFetch.parse(parsed);
         const access = await this.permissionGuard(context).authorizeDetailed({tool: 'web_fetch', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
-        if (!access.allowed) {
-          return refused(access);
-        }
+        if (context.steerPending?.()) return skippedForSteer();
+        if (!access.allowed) return refused(access);
         context.startTool?.();
         const web = this.host.webFor(context.sessionId), url = webUrl(args.url);
         const humanInput = web?.humanInput(context) ?? context.humanInputs?.().join('\n');
@@ -556,9 +558,8 @@ export class Tools {
       if (name === 'WebSearch') {
         const args = schemas.WebSearch.parse(parsed);
         const access = await this.permissionGuard(context).authorizeDetailed({tool: 'web_search', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
-        if (!access.allowed) {
-          return refused(access);
-        }
+        if (context.steerPending?.()) return skippedForSteer();
+        if (!access.allowed) return refused(access);
         const web = this.host.webFor(context.sessionId);
         context.startTool?.();
         return await executeWebSearch(args, await web?.search(context) ?? {config: DEFAULT_WEB_CONFIG, fetcher: fetch}, context.signal);
@@ -567,9 +568,8 @@ export class Tools {
       if (name === 'Automa') {
         const args = schemas.Automa.parse(normalizeAutomaInput(parsed));
         const access = await this.permissionGuard(context).authorizeDetailed({tool: 'automa', paths: [], risky: false, effect: 'read'}, JSON.parse(JSON.stringify(args)), context);
-        if (!access.allowed) {
-          return refused(access);
-        }
+        if (context.steerPending?.()) return skippedForSteer();
+        if (!access.allowed) return refused(access);
         context.startTool?.();
         return await runAutoma({
           cwd: this.cwd, host: this.host,
@@ -591,7 +591,7 @@ export class Tools {
         // Reads only skill files Logox already loaded for this actor, so there is nothing to approve.
         const args = schemas.Skill.parse(parsed);
         context.startTool?.();
-        return await executeSkill(args, context.ownerId, this.skills, path => this.onSkillRead?.(path, context));
+        return await executeSkill(args, context.ownerId, this.skills, (path, revision, skill) => this.onSkillRead?.(path, context, revision, skill));
       }
 
       if (name === 'ShellJob') {
@@ -683,6 +683,7 @@ export class Tools {
       let policy: string;
       do {
         const verdict = await guard.authorizeDetailed(target, permissionArgs, context);
+        if (context.steerPending?.()) return skippedForSteer();
         if (!verdict.allowed) return refused(verdict);
         policy = guard.policy(context.sessionId);
         context.signal.throwIfAborted();
@@ -695,21 +696,24 @@ export class Tools {
         }
       } while (policy !== guard.policy(context.sessionId));
 
+      if (context.steerPending?.()) return skippedForSteer();
       context.startTool?.();
 
       if (name === 'Read') {
-        const read = await executeRead(schemas.Read.parse(parsed), path, this.snapshots, context.via?.workerId ?? context.ownerId, context.sessionId, context.activityId);
-        if (!read.isError) try {this.onSkillRead?.(path, context);} catch {}
-        return read;
+        return await executeRead(schemas.Read.parse(parsed), path, this.snapshots, context.via?.workerId ?? context.ownerId, context.sessionId, context.activityId,
+          (bytes, complete) => this.onSkillRead?.(path, context, bytes, undefined, complete), context.signal);
       }
       if (name === 'Write' || name === 'Edit') {
         const owner = context.via?.workerId ?? context.ownerId;
+        let saved: Buffer | undefined;
+        const capture = memoryRecord && !context.via && isMemoryRecord(path, root) ? (bytes: Buffer) => {saved = bytes;} : undefined;
         const write = await this.withOverreachNote(path, context, () => name === 'Write'
-          ? executeWrite(schemas.Write.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), context.sessionId, context.inScript)
-          : executeEdit(schemas.Edit.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, context.sessionId, context.inScript));
+          ? executeWrite(schemas.Write.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), context.sessionId, context.inScript, capture)
+          : executeEdit(schemas.Edit.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, context.sessionId, context.inScript, capture));
         if (write.isError) return write;
         const workspaceWrite = inside(root, path) && !isScratchpadPath(path, getScratchpadDir(this.cwd, context.sessionId)) ? {workspaceWrite: true as const} : {};
-        const file = {...write, ...workspaceWrite, fileWritten: true as const};
+        const note = saved ? await boardWriteNote(root, path, saved).catch(() => '') : '';
+        const file = {...write, ...workspaceWrite, fileWritten: true as const, text: write.text + note};
         if (fileRun === undefined) return file;
         // Re-enter the normal Shell path after the edit lock is released. The step id still owns permission UI, process stop and the log.
         const shell = await this.execute({id: call.id, name: 'Shell', arguments: JSON.stringify({command: fileRun})}, context);
@@ -734,6 +738,7 @@ export class Tools {
         if (!args.run_in_background) return await this.withWorkspaceAudit(context, exec, call.id);
         // Only attribute changes up through the startup receipt. Detached activity has no bounded audit window.
         const watched = await this.snapshots.views.watchShell(context.ownerId, context.sessionId, context.activityId);
+        if (context.steerPending?.()) return skippedForSteer();
         const result = await exec();
         await this.snapshots.views.shellWrote([], context.ownerId, context.sessionId, watched);
         return result;

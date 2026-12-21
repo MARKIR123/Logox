@@ -72,6 +72,7 @@ export function createProviderManagement(deps: ProviderManagementDeps) {
   const wizardRows = async (): Promise<WizardProviderRow[]> => {
     const stored = await registry.auth.providers();
     const account = new Set<string>();
+    if (authentication.accounts && (await registry.auth.oauthProfiles()).length) account.add('openai-auth');
     for (const name of stored) if (presets[name]?.account && (await registry.auth.credential(name))?.type === 'oauth') account.add(name);
     const records = new Map((await registry.customStorage.list().catch(() => [])).map(record => [record.name, record]));
     const listed = new Set(registry.templateNames());
@@ -101,19 +102,24 @@ export function createProviderManagement(deps: ProviderManagementDeps) {
       };
     });
   };
-  const syncCredential = async (name: string, owner: string, defaultModel?: string) => {
-    try {await saveSelection(registry.candidate(name, defaultModel));}
-    catch {notice('Credential saved; model preference was not updated.', 'command_error', owner);}
-    await modelPool.syncProvider(name).catch(() => {});
-  };
   /**
    * Local provider form: project wizard questions into the private UI form channel.
    * Questions are not attached to an activity, so they appear only in the bottom dock, not in the timeline or ledger.
    */
-  const loginWizard = async (source: string, entry?: string) => {
+  const loginWizard = async (source: string, entry?: string, origin: 'command' | 'providers' | 'replace-key' = 'command') => {
+    // In the management page, adding credentials is not a request to switch models.
+    const preserveModel = origin !== 'command' && Boolean(selection().model);
+    const syncCredential = async (name: string, defaultModel?: string) => {
+      if (!preserveModel) {
+        try {await saveSelection(registry.candidate(name, defaultModel));}
+        catch {notice('Credential saved; model preference was not updated.', 'command_error', source);}
+      }
+      await modelPool.syncProvider(name).catch(() => {});
+    };
     if (authentication.getSnapshot()) throw new Error('Authentication is in progress, please complete or cancel first');
     return runLoginWizard({
       ask: authentication.ask,
+      ...(authentication.accounts ? {chooseAccount: () => authentication.chooseAccount(), missingAccount: !!authentication.accounts.view().selected} : {}),
       askBatch: authentication.askBatch,
       discoverModels: async (record, key) => {
         // A provider the registry already knows, edited without a new key, is listed the way the model picker lists it (stored credential, offline fallbacks).
@@ -146,24 +152,24 @@ export function createProviderManagement(deps: ProviderManagementDeps) {
           throw error;
         }
         await registry.syncCustom();
-        await syncCredential(record.name, source, record.models?.[0]);
+        await syncCredential(record.name, record.models?.[0]);
       },
       saveKey: async (name, key) => {
         await registry.auth.save(name, key, signal);
         await registry.ensureTemplateRecord(name);
-        await syncCredential(name, source);
+        await syncCredential(name);
       },
       saveCustom: async record => {
         const previous = await registry.customStorage.get(record.name);
         await registry.customStorage.save({...previous, ...record, api: record.api});
         await registry.syncCustom().catch(() => {});
-        await syncCredential(record.name, source, record.models?.[0]);
+        await syncCredential(record.name, record.models?.[0]);
       },
       users: async name => usersLabel(providerUsers(name)),
       removeCustom: name => removeProvider(name, source),
       signOut: async name => {await registry.auth.remove(name);},
-      browserLogin: async name => presets[name]?.account ? authentication.browserLogin(name) : 'unsupported',
-    }, entry);
+      browserLogin: async name => presets[name]?.account ? authentication.browserLogin(name, preserveModel) : 'unsupported',
+    }, entry, origin === 'replace-key');
   };
   return {providerUsers, usersLabel, removeProvider, wizardRows, loginWizard};
 }

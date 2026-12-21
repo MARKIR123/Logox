@@ -60,7 +60,10 @@ test('approvals and answers are addressed to their session; a project rule re-ev
     assert.ok(page.tabs[0]!.lines.some(line => line.includes(a.id)));
     assert.ok(!JSON.stringify(page).includes(b.id));
     assert.deepEqual(JSON.parse(JSON.stringify(page)), page);
-    const bench = await f.hub.query(a.id, 'workbench', 'techne');
+    const roster = await f.hub.query(a.id, 'workbench', 'techne');
+    assert.equal(roster.title, 'Workbench · Team');
+    assert.equal(roster.workbench?.actorId, null);
+    const bench = await f.hub.query(a.id, 'workbench me', 'techne');
     assert.equal(bench.title, 'Workbench · techne');
     assert.equal(bench.tabs.length, 4);
     assert.ok(!JSON.stringify(bench).includes(b.id));

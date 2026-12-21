@@ -6,7 +6,8 @@ import type {LoginFlow, LoginState, WizardDraft} from '../../providers/login.js'
 import {readQuestionClipboard} from '../terminal/clipboard.js';
 
 /** The accepted interactive panel, not the runtime tool-answer reducer. */
-export function LoginWizardPanel({flow, state, width, height, y}: {
+export function LoginWizardPanel({flow, state, width, height, y, embedded}: {
+  embedded?: boolean | undefined;
   flow: LoginFlow; state: LoginState; width: number; height: number; y: number;
 }) {
   const wizard = state.wizard!;
@@ -31,9 +32,9 @@ export function LoginWizardPanel({flow, state, width, height, y}: {
     ...(question.defaultSelected ? {defaultSelected: question.defaultSelected.map(id => options.find(option => option.id === id)?.label ?? id)} : {}),
   };
   const panelRef = useRef<DOMElement>(null), panelHeight = useContentHeight(panelRef);
-  return <Box width={width} height={height} flexDirection="column" justifyContent="flex-end" overflow="hidden">
+  return <Box width={width} height={height} flexDirection="column" justifyContent={embedded ? 'flex-start' : 'flex-end'} overflow="hidden">
     <Box ref={panelRef} flexDirection="column" flexShrink={0}><QuestionPanel key={`${wizard.key}:${wizard.index}`} question={panel} position={wizard.index + 1}
-    total={wizard.questions.length} answered={wizard.answered} width={width} height={height} y={y + Math.max(0, height - panelHeight)}
+    total={wizard.questions.length} answered={wizard.answered} width={width} height={height} y={embedded ? y : y + Math.max(0, height - panelHeight)}
     collapsed={Boolean(state.collapsed)} onToggleFold={flow.toggleWizardFold}
     {...(initialDraft ? {initialDraft: toPanel(initialDraft)} : {})}
     onDraftChange={answer => flow.keepWizardDraft(fromPanel(answer))}

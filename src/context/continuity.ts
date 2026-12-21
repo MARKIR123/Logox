@@ -21,10 +21,13 @@ export function retainRuntimeContext(messages: readonly ModelMessage[], activity
   messages.forEach((message, index) => {
     if (message.role !== 'context' || message.kind === 'ledger' || isTransientContext(message)) return;
     let key: string, retained = message;
-    if (message.kind === 'environment-baseline') key = message.kind;
-    else if (message.kind === 'environment-change') {
-      key = message.kind;
-      retained = {...message, text: 'Restored execution environment:\n' + formatEnvironment(executionEnvironmentSchema.parse(message.data))};
+    if (message.kind === 'environment-baseline' || message.kind === 'environment-change') {
+      key = 'environment';
+      if (message.kind === 'environment-change') {
+        const current = executionEnvironmentSchema.parse(message.data);
+        // A snapshot replaces older preferences, including a name cleared since the previous live turn.
+        retained = {...message, text: 'Restored execution environment:\n' + formatEnvironment({...current, userName: current.userName ?? ''})};
+      }
     } else if (message.kind === 'capability-change') key = message.kind + ':' + String(message.data?.scope ?? '') + ':' + String(message.data?.baseline === true);
     else {
       if (!activityId || message.data?.activityId !== activityId) return;

@@ -7,9 +7,9 @@ export function workbenchFixture(): TeamWorkbenchSnapshot {
     inputTokens, outputTokens: 10, cacheReadTokens: 20, cacheWriteTokens: 5,
     costs: [{currency: 'USD', estimated, partialCount: 0, zeroCostCount: 0}], unpricedCalls: 1,
   });
-  const tool = {assetId: 'tool:mcp:demo:render', name: 'render'};
+  const tool = {public: true, current: true, assetId: 'tool:mcp:demo:render', name: 'render'};
   const program = {assetId: 'program:design/render', name: 'design/render'};
-  const skill = {assetId: 'skill:project:lighting', name: 'lighting', scope: 'project' as const,
+  const skill = {public: true, current: true, assetId: 'skill:project:lighting', name: 'lighting', scope: 'project' as const,
     visibleActors: ['techne'], stale: true, triggerScope: 'src/ui/**'};
   const verification = {status: 'changed_since_check' as const, currentRevision: 'new-revision', verifiedRevision: 'old-revision'};
   const programs = [{...program, installed: true, verification}];

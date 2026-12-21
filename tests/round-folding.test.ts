@@ -293,6 +293,52 @@ test('a human input, peer message or delivered report starts a new thinking boun
   } finally {await f.cleanup();}
 });
 
+async function summarized(journal: Journal, id: string) {
+  const who = {version: 1 as const, sessionId: SESSION, ownerId: 'logox', activityId: id};
+  await journal.append({...who, role: 'user', text: 'request ' + id});
+  await journal.append({...who, role: 'assistant', text: '', message: {role: 'assistant', text: '', toolCalls: [{id, name: 'Read', arguments: '{}'}]}});
+  const text = 'raw process '.repeat(1400);
+  await journal.append({...who, role: 'tool', text, message: {role: 'tool', name: 'Read', text, callId: id, isError: false}});
+  await journal.append({...who, role: 'assistant', text: 'done\n<synopsis title="' + id + '">Keep offline; tests pending: ' + id + '.</synopsis>'});
+  await journal.finishRecord(SESSION, 'logox', id, 'completed');
+}
+
+for (const pressure of [false, true]) test('cold return prefers recent model summaries before tool archives; pressure=' + pressure, async () => {
+  const f = await workspace();
+  try {
+    const id = {sessionId: SESSION, ownerId: 'logox', activityId: 'next'};
+    await summarized(f.journal, 'first'); await summarized(f.journal, 'second');
+    await open(f.journal, 'logox', 'next', 'continue here');
+    const config = options(f.journal, coldClock, pressure ? {max_budget_tokens: 5000} : {});
+    const manager = new ContextManager(config);
+    const archive = mock.method(f.journal, 'archive');
+    await manager.roundStart(id, base, signal, {keepLast: false});
+    const sent = (await manager.prepare(id, base, signal)).request;
+    assert.deepEqual(await folds(f.journal, 'logox'), [0, 4]);
+    assert.equal(archive.mock.callCount(), 0);
+    assert.ok(texts(sent).some(s => s.startsWith('T2|second|Keep offline; tests pending: second.') && s.endsWith('|5-8')));
+    assert.ok(texts(sent).includes('continue here'));
+    assert.ok(!texts(sent).join('').includes('raw process'));
+    assert.deepEqual((await new ContextManager({...config, journal: new Journal(f.directory)}).prepare(id, base, signal)).request, sent);
+    assert.equal((await f.journal.loadRaw(SESSION, 'logox')).length, 9);
+  } finally {await f.cleanup();}
+});
+
+test('cold recent expansion leaves active work, outstanding peer work and a stopped tail intact', async () => {
+  const f = await workspace();
+  try {
+    const id = {sessionId: SESSION, ownerId: 'logox', activityId: 'next'};
+    await summarized(f.journal, 'first'); await round(f.journal, 'logox', 'halt', 'cancelled', 4000);
+    await open(f.journal, 'logox', 'next');
+    for (const extra of [{}, {...coldClock, peerWork: () => true}]) {
+      await new ContextManager(options(f.journal, extra)).roundStart(id, base, signal, {keepLast: false});
+      assert.deepEqual(await folds(f.journal, 'logox'), []);
+    }
+    await new ContextManager(options(f.journal, coldClock)).roundStart(id, base, signal, {keepLast: false});
+    assert.deepEqual(await folds(f.journal, 'logox'), [0]);
+  } finally {await f.cleanup();}
+});
+
 test('Logox folds to its latest two rounds when its cache has expired, measured from the ledger timestamp of its last reply', async () => {
   const f = await workspace();
   try {
@@ -499,6 +545,57 @@ test('the index-line merge fires only when the lines themselves keep the request
   } finally {await second.cleanup();}
 });
 
+test('an absent round record is not evidence of a failed task', async () => {
+  const f = await workspace();
+  try {
+    await open(f.journal, 'techne', 'unsealed', 'Review the UI only');
+    await f.journal.append({version: 1, sessionId: SESSION, ownerId: 'techne', activityId: 'unsealed', role: 'assistant', text: 'Draft. '.repeat(800)});
+    await round(f.journal, 'techne', 'broken', 'failed');
+    // A later completion unpins the real failure so both spans appear in the same index.
+    await round(f.journal, 'techne', 'later');
+    await open(f.journal, 'techne', 'next');
+    const {request} = await new ContextManager(options(f.journal)).prepare({sessionId: SESSION, ownerId: 'techne'}, base, signal, true);
+    const index = texts(request).find(line => line.startsWith('T1|'))!;
+    assert.match(index, /Review the UI only.*\[runtime\] Outcome unknown.*\|1-2$/);
+    assert.doesNotMatch(index, /failed/i);
+    assert.ok(texts(request).some(line => /^T2\|.*\[failed\]/.test(line)));
+  } finally {await f.cleanup();}
+});
+
+test('after an overview, later summaries append once and the next merge consumes the prior overview, not its hidden rounds', async () => {
+  const f = await workspace();
+  const requests: ModelRequest[] = [];
+  const provider: Provider = {async respond(request) {
+    requests.push(request);
+    return {message: {role: 'assistant', text: 'Overview ' + requests.length}, stop: 'complete'};
+  }};
+  const identity = {sessionId: SESSION, ownerId: 'techne'};
+  const view = (window: number) => new ContextManager(options(new Journal(f.directory), {
+    model: () => ({identity: 'test', window}), summarizer: () => ({model: {identity: 'summary', window: 200000}, provider}),
+  }));
+  try {
+    for (let n = 1; n <= 40; n++) await round(f.journal, 'techne', 'old' + n, 'completed', 700);
+    await view(2400).prepare(identity, base, signal);
+    assert.equal(requests.length, 1);
+    await open(f.journal, 'techne', 'decision');
+    await f.journal.append({...identity, version: 1, activityId: 'decision', role: 'assistant', text: 'Draft. '.repeat(300) + '\n<synopsis title="Choice">No release.</synopsis>'});
+    await f.journal.finishRecord(SESSION, 'techne', 'decision', 'completed');
+    const {request} = await view(131072).prepare(identity, base, signal, true);
+    const lines = texts(request);
+    assert.ok(lines[0]!.includes('Overview 1') && lines[0]!.includes('Source ledger:'));
+    assert.ok(!lines.some(l => l.startsWith('T1|')));
+    assert.equal(lines.filter(l => l === 'T41|Choice|No release.|81-82').length, 1);
+    for (let n = 0; n < 40; n++) await round(f.journal, 'techne', 'later' + n, 'completed', 700);
+    const merged = await view(2400).prepare(identity, base, signal);
+    assert.equal(requests.length, 2);
+    const input = texts(requests[1]!).join('\n');
+    assert.match(input, /Overview 1[\s\S]*T41\|Choice\|No release/);
+    assert.doesNotMatch(input, /T1\|/);
+    assert.match(texts(merged.request)[0]!, /Overview 2/);
+    assert.equal((await f.journal.rounds(SESSION, 'techne', await f.journal.load(SESSION, 'techne'))).length, 81);
+  } finally {await f.cleanup();}
+});
+
 test('routine fold state survives a restart', async () => {
   const f = await workspace();
   try {
@@ -660,6 +757,26 @@ test('inside a plan a stopped round of an earlier segment stays pinned', async (
   } finally {await f.cleanup();}
 });
 
+test('only a single completed Director round with a model synopsis can refer out for plan evidence', async () => {
+  const f = await workspace();
+  try {
+    const j = f.journal;
+    for (const [id, key] of [['single', 'P'], ['before', 'Q'], ['after', 'Q'], ['runtime', 'R']] as const) {
+      if (id === 'runtime') await round(j, 'logox', id, 'completed', 400, 1);
+      else await summarized(j, id);
+      await root(j, 'logox', id, key);
+    }
+    await open(j, 'logox', 'next'); await root(j, 'logox', 'next', 'N');
+    const identity = {sessionId: SESSION, ownerId: 'logox', activityId: 'next'};
+    const manager = new ContextManager(options(j, {...coldClock, segments: () => ({planRoot: 'N',
+      digest: (key, compact) => key + (compact ? ' ref' : ' details')})}));
+    await manager.roundStart(identity, base, signal, {keepLast: false});
+    const all = texts((await manager.prepare(identity, base, signal)).request);
+    assert.deepEqual(all.filter(text => /^[PQR] /.test(text)), ['P ref', 'Q details', 'R details']);
+    assert.match(all[all.indexOf('P ref') + 1]!, /^T1\|single\|Keep offline; tests pending: single\.\|1-4$/);
+  } finally {await f.cleanup();}
+});
+
 test('a whole ended plan segment shows one plan digest line before its index lines, and the projected prefix stays byte-stable', async () => {
   const f = await workspace();
   try {
@@ -696,6 +813,17 @@ test('no digest line while the segment is only partly folded or the plan has no 
     assert.deepEqual(await folds(f.journal, 'logox'), [0, 2]);
     assert.equal(texts(request).filter(text => text.startsWith('Plan p1')).length, 0, 'the line is decided at fold time');
   } finally {await f.cleanup();}
+});
+
+test('compact plan header retains a usable path or keeps the evidence and any exceptions inline', () => {
+  const accepted = {evidence: ['249 checks passed including the five handoff paths']};
+  const plan = {id: 'p126', title: 'Handoff', status: 'closed', nodes: [{id: '1', title: 'Check', accepted}]};
+  const path = '.logox/plans/custom-p126.md';
+  assert.equal(formatPlanDigest(plan, path), 'Plan p126 "Handoff" closed · ' + path);
+  assert.match(formatPlanDigest(plan), /249 checks/);
+  assert.equal(formatPlanDigest(plan, 'a'.repeat(200)), formatPlanDigest(plan));
+  assert.match(formatPlanDigest({...plan, status: 'abandoned'}, path), /249 checks/);
+  assert.match(formatPlanDigest({...plan, nodes: [...plan.nodes, {id: '2', title: 'Dropped', abandoned: true}]}, path), /Dropped \(abandoned\)/);
 });
 
 test('formatPlanDigest names plan, final status and top-level nodes with at most the first evidence item, capped', () => {

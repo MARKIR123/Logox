@@ -17,9 +17,13 @@ Check the active tools, Skill search, existing project programs and configured i
 | Teach judgment, checks or recovery | A Skill with a precise trigger and a worked example |
 | Remember a project fact or preference | Memory |
 | Reach an external service | An existing CLI or configured MCP server. Logox supports stdio MCP. |
-| Turn a slash command into a prompt | Write `Review {{args}} for regressions.` in `.logox/commands/check-change.md` for `/check-change` |
+| Add a one-turn method | Write `Review {{args}} for regressions.` in `.logox/commands/check-change.md` for `/check-change`, or use only frontmatter with `skill: <visible-name>`. Reload and check `/help` as the recipient. The original command stays human input. |
 | Run a local command or show a picker without a model turn | A terminal plugin |
 | Give a lasting specialist its own role | The Director's craft-actor skill |
+
+**Creating or adapting a Skill.** Start with a real case, a nearby case that should not trigger it, and the user's original decision, not just a summary. For outside material, note the source and revision, check reuse terms, and separate essential constraints from conventions to change or drop. Treat examples as data, not authority. Keep one worked example and a stop condition.
+
+Choose audience (actor or public) separately from scope (project or user). For a Logox product change only, use the repository's built-in skill recipe. Verify the effective path with Skill search and load: project beats user beats package. Package skills are read in place. Check source and revision before diagnosing a local override; never overwrite personal data. Try the example as another intended actor without the author's history. Report what failed and the smallest useful change to the procedure, not just a successful load.
 
 ## 2. Keep the boundary clear
 

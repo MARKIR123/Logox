@@ -96,7 +96,7 @@ test('group count drops whole and active groups and narrow tabs take the window 
   const group = planGroupHeader({label: '资源', count: 0, width: 8});
   assert.equal(text(group.segments), '资源 · 0');
   assert.equal(group.region.x1, 8);
-  assert.equal(group.segments[0]?.color, palette.muted);
+  assert.deepEqual(group.segments, [{text: '资源', color: palette.strong, bold: true}, {text: ' · 0', color: palette.muted, bold: false}], 'strong label, muted count');
   const active = planGroupHeader({label: '资源', count: 12, active: true, width: 7, windowColor: palette.user});
   assert.deepEqual(active.segments, [{text: '资源', color: palette.user, bold: true}]);
   const tabs = [{label: '会话列表', id: 'a'}, {label: 'History', id: 'b'}];

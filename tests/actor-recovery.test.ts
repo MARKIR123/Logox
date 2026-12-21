@@ -15,6 +15,7 @@ import {Resources} from '../src/resources/manager.js';
 import {loadConfig} from '../src/config/config.js';
 import {Journal} from '../src/store/journal.js';
 import {RuntimeStore} from '../src/runtime/store.js';
+import {answerEnvelope} from '../src/runtime/interactions.js';
 import {createTestApplication as createApplication} from './runtime-fixture.js';
 import {waitFor} from './wait-for.js';
 import type {ModelRequest, ModelTurn} from '../src/runtime/messages.js';
@@ -408,7 +409,7 @@ test('a failed continuation releases its source for another dispatch', {timeout:
   } finally {await f.close();}
 });
 
-for (const stop of ['user', 'director_cancel'] as const) test(`a continuation stopped by ${stop} requires later human input before either activity ID can resume`, {timeout: 8000}, async () => {
+for (const stop of ['user', 'director_cancel'] as const) test(`a continuation stopped by ${stop} requires explicit confirmation for either activity ID`, {timeout: 8000}, async () => {
   const started = barrier();
   let original = '', originalBatch = '', continuation = '', runs = 0;
   const results = new Map<string, Awaited<ReturnType<ActorServices['execute']>>>();
@@ -434,6 +435,8 @@ for (const stop of ['user', 'director_cancel'] as const) test(`a continuation st
       else if (prompt === 'Automatic retry') {
         await dispatch('automatic-original', {tasks: [resume(original)]});
         await dispatch('automatic-continuation', {tasks: [resume(continuation)]});
+      } else if (prompt === 'Do not resume. What time is it?') {
+        await dispatch('unrelated', {tasks: [resume(original)]});
       } else if (prompt === 'Please resume the stopped work') {
         await dispatch('ended-batch', {tasks: [], resumeBatch: originalBatch});
         await dispatch('human', {tasks: [resume(continuation)]});
@@ -464,9 +467,28 @@ for (const stop of ['user', 'director_cancel'] as const) test(`a continuation st
     }
     // The gate compares journal timestamps, which have millisecond resolution.
     await waitFor(Date.now, now => now > stopped.stoppedAt!);
-    const human = f.ensemble.dispatch('logox', 'Please resume the stopped work', 'direct');
-    f.services.resumeDirector(human.activityId);
-    await human.done;
+    assert.equal(f.store.interactions.list().length, 0, 'automatic attempts cannot prompt');
+    const propose = async (prompt: string, key: string, optionId: string) => {
+      const human = f.ensemble.dispatch('logox', prompt, 'direct');
+      f.services.resumeDirector(human.activityId);
+      const dialog = await waitFor(() => f.store.interactions.list().find(i => i.activityId === human.activityId && i.status === 'pending'),
+        value => !!value || results.has(key), {label: 'resume decision'});
+      assert.ok(dialog?.kind === 'question', 'the model cannot authorize the resume by itself');
+      const question = dialog.questions[0]!;
+      assert.match(question.question, /kalon/i);
+      assert.ok(question.question.includes('Original work'));
+      assert.ok(question.detail?.includes(continuation), 'even an older ID identifies the actual stop');
+      assert.equal(question.options?.[0]?.id, 'keep');
+      assert.equal(runs, 2, 'nothing starts before the decision');
+      const reply = answerEnvelope(dialog, {kind: 'question', answers: {[question.id]: {type: 'option', optionId}}});
+      assert.ok(f.store.interactions.respond(reply).ok);
+      assert.equal(f.store.interactions.respond(reply).ok, false, 'answers are single-use');
+      await human.done;
+    };
+    await propose('Do not resume. What time is it?', 'unrelated', 'keep');
+    assert.equal(results.get('unrelated')?.disposition, 'denied');
+    assert.equal(runs, 2);
+    await propose('Please resume the stopped work', 'human', 'resume');
     await idle(f.ensemble);
     assert.equal(results.get('human')?.isError, false, results.get('human')?.text);
     assert.match(results.get('ended-batch')?.text ?? '', /ended.*kalon.*failed/s);
@@ -474,6 +496,41 @@ for (const stop of ['user', 'director_cancel'] as const) test(`a continuation st
     await f.ensemble.dispatch('logox', 'Check the work again', 'direct').done;
     assert.match(results.get('completed')?.text ?? '', /has a completed continuation .*ReadActor/);
     assert.equal(runs, 3);
+  } finally {await f.close();}
+});
+
+test('resume decisions stay with one stopped assignment and a later refusal or Steer prevents the whole dispatch', {timeout: 10000}, async () => {
+  const results: string[] = [], ran: string[] = [];
+  const f = await fixture(async (_prompt, context, services) => {
+    if (context.ownerId !== 'logox') {ran.push(context.ownerId); return;}
+    const tasks = ['kalon', 'techne'].map(ownerId => ({ownerId, resumeTask: `stopped-${ownerId}`, prompt: 'Review the change'}));
+    const result = await services.execute({id: context.activityId, name: 'Actor', arguments: JSON.stringify({tasks})}, context);
+    results.push(result.disposition ?? 'dispatched');
+    context.say('Finished');
+  });
+  try {
+    for (const ownerId of ['kalon', 'techne']) await f.journal.checkpoint('s', {activityId: `stopped-${ownerId}`, ownerId,
+      source: 'logox', inputKind: 'director', rootActivityId: 'old', status: 'cancelled', stoppedAt: 1, time: 2,
+      stopReason: 'cancelled_by_user', prompt: 'Same title'});
+    for (const action of ['cancel', 'text', 'steer']) {
+      const human = f.ensemble.dispatch('logox', 'Review both', 'direct');
+      const pending = async (owner: string) => {
+        const card = await waitFor(() => f.store.interactions.list().find(i => i.activityId === human.activityId && i.status === 'pending'), Boolean);
+        assert.ok(card?.kind === 'question' && card.questions[0]?.detail?.includes(`stopped-${owner}`));
+        return card;
+      };
+      const first = await pending('kalon');
+      assert.ok(f.store.interactions.respond(answerEnvelope(first, {kind: 'question', answers: {resume: {type: 'option', optionId: 'resume'}}})).ok);
+      const second = await pending('techne');
+      if (action === 'cancel') f.store.interactions.cancel(second.requestId);
+      else if (action === 'text') assert.ok(f.store.interactions.respond(answerEnvelope(second, {kind: 'question', answers: {resume: {type: 'text', text: 'Resume'}}})).ok);
+      else assert.ok(await f.ensemble.injectTaskMessage('logox', 'Change of direction', 'direct', undefined, 'queue', {inputKind: 'human', activityId: human.activityId}));
+      await human.done;
+      assert.equal(f.store.interactions.list().some(i => i.status === 'pending'), false);
+    }
+    assert.deepEqual(results, ['denied', 'denied', 'skipped']);
+    assert.deepEqual(ran, []);
+    assert.equal((await f.journal.tasks('s')).filter(task => task.ownerId !== 'logox').length, 2);
   } finally {await f.close();}
 });
 

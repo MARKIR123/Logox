@@ -49,7 +49,7 @@ export class OrcaCli {
     if (!Array.isArray(terminals)) throw new Error('Invalid Orca terminal list.');
     const root = await realpath(cwd);
     const paths = new Map<string, boolean>();
-    const peers = new Map<string, {id: string; title: string}>();
+    const peers = new Map<string, {id: string; title: string; identity?: string}>();
     for (const entry of terminals) {
       if (!object(entry) || typeof entry.handle !== 'string' || !terminalId.test(entry.handle) ||
           (target && entry.handle !== this.terminal && entry.handle !== target) ||
@@ -58,9 +58,16 @@ export class OrcaCli {
       if (!target && entry.handle !== this.terminal && (typeof entry.agentIdentity !== 'string' || !entry.agentIdentity.trim())) continue;
       const path = entry.worktreePath;
       if (!paths.has(path)) paths.set(path, await realpath(path).then(p => relative(root, p) === '', () => false));
-      if (paths.get(path)) peers.set(entry.handle, {id: entry.handle, title: typeof entry.title === 'string' ? entry.title : ''});
+      if (paths.get(path)) peers.set(entry.handle, {id: entry.handle,
+        ...(typeof entry.agentIdentity === 'string' ? {identity: entry.agentIdentity} : {}), title: typeof entry.title === 'string' ? entry.title : ''});
     }
     return peers.delete(this.terminal) ? [...peers.values()] : [];
+  }
+
+  async reports(signal: AbortSignal): Promise<{runId: string; messages: unknown[]}> {
+    const {result} = await this.run('check', ['--all', '--full'], signal);
+    if (!object(result) || !identifier(result.runId) || !Array.isArray(result.messages)) throw new Error('Invalid Orca report response.');
+    return {runId: result.runId, messages: result.messages};
   }
 
   async wait(signal: AbortSignal): Promise<OrcaMessage[]> {
@@ -73,7 +80,7 @@ export class OrcaCli {
   private async run(command: 'check' | 'list', args: string[], signal: AbortSignal): Promise<Record<string, unknown>> {
     if (signal.aborted) throw abortError();
     if (!identifier(this.terminal)) throw new Error('Invalid Orca terminal.');
-    const checking = command === 'check';
+    const checking = args.includes('--wait');
     const {stdout, code} = await this.execute([...this.prefix, command === 'list' ? 'terminal' : 'orchestration', command, ...args, '--json'],
       checking ? waitMs + 15_000 : 30_000, signal);
     if (code !== 0) throw new Error(`Orca ${command} failed (exit ${code}).`);

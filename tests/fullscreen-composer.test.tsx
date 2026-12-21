@@ -16,6 +16,7 @@ import {CustomProviderStorage} from '../src/providers/custom-storage.js';
 import {LoginFlow} from '../src/providers/login.js';
 import {App, type AppProps} from '../src/tui/app.js';
 import {palette} from '../src/tui/appearance/theme.js';
+import {contrastRatio} from '../src/config/theme-legibility.js';
 import {COMPOSER_EXPAND_LABEL, COMPOSER_EXPAND_PADDING, fullscreenEditorLayout} from '../src/tui/input/fullscreen-editor.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
@@ -121,6 +122,125 @@ test('compact composer history returns older submissions and restores the unsent
     assert.ok(f.output.lines[f.label(COMPOSER_EXPAND_LABEL).y]!.startsWith('❯ first'));
     await f.key('\x1b[B'); await f.key('\x1b[B'); await f.key('\r');
     assert.equal(f.submissions.at(-1)?.text, 'unfinished');
+  } finally {await f.close();}
+});
+
+test('history counter follows the active window, not matching text, and coexists with Latest', async () => {
+  const store = new RuntimeStore();
+  for (let i = 1; i <= 12; i++) store.message('s', 'logox', 'user', 'entry ' + i, {inputKind: 'human'});
+  store.message('s', 'logox', 'user', 'entry 12', {inputKind: 'human'});
+  store.message('s', 'techne', 'user', 'another window', {inputKind: 'human'});
+  const f = await appFixture({store}, 84, 18);
+  try {
+    const rail = () => f.output.lines[f.label(COMPOSER_EXPAND_LABEL).y - 1]!;
+    await f.key('entry 12'); await f.key('\x1b[D');
+    const caret = f.output.cursorPosition;
+    assert.doesNotMatch(rail(), /\//);
+    await f.key('\x1b[A');
+    assert.match(rail(), /^── +1 \/ 12 ─/);
+    const slash = rail().indexOf('/');
+    for (let i = 0; i < 9; i++) await f.key('\x1b[A');
+    assert.match(rail(), /10 \/ 12/);
+    assert.equal(rail().indexOf('/'), slash);
+    await f.resize(38, 18);
+    await f.key('\x1b[5~');
+    assert.match(rail(), /10 \/ 12 ──+ ↓ Latest/);
+    assert.equal(rail().indexOf('/'), slash);
+    assert.equal(stringWidth(rail()), 37);
+    const jump = f.label('↓ Latest');
+    await f.click(jump.x, jump.y);
+    assert.doesNotMatch(rail(), /Latest/);
+    assert.equal(rail().indexOf('/'), slash);
+    await f.click(6, f.label(COMPOSER_EXPAND_LABEL).y);
+    for (let i = 0; i < 10; i++) await f.key('\x1b[B');
+    assert.doesNotMatch(rail(), /\//);
+    assert.deepEqual(f.output.cursorPosition, caret);
+  } finally {await f.close();}
+});
+
+test('history keeps breathing across pages without moving the caret or animating text', async t => {
+  const previous = chalk.level; chalk.level = 3;
+  const store = new RuntimeStore();
+  for (const text of ['earlier', 'current']) store.message('s', 'logox', 'user', text, {inputKind: 'human'});
+  const f = await appFixture({store});
+  try {
+    t.mock.timers.enable({apis: ['Date', 'setInterval'], now: Date.now()});
+    const advance = async (ms: number) => {
+      await act(async () => {t.mock.timers.tick(ms);}); await f.flush();
+    };
+    await f.key('\x1b[A');
+    const {y} = f.label(COMPOSER_EXPAND_LABEL), caret = f.output.cursorPosition;
+    const colors = () => [[y - 1, 30], [y + 1, 30], [y - 1, 3], [y - 1, 10], [y, 0]].map(([row, col]) => f.output.foregroundColors[row!]?.[col!]);
+    await advance(600);
+    const bright = colors();
+    const before = f.output.text.length;
+    for (let i = 0; i < 12; i++) await advance(250);
+    const frames = f.output.text.slice(before).split('\x1b[?2026h').filter(chunk => chunk.includes('─'));
+    assert.ok(frames.length >= 10, 'idle recall continues to draw intermediate frames');
+    assert.equal(frames.filter(chunk => /\x1b\[\?25[hl]/.test(chunk)).length, 0,
+      'reasserting cursor visibility makes the host hold idle synchronized frames');
+    const low = colors();
+    // A nonzero colour change can still be invisible on a thin line.
+    for (const i of [0, 1]) assert.ok(contrastRatio(bright[i]!, low[i]!) >= 4, 'distinct rail extremes');
+    low.forEach((color, i) => assert.notEqual(color, bright[i], `light ${i} must keep moving after the initial fade`));
+    assert.deepEqual(f.output.cursorPosition, caret);
+    await f.key('\x1b[A');
+    assert.match(f.output.lines[y - 1]!, /2 \/ 2/);
+    assert.deepEqual(colors(), low, 'a page change must not restart the breath');
+    await advance(3000);
+    assert.deepEqual(colors(), bright);
+    assert.equal(f.output.foregroundColors[y]?.[2], palette.composerFg.toLowerCase());
+    await f.key('\x1b[O'); await advance(400);
+    const dim = colors();
+    await advance(1200); assert.deepEqual(colors(), dim);
+    await f.key('\x1b[I'); await advance(400);
+    assert.notDeepEqual(colors(), dim);
+    await f.key('!'); await advance(400);
+    const ordinary = colors();
+    await advance(1600); assert.deepEqual(colors(), ordinary);
+    assert.doesNotMatch(f.output.lines[y - 1]!, /\//);
+  } finally {t.mock.timers.reset(); try {await f.close();} finally {chalk.level = previous;}}
+});
+
+test('history glow keeps the text transparent, preserves selection and leaves on editing', async () => {
+  const previousLevel = chalk.level; chalk.level = 3;
+  const f = await appFixture();
+  try {
+    await f.key('old text'); await f.key('\r'); await f.key('draft');
+    const {y} = f.label(COMPOSER_EXPAND_LABEL);
+    const rail = () => f.output.lines[y - 1]!;
+    const initial = f.output.foregroundColors[y - 1]?.[30];
+    await f.key('\x1b[A');
+    await act(async () => {await delay(250);}); await f.flush();
+    assert.match(rail(), /1 \/ 1/);
+    assert.notEqual(f.output.foregroundColors[y - 1]?.[30], initial);
+    assert.notEqual(f.output.foregroundColors[y - 1]?.[9], f.output.foregroundColors[y - 1]?.[30]);
+    assert.equal(f.output.backgroundColors[y]?.[2], undefined);
+    assert.equal(f.output.foregroundColors[y]?.[2], palette.composerFg.toLowerCase());
+    await f.key('\x1b[1;2D');
+    assert.match(rail(), /1 \/ 1/);
+    assert.equal(f.output.backgroundColors[y]?.[9], palette.selectionBg.toLowerCase());
+    await f.key('!');
+    assert.doesNotMatch(rail(), /\//);
+    assert.match(f.output.lines[y]!, /^❯ old tex!/);
+    await f.key('\x1b[B');
+    assert.match(f.output.lines[y]!, /^❯ draft/);
+    await f.key('\x1b[A'); await f.key('\r');
+    assert.doesNotMatch(rail(), /\//);
+    assert.equal(f.submissions.at(-1)?.text, 'old text');
+  } finally {try {await f.close();} finally {chalk.level = previousLevel;}}
+});
+
+test('history stays on the top rail while the cursor traverses multiline input', async () => {
+  const f = await appFixture();
+  try {
+    await f.key('first'); await f.key('\r');
+    await f.key('\x1b[200~second\nline\x1b[201~'); await f.key('\r');
+    const rail = () => f.output.lines[f.label(COMPOSER_EXPAND_LABEL).y - 1]!;
+    await f.key('\x1b[A'); assert.match(rail(), /1 \/ 2/);
+    await f.key('\x1b[A'); assert.match(rail(), /1 \/ 2/);
+    await f.key('\x1b[A'); assert.match(rail(), /2 \/ 2/);
+    await f.key('\x1b[A'); assert.match(rail(), /2 \/ 2/);
   } finally {await f.close();}
 });
 

@@ -115,12 +115,12 @@ test('a theme file that fails to load is listed as unavailable with its reason, 
     const listing = themeListing(), broken = listing.find(theme => theme.name === 'broken')!;
     assert.ok(broken.unavailable && broken.source === 'user'); assert.equal(listing.at(-1)!.name, 'broken', 'unavailable files close the list');
     const row = f.rowOf('broken'); assert.match(f.output.lines[row]!, /broken ✗ /);
-    assert.equal(stepSelectable(listing, listing.length - 2, 1), 0, 'the cursor wraps over the unavailable row');
+    assert.equal(stepSelectable(listing, listing.length - 2, 1), listing.length - 2, 'the cursor stops before the unavailable row');
     assert.equal(normalizeSelection(listing, listing.length - 1, 'logox-dark'), 0, 'an unavailable highlight falls back to the saved theme');
     await f.click(6, row); assert.equal(f.surfaces.getSnapshot()?.kind, 'theme', 'a click on an unavailable row does nothing');
     await f.move(6, row); assert.match(f.output.lines[f.rowOf('logox-dark')]!, /❯ logox-dark/, 'hover does not highlight it');
     sameTokens(palette, f.original, 'and nothing was previewed');
-    await f.key('\x1b[A'); assert.match(f.screen(), /❯ my-plain/, 'Up from the first row wraps to the last usable theme');
+    await f.key('\x1b[A'); assert.match(f.screen(), /❯ logox-dark/, 'Up from the first row stays there');
   } finally {await f.close();}
 });
 
@@ -308,7 +308,7 @@ test('layout tiers: wide puts the list beside the sample, narrow stacks them, ve
   assert.equal(plan(89 + 4, 30).mode, 'stacked', 'the threshold uses inner columns');
   assert.equal(plan(70, 30).mode, 'stacked'); assert.equal(plan(70, 14).mode, 'list', 'short: list only'); assert.equal(plan(44, 30).mode, 'list', 'very narrow: list only');
   for (const [width, height] of [[120, 30], [70, 30], [44, 30], [120, 9], [20, 6]] as const) {
-    const {rows} = plan(width, height), body = Math.max(0, height - (height >= 4 ? 4 : 3));
+    const {rows} = plan(width, height), body = Math.max(0, height - 3);
     assert.equal(rows.length, body, width + 'x' + height + ' fills the body'); assert.ok(rows.every(row => row.reduce((sum, seg) => sum + [...seg.text].length, 0) <= width));
   }
   const wide = await setup({columns: 120, rows: 30});

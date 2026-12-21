@@ -9,7 +9,7 @@ import {HARVEST_INSTRUCTIONS} from './prompts.js';
 import type {SkillChange} from './skills.js';
 import type {CliffPlan} from '../context/manager.js';
 import type {MemoryRecord, MemoryScope, MemoryType} from './memory.js';
-import {looksSecret, parseDreamAnswer, type DreamResult} from './operations.js';
+import {looksSecret, parseDreamAnswer, type ConflictRecord, type DreamResult, type UnsavedRecord} from './operations.js';
 
 /** Which answers a harvest asks for. Only the Director writes a recap; skills follow the dream switch like memory. Compaction joins here later. */
 export interface HarvestParts {readonly recap: boolean; readonly memory: boolean; readonly skills?: boolean; /** A cliff compaction of the older closed rounds (`context/manager.ts:ContextManager.cliffPlan()` said it is worthwhile). */ readonly compaction?: boolean}
@@ -133,4 +133,8 @@ export interface HarvestReport {
   readonly skills: readonly SkillChange[];
   /** The compaction staged by this harvest (percentages of the model window before and after), when it wrote one. */
   readonly fold?: {readonly before: number; readonly after: number; readonly window: number};
+  /** Memory writes that did not land (`failed`) or could not be read back (`unconfirmed`); the card lists them with the reason. */
+  readonly unsaved?: readonly UnsavedRecord[];
+  /** Memory writes refused because the record changed after the review read it: the newer version stayed. */
+  readonly conflicts?: readonly ConflictRecord[];
 }

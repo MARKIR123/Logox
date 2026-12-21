@@ -146,7 +146,9 @@ for (const failed of [false, true]) {
     assert.ok(page?.kind === 'page');
     assert.equal(page.ownerId, 'techne');
     const gate = f.block('/chat/completions');
-    const operation = f.app.surfaces.triggerTabAction(page.id, 'providers', 'test');
+    const target = page.tabs.find(tab => tab.id === 'providers')?.rows?.find(row => row.kind === 'provider');
+    assert.ok(target?.kind === 'provider');
+    const operation = f.app.surfaces.triggerTabAction(page.id, 'providers', 'test:' + target.name);
     try {
       await deadline(gate.entered.promise);
       f.app.surfaces.cancel();

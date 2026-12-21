@@ -99,6 +99,47 @@ test('closed compaction and cold resume retain all original discovery pairs and 
   } finally {await f.cleanup();}
 });
 
+test('adjacent round indexes restore just the last environment, without rewriting live deltas or crossing a kept round', async () => {
+  const f = await fixture(64000);
+  try {
+    const env = (messages: readonly ModelMessage[]) => messages.filter(m => m.role === 'context' && m.kind.startsWith('environment-'));
+    const stages = [environment, {...environment, userName: 'Ada'}, {...environment, userName: 'Ada', permission: 'manual'},
+      {...environment, directory: '/next'}, {...environment, directory: '/next', rules: 'v2'}];
+    for (const [index, value] of stages.entries()) {
+      const id = 'round-' + index;
+      await f.append(id, {role: 'user', text: 'Step ' + index});
+      await f.append(id, createRuntimeContextMessage(index ? 'environment-change' : 'environment-baseline', 'delta ' + index, value));
+      await f.append(id, {role: 'assistant', text: 'Done. ' + 'evidence '.repeat(200)});
+      await f.journal.finish('s', 'logox', id, 'completed');
+    }
+    await f.append('live', {role: 'user', text: 'Continue'});
+    const raw = await readFile(f.journal.path('s', 'logox'), 'utf8');
+    const folded = await f.contexts.prepare(identity, base, signal, true);
+    assert.equal(env(folded.request.messages).length, 1);
+    assert.match(env(folded.request.messages)[0]!.text, /Working directory: \/next/);
+    assert.match(env(folded.request.messages)[0]!.text, /Rules version: v2/);
+    const entries = await f.journal.load('s', 'logox');
+    const state = await f.journal.loadContext('s', 'logox', entries);
+    assert.ok(state);
+    const split = entries.findIndex(e => e.activityId === 'round-2');
+    await f.journal.saveContext({...state, folded: state.folded.filter(start => start !== split)});
+    const prepare = async () => (await new ContextManager(f.options).prepare(identity, base, signal, false, undefined, true)).request.messages;
+    const kept = await prepare();
+    const bounds = env(kept);
+    assert.equal(bounds.length, 3);
+    assert.match(bounds[0]!.text, /Ada/);
+    assert.equal(bounds[1]!.text, 'delta 2');
+    assert.match(bounds[2]!.text, /preferred name: none/);
+    assert.ok(kept.indexOf(bounds[0]!) < kept.findIndex(m => m.text === 'Step 2'));
+    assert.ok(kept.indexOf(bounds[2]!) < kept.findIndex(m => m.text === 'Continue'));
+    assert.equal(await readFile(f.journal.path('s', 'logox'), 'utf8'), raw);
+    await f.append('live', createRuntimeContextMessage('environment-change', 'new live delta', {...environment, effort: 'high'}));
+    const live = await prepare();
+    assert.deepEqual(env(live).slice(0,-1), bounds);
+    assert.equal(env(live).at(-1)!.text, 'new live delta');
+  } finally {await f.cleanup();}
+});
+
 test('working-history compaction retains discovery identities and a complete latest environment before subsequent progress', async () => {
   const f = await fixture(5000);
   try {

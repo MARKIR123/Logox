@@ -19,13 +19,23 @@ export interface EnsembleTool {
 export interface EnsembleSkill {
   readonly name: string; readonly description: string; readonly path: string;
   readonly scope: 'built-in' | 'user' | 'project';
+  readonly revision?: string;
   /** Folders between the scope root and the file (`['techne', 'browser']`). */
   readonly folder: readonly string[];
   /** `pinned: true` in the frontmatter: the curator never archives it. */
   readonly pinned?: true;
   /** Idle long enough to be marked stale (archived later if still unused). */
   readonly stale?: true;
+  /** An archived skill the person retired in `/skills`: only the explicit restore there brings it back. */
+  readonly retired?: true;
+  /** The actors its frontmatter names (`actors:`): they, not the folder, decide who sees it, so it cannot be shared or unshared by a move. */
+  readonly declaredActors?: readonly string[];
 }
+/**
+ * A change the person makes to one skill on the `/skills` page: retire it into the archive (only `/skills` restores it), share it from an
+ * actor's folder into `public/`, or make a shared skill personal to the viewed actor (`actorId`) again. `path` is the exact skill file.
+ */
+export interface EnsembleSkillAction {readonly kind: 'retire' | 'share' | 'unshare'; readonly name: string; readonly path: string; readonly actorId: string}
 export interface EnsemblePrompt {
   readonly id: 'persona' | 'execution' | 'collaboration' | 'memory';
   readonly heading: string; readonly file: string; readonly text: string;

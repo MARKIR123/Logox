@@ -12,6 +12,8 @@ export interface LineRange {readonly from: number; readonly to: number}
 export const VIEW_FILE_LIMIT = 32;
 /** Files above this size are tracked by hash only: a change is reported without ranges or hunks. */
 export const VIEW_TEXT_LIMIT = 1024 * 1024;
+/** Above the editable size, Read only scans a page. Old views must not trigger whole-file rereads either. */
+export const VIEW_FILE_BYTES = 32 * 1024 * 1024;
 /** Changed lines (removed plus added) whose content one note carries; beyond it a note lists only ranges. */
 export const NOTE_LINE_BUDGET = 60;
 /** A line this long is never quoted in a note. */
@@ -92,7 +94,18 @@ export function formatRanges(ranges: readonly LineRange[]): string {
   return ranges.map(range => range.from === range.to ? String(range.from) : range.from + '-' + range.to).join(', ');
 }
 
+/** Remove only the part a page actually showed. */
+function withoutPage(ranges: readonly LineRange[], page: LineRange): LineRange[] {
+  if (page.to < page.from) return [...ranges];
+  return ranges.flatMap(item => [
+    ...item.from < page.from ? [{from: item.from, to: Math.min(item.to, page.from - 1)}] : [],
+    ...item.to > page.to ? [{from: Math.max(item.from, page.to + 1), to: item.to}] : [],
+  ]);
+}
+
 interface View {
+  /** Not in the folded request. These gaps are not evidence that anything changed. */
+  gaps?: LineRange[];
   /** Content as the actor last saw it, with the hunks of every delivered note applied; undefined above `VIEW_TEXT_LIMIT`. */
   lines: string[] | undefined;
   hash: string;
@@ -138,22 +151,28 @@ export class FileViews {
     return {lines: bytes.length > VIEW_TEXT_LIMIT ? undefined : linesOf(bytes), hash: digest(bytes), unseen, seq: this.seq, readActivity};
   }
 
+  /** Canonical aliases of the same snapshot contribute pages to one view. An empty list is a location only. */
+  restore(path: string, bytes: Uint8Array, ownerId: string, sessionId: string, pages: readonly LineRange[]): void {
+    const views = this.owner(ownerId, sessionId), prior = views.get(path), view = this.make(bytes);
+    let gaps = prior?.hash === view.hash && prior.gaps ? prior.gaps : [{from: 1, to: (view.lines ?? linesOf(bytes)).length}];
+    for (const page of pages) gaps = withoutPage(gaps, page);
+    this.put(views, path, {...view, gaps});
+  }
+
   /** Record the shown range, retaining unseen changes outside it. Return the full digest for the snapshot guard. */
   read(path: string, bytes: Uint8Array, ownerId: string, sessionId: string | undefined, range?: LineRange, activityId?: string): string {
     const views = this.owner(ownerId, sessionId), previous = views.get(path);
     const hash = digest(bytes), unchanged = previous?.hash === hash;
     const lines = bytes.length > VIEW_TEXT_LIMIT ? undefined : unchanged ? previous.lines : linesOf(bytes);
-    let unseen = unchanged ? previous.unseen : [];
+    let unseen = unchanged ? previous.unseen : [], gaps = previous?.gaps ?? [];
     if (!unchanged && previous?.lines) {
       const current = lines ?? linesOf(bytes);
       const hunks = lineDiff(previous.lines, current);
       unseen = mergeRanges([...remapRanges(previous.unseen, hunks, current.length), ...hunks.map(hunk => hunkRange(hunk, current.length))]);
-    }
-    if (range) unseen = unseen.flatMap(item => [
-      ...item.from < range.from ? [{from: item.from, to: Math.min(item.to, range.from - 1)}] : [],
-      ...item.to > range.to ? [{from: Math.max(item.from, range.to + 1), to: item.to}] : [],
-    ]); else unseen = [];
-    this.put(views, path, {lines, hash, unseen, seq: this.seq, readActivity: activityId});
+      gaps = remapRanges(gaps, hunks, current.length);
+    } else if (!unchanged && gaps.length) gaps = [{from: 1, to: (lines ?? linesOf(bytes)).length}];
+    unseen = range ? withoutPage(unseen, range) : [];
+    this.put(views, path, {lines, hash, unseen, ...(range && gaps.length ? {gaps: withoutPage(gaps, range)} : {}), seq: this.seq, readActivity: activityId});
     return hash;
   }
 
@@ -187,7 +206,10 @@ export class FileViews {
       if (![...this.views].some(([key, views]) => key.startsWith(sessionId + '\0') && views.has(path))) return;
       const before = this.writes.get(path)?.at(-1);
       let hash: string | null;
-      try {hash = digest(await readFile(path));} catch (error) {
+      try {
+        if ((await stat(path)).size > VIEW_FILE_BYTES) return;
+        hash = digest(await readFile(path));
+      } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
         hash = null;
       }
@@ -200,20 +222,36 @@ export class FileViews {
     this.logWrite(path, ownerId, sessionId, digest(after));
     const views = this.owner(ownerId, sessionId), view = views.get(path), next = linesOf(after);
     if (!view || !before) {this.put(views, path, this.make(after, [], view?.readActivity)); return;}
-    if (!view.lines || view.hash === digest(before)) {this.put(views, path, this.make(after, view.lines ? remapRanges(view.unseen, lineDiff(linesOf(before), next), next.length) : [], view.readActivity)); return;}
+    if (!view.lines && !view.gaps?.length) {this.put(views, path, this.make(after, [], view.readActivity)); return;}
+    const prior = linesOf(before), own = lineDiff(prior, next);
+    const pending = view.lines && view.hash !== digest(before) ? lineDiff(view.lines, prior) : [];
+    const result = this.make(after, [], view.readActivity);
+    if (view.gaps?.length) result.gaps = remapRanges(remapRanges(view.gaps, pending, prior.length), own, next.length);
+    if (!pending.length) {
+      if (view.lines) result.unseen = remapRanges(view.unseen, own, next.length);
+      this.put(views, path, result); return;
+    }
     // Others changed the file after this actor's view: their ranges stay unseen and are announced (ranges only) with the next note.
-    const prior = linesOf(before), pending = lineDiff(view.lines, prior), own = lineDiff(prior, next);
     const ranges = remapRanges([...remapRanges(view.unseen, pending, prior.length), ...pending.map(hunk => hunkRange(hunk, prior.length))], own, next.length);
     const by = [...new Set((this.writes.get(path) ?? []).filter(entry => entry.seq > view.seq && entry.sessionId === sessionId && entry.owner !== ownerId).map(entry => entry.owner))];
     const last = this.writes.get(path)?.at(-2);
     const ownPrior = last?.owner === ownerId && last.sessionId === sessionId && last.seq > view.seq && last.hash === digest(before);
     const owed = view.owed ?? (ownPrior && !by.length ? undefined : {ranges: [], by: []});
-    this.put(views, path, {...this.make(after, ranges, view.readActivity), ...(owed ? {owed: {ranges: mergeRanges([...owed.ranges, ...ranges]), by: [...new Set([...owed.by, ...by])]}} : {})});
+    this.put(views, path, {...result, unseen: ranges, ...(owed ? {owed: {ranges: mergeRanges([...owed.ranges, ...ranges]), by: [...new Set([...owed.by, ...by])]}} : {})});
   }
 
   /** Forgets everything the actor saw (its context was folded or compacted: it no longer remembers any file content). */
   reset(ownerId: string, sessionId: string | undefined): void {
     this.views.delete((sessionId ?? '') + '\0' + ownerId);
+  }
+
+  /** Omitted lines are guarded independently of change notices and their attribution. */
+  omittedIn(path: string, bytes: Uint8Array, ownerId: string, sessionId: string | undefined): LineRange[] {
+    const view = this.owner(ownerId, sessionId).get(path);
+    if (!view?.gaps?.length) return [];
+    if (view.hash === digest(bytes)) return view.gaps;
+    const lines = linesOf(bytes);
+    return view.lines ? remapRanges(view.gaps, lineDiff(view.lines, lines), lines.length) : [{from: 1, to: lines.length}];
   }
 
   /** Ranges of the current file that changed since the actor saw it and were not shown to it, or none when it has no view. */
@@ -233,7 +271,17 @@ export class FileViews {
     for (const [path, view] of [...views]) {
       if (activityId !== undefined && view.readActivity !== activityId) continue;
       let bytes: Buffer | null;
-      try {bytes = await readFile(path);} catch (error) {
+      try {
+        if ((await stat(path)).size > VIEW_FILE_BYTES) {
+          // Preserve the old guard if the file later becomes editable again.
+          if (view.readActivity !== undefined) {
+            sections.push(fileTooLargeLine(label(path), FILE_CHANGE_OUTSIDE));
+            this.put(views, path, {...view, readActivity: undefined});
+          }
+          continue;
+        }
+        bytes = await readFile(path);
+      } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') bytes = null; else continue;
       }
       const hash = bytes ? digest(bytes) : null;
@@ -250,13 +298,19 @@ export class FileViews {
       const by = [...who, ...outside ? [FILE_CHANGE_OUTSIDE] : []].join(', ');
       if (!bytes) {views.delete(path); sections.push(fileDeletedLine(label(path), by)); continue;}
       const lines = linesOf(bytes);
-      if (!view.lines) {this.put(views, path, this.make(bytes, [], view.readActivity)); sections.push(fileTooLargeLine(label(path), by)); continue;}
+      if (!view.lines) {
+        const updated = this.make(bytes, [], view.readActivity);
+        if (view.gaps?.length) updated.gaps = [{from: 1, to: lines.length}];
+        this.put(views, path, updated); sections.push(fileTooLargeLine(label(path), by)); continue;
+      }
       const hunks = lineDiff(view.lines, lines), body: string[] = [], hidden: LineRange[] = [];
+      let gaps = view.gaps?.length ? remapRanges(view.gaps, hunks, lines.length) : [];
       for (const hunk of hunks) {
         const range = hunkRange(hunk, lines.length), cost = hunk.al + hunk.bl;
         const quoted = [...view.lines.slice(hunk.a, hunk.a + hunk.al), ...lines.slice(hunk.b, hunk.b + hunk.bl)];
         if (cost <= budget && quoted.every(line => line.length <= NOTE_LINE_WIDTH)) {
           budget -= cost;
+          if (hunk.bl && gaps.length) gaps = withoutPage(gaps, range);
           body.push(...fileHunkLines(fileHunkHeader(range.from, range.to, hunk.bl === 0), view.lines.slice(hunk.a, hunk.a + hunk.al), lines.slice(hunk.b, hunk.b + hunk.bl), hunk.b + 1));
         } else hidden.push(range);
       }
@@ -265,7 +319,7 @@ export class FileViews {
       const shownRanges = formatRanges(listed.slice(0, NOTE_RANGE_LIMIT)), hiddenMerged = mergeRanges(hidden);
       sections.push([fileChangedLine(label(path), by, lines.length, shownRanges, listed.length > NOTE_RANGE_LIMIT), ...body,
         ...hidden.length ? [fileNotShownLine(formatRanges(hiddenMerged.slice(0, NOTE_RANGE_LIMIT)), hiddenMerged.length > NOTE_RANGE_LIMIT)] : []].join('\n'));
-      this.put(views, path, {...view, lines, hash: hash!, unseen, seq: this.seq});
+      this.put(views, path, {...view, lines, hash: hash!, unseen, ...(view.gaps ? {gaps} : {}), seq: this.seq});
     }
     return sections.length ? FILE_CHANGES_HEADER + '\n' + sections.join('\n\n') : null;
   }

@@ -7,11 +7,24 @@ import {sessionQuery} from './runtime/session-query.js';
 import {DIRECTOR_ID} from './runtime/director-id.js';
 import {InputRejected} from './runtime/input-rejected.js';
 import {randomUUID} from 'node:crypto';
+import type {Message} from './runtime/contracts.js';
+import {validAttachments, pastedImageFile} from './context/images.js';
 import {z} from 'zod';
 import type {SessionLease} from './store/sessions.js';
 import {openWorkspaceBrowser} from './app/workspace-browser.js';
 import {ProjectHost, type SessionApplication} from './project-host.js';
 import type {createSessionApplication, ApplicationOptions, SubmitDelivery} from './application.js';
+
+export interface MessageRewindPreview {
+  readonly sessionId: string;
+  readonly messageId: string;
+  readonly activityId: string;
+  readonly ownerId: string;
+  readonly text: string;
+  readonly attachments: NonNullable<Message['attachments']>;
+  readonly rounds: number;
+  readonly files: readonly string[];
+}
 
 /** Project services stay stable; the session runtime is replaced as a whole once the candidate loads successfully. */
 export async function createManagedApplication(options: ApplicationOptions, createSession: typeof createSessionApplication, terminal = false) {
@@ -165,7 +178,47 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       records.set(entry.activityId, {id: entry.activityId, owner: entry.ownerId, text: entry.text, time: records.get(entry.activityId)?.time ?? entry.time ?? 0});
     return [...records.values()].sort((a, b) => a.time - b.time).map(round => ({...round, memory: memories.get(round.id)}));
   };
-  const rewind = (target: string): Promise<void> => {
+  const stale = () => new InputRejected('The rewind selection changed. Preview the message again.');
+  type Selection = {session: typeof snapshot; activities: string[]; revision: string; preview: MessageRewindPreview};
+  const selections = new WeakMap<MessageRewindPreview, Selection>();
+  function original(messageId: string) {
+    const {messages} = current.store.getSnapshot();
+    const message = messages.find(item => item.id === messageId);
+    if (!message?.activityId || message.sessionId !== current.sessionId || message.role !== 'user' || message.inputKind !== 'human' ||
+        message.source === 'steered' || messages.find(item => item.activityId === message.activityId && item.role === 'user') !== message)
+      throw new InputRejected('Choose the original human message at the start of a round.');
+    const dir = current.ensemble.deliveries.pastedImages;
+    const attachments = validAttachments(message.text, message.attachments).filter(ref => dir && pastedImageFile(dir, ref.number));
+    return {sessionId: message.sessionId, messageId, activityId: message.activityId, ownerId: message.ownerId, text: message.text, attachments};
+  }
+  const requireSelectionIdle = () => {
+    requireWorkspaceIdle();
+    if (hasWork(current)) throw new InputRejected('Finish queued tasks and jobs before rewinding.');
+  };
+  async function previewMessageRewind(messageId: string): Promise<MessageRewindPreview> {
+    requireIdle(); requireSelectionIdle();
+    const session = snapshot, input = original(messageId), {journal, tools} = host;
+    if (await journal.pending(input.sessionId)) throw new InputRejected('Finish the unfinished rewind with /rewind first.');
+    if (session !== snapshot) throw stale();
+    const rounds = await turns();
+    const index = rounds.findIndex(round => round.id === input.activityId && round.owner === input.ownerId);
+    if (index < 0 || session !== snapshot) throw stale();
+    const activities = rounds.slice(index).map(round => round.id);
+    const {files, revision} = await tools.snapshots.previewRestore(activities, input.sessionId);
+    requireIdle(); requireSelectionIdle();
+    if (session !== snapshot) throw stale();
+    const preview = Object.freeze({...input, attachments: Object.freeze(input.attachments), rounds: activities.length, files: Object.freeze(files)});
+    selections.set(preview, {session, activities, revision, preview});
+    return preview;
+  }
+  async function confirmMessageRewind(preview: MessageRewindPreview, onSuccess?: () => void): Promise<void> {
+    const selection = selections.get(preview);
+    selections.delete(preview);
+    if (!selection || selection.session !== snapshot) throw stale();
+    requireSelectionIdle();
+    await rewind(preview.activityId, selection, onSuccess);
+  }
+  const rewind = (target: string, selection?: Selection, onSuccess?: () => void): Promise<void> => {
     requireIdle(); requireWorkspaceIdle();
     const {journal, tools, usage, permissions} = host;
     const operation = (async () => {
@@ -174,8 +227,16 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       const index = rounds.findIndex(round => round.id === target);
       if (!pending && index < 0) throw new Error('The rewind round is no longer valid. Select again.');
       const activities = pending?.activities ?? rounds.slice(index).map(round => round.id);
-      await journal.savePending(id, {target, activities});
-      const result = await tools.snapshots.restore(activities, id);
+      const begin = () => journal.savePending(id, {target, activities});
+      if (!selection) await begin();
+      const result = await tools.snapshots.restore(activities, id, selection ? async revision => {
+        requireSelectionIdle();
+        const input = original(selection.preview.messageId);
+        if (closed || pending || current.authentication.getSnapshot() || selection.session !== snapshot || revision !== selection.revision ||
+            JSON.stringify(input.attachments) !== JSON.stringify(selection.preview.attachments) || activities.length !== selection.activities.length ||
+            activities.some((activity, i) => activity !== selection.activities[i])) throw stale();
+        await begin();
+      } : undefined);
       if (!result.success) throw new Error('Rewind incomplete; the conversation branch did not advance. Restored: ' + (result.restored.join(', ') || 'none') + '\nFailed: ' + result.failed.join(', ') + '\n' + result.error + '\nFix the cause and use /rewind to retry the same target. Shell/MCP side effects are not restored.');
       await journal.fork(id, await owners(id), activities);
       await usage.flush();
@@ -183,11 +244,12 @@ export async function createManagedApplication(options: ApplicationOptions, crea
         await hub.rebuildSession(focus.workspaceKey, id, () => journal.savePending(id, null));
         resetView(focus.workspaceKey, id);
         current = hub.application(focus.workspaceKey, id)!;
-        publish();
+        try {onSuccess?.();} finally {publish();}
       } else {
         const next = await create(id);
         try {await journal.savePending(id, null);} catch (error) {await next.close(); throw error;}
         await current.close(); permissions.clearSession(id); select(next, lease);
+        onSuccess?.();
       }
       notice('Rewound the selected round and everything after it, including file changes.\n' + (result.restored.join('\n') || 'No file tool changes in this range') + '\nShell/MCP side effects are not restored by a file rewind.');
     })();
@@ -409,6 +471,7 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   let closeTask: Promise<void> | undefined;
   return {
     terminal, backgroundBusy, activeSession, workspaceHub: hub, openWorkspaceBrowser: openResume,
+    previewMessageRewind, confirmMessageRewind,
     get projectRoot() {return hub?.session(focus.workspaceKey, focus.sessionId)?.projectRoot ?? current.projectRoot;},
     switchWorkspace: (key: string, id?: string) => change(id, !id, key),
     bindViews(check: typeof draftCheck, forget: typeof forgetView, reset: typeof resetView) {draftCheck = check; forgetView = forget; resetView = reset;},
@@ -436,11 +499,16 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       listeners.add(unsubscribeSession);
       return () => {listeners.delete(unsubscribeSession); unsubscribeCurrent();};
     },
-    persistSession: () => hub ? hub.persistSession(focus.workspaceKey, focus.sessionId) : persistence.get(current)!.save(),
+    persistSession: async () => {
+      if (hub) return hub.persistSession(focus.workspaceKey, focus.sessionId);
+      const app = current;
+      await persistence.get(app)!.save();
+      await app.authentication.accounts?.persist();
+    },
     isSessionPersistent: () => current.isPersistent(),
     getSessionSnapshot: () => snapshot,
     subscribeSession(listener: () => void) {listeners.add(listener); return () => {listeners.delete(listener);};},
-    commandContext: () => current.commandContext(), noteDraft: () => current.noteDraft(),
+    commandContext: (actorId?: string) => current.commandContext(actorId), noteDraft: () => current.noteDraft(),
     getInputQueue: (ownerId?: string) => current.getInputQueue(ownerId),
     sendPendingNow: (id: string) => current.sendPendingNow(id), discardPending: (id: string) => current.discardPending(id),
     mailbox: {

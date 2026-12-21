@@ -111,6 +111,32 @@ test('A dispatcher with background jobs outstanding parks with no model requests
   } finally {await rm(cwd, {recursive: true, force: true});}
 });
 
+test('waiting after automatic delivery adds only a receipt to the next model request', {timeout: 30000}, async () => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-automa-late-'));
+  try {
+    await writeFile(join(cwd, 'notes.txt'), 'the answer is 42\n');
+    const config = await loadConfig(cwd, CONFIG, {}, cwd, cwd);
+    const first = director({calls: 0});
+    let after: ModelRequest | undefined;
+    const provider: Provider = {async respond(request, delta, signal) {
+      if (!text(request).includes('<automa-result')) return first.respond(request, delta, signal);
+      if (request.messages.some(m => m.role === 'tool' && m.callId === 'wait-1')) {
+        after = request;
+        return reply('Finished.');
+      }
+      return {stop: 'tools', message: {role: 'assistant', text: '', toolCalls: [{id: 'wait-1', name: 'Automa', arguments: '{"wait":["L1"]}'}]}};
+    }};
+    const app = await createTestApplication({cwd, resourceOptions: {home: cwd, boundary: cwd}, config, env: {}, authPath: join(cwd, 'auth.json'), provider, fetcher: endpoint(Promise.resolve()).fetcher});
+    try {
+      await app.submit('/model automa read alpha/my-worker');
+      await app.submit('go');
+      await waitForSnapshot(app.store, () => !!after);
+      assert.equal(text(after!).match(/<automa-result id="L1"/g)?.length, 1);
+      assert.equal(after!.messages.find(m => m.role === 'tool' && m.callId === 'wait-1')?.text, 'Automa wait · already delivered: L1 (done)');
+    } finally {await app.close();}
+  } finally {await rm(cwd, {recursive: true, force: true});}
+});
+
 test('the guide handoff blocks changed code, then the read model reuses the retested program alongside independent work', {timeout: 30000}, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-parallel-handoff-'));
   let release!: () => void;

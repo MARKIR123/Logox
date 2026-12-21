@@ -16,6 +16,7 @@ export interface CacheStatus {
 }
 /** Display snapshots carry public values only: no credentials, model clients or business callbacks. */
 export interface StageStatus {
+  readonly account?: import('../providers/account-view.js').AccountStatus;
   readonly ownerId: string;
   readonly name: string;
   readonly color?: string;

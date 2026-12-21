@@ -1,3 +1,4 @@
+import {SYNOPSIS_EXAMPLE} from '../charter.js';
 import {isDirector} from '../../runtime/director-id.js';
 export type ExecutionRecoveryKind = 'no_delivery' | 'truncated_text' | 'truncated_tools' | 'text_tool_call';
 
@@ -42,9 +43,7 @@ export const EMPTY_REPLY_REMINDER = 'Your previous reply was empty. Continue the
 /** Request-only note for the single closing follow-up: the reply that closed the round was delivered without a synopsis (`src/context/synopsis.ts`). */
 export const SYNOPSIS_FOLLOW_UP = `# Round closure
 Your answer is delivered, but it did not end with a synopsis. Reply with only the synopsis block for this round and nothing else: do not repeat the answer or call tools.
-<synopsis title="a short title for the round">
-what you concluded or changed, the files involved, what you verified, and what remains
-</synopsis>`;
+${SYNOPSIS_EXAMPLE}`;
 /** Result for a call that arrived in the closing follow-up and was therefore not executed. */
 export const SYNOPSIS_CLOSING_TOOL_RESULT = 'The round is closing, so this call was not executed.';
 
@@ -55,17 +54,19 @@ export const AUTOMA_STREAK_NOTE = 'That is several read-only calls in a row. If 
 const AUTOMA_CONTEXT_NOTE = 'Non-mutating tool output has added about {N}k tokens to your context since your last edit. If the remaining tracing, triage or verification only needs conclusions, hand it to Automa with one question and ask for the decisive evidence as path:start-end.';
 export function automaContextNote(tokens: number): string {return AUTOMA_CONTEXT_NOTE.replace('{N}', String(Math.round(tokens / 1000)));}
 
-/** Request-only note, once per streak, when the same call returned the same result several times in a row. */
+/** Matching text is observable; it does not establish whether a side effect took place. */
 export function repeatedCallNote(tool: string, count: number): string {
-  return `You called ${tool} ${count} times in a row with identical arguments and got the same result. Do not repeat it: change the arguments, use another tool, or report what you have.`;
+  return `You called ${tool} ${count} times in a row with the same arguments and got the same text.`;
 }
-
-export function repeatedCallWarning(tool: string, count: number, args: string): string {
-  return `${tool} returned the same result ${count} times in a row with arguments ${args}. These calls are not making progress. Do not call it with these arguments again. Choose a different action or arguments, or finish with what you have.`;
+export function repeatedCallWarning(tool: string, count: number): string {
+  return repeatedCallNote(tool, count) + ' Check the expected effect before repeating. For batch work, return a progress count.';
 }
-
-export const LOOP_REPORT_NOTE = 'Stop calling tools in your next reply. Report the current problem, what you tried and what you need to proceed.';
-export const LOOP_STOP_ERROR = 'Stopped after 12 identical tool calls returned the same result.';
+export function repeatedCallLimit(tool: string, count: number, limit?: number): string {
+  return repeatedCallNote(tool, count) + (limit === undefined
+    ? ' If stuck, try a different approach or report the blocker.'
+    : ` This run stops at ${limit} consecutive matches. Check the result before continuing.`);
+}
+export const LOOP_STOP_ERROR = 'Stopped after 12 identical tool calls returned the same text (unattended repeat limit).';
 export const REPEATED_FAILURE_NOTE = 'The same tool error has occurred three times. Read the error and check your assumptions about the path, permissions and inputs. Change the arguments or approach before trying again.';
 
 /** A tool call cut off by the output limit is lost whole: it cannot be continued, only redone smaller. */

@@ -1,4 +1,5 @@
 import {z} from 'zod';
+import {skippedForSteer} from '../runtime/steer.js';
 import {randomUUID} from 'node:crypto';
 import type {ModelMessage, ModelRequest, ModelTurn, Provider, ToolCall} from '../runtime/messages.js';
 import {modelKey} from '../context/cost.js';
@@ -8,19 +9,19 @@ import {validateToolCall, formatToolValidationError, canonicalToolName, type Too
 import {extractDiscoveredToolNames, resolveToolLoad} from '../tools/discovery.js';
 import {loadToolsSchema} from '../tools/protocol/LoadToolsTool/LoadToolsTool.js';
 import {diagnoseToolError, failureDisposition} from '../tools/diagnostics.js';
-import {invalidToolJson, PERMISSION_DENIED, toolArgumentsObject, toolUnavailable} from '../tools/tool-errors.js';
+import {BATCH_REFUSAL, RETRY_INVALID_CALL, invalidToolJson, PERMISSION_DENIED, toolArgumentsObject, toolUnavailable} from '../tools/tool-errors.js';
 import {toolProgressFingerprint} from './execution-recovery.js';
 import {isReadOnlyTool} from '../tools/catalog.js';
 import {normalizeToolInput} from '../tools/normalize.js';
 import {sendMessageSchema} from '../tools/coordination/SendMessageTool/SendMessageTool.js';
+import {groupedReplyReceipt, withdrawalReceipt} from '../tools/coordination/SendMessageTool/prompt.js';
 import {AUTOMA_TOOL_NAME} from '../tools/orchestration/AutomaTool/prompt.js';
 import {indexedFacts, ledgerEffects} from '../tools/facts.js';
-import {outputForCall, settleToolResults, TurnOutputBudget} from './scratchpad.js';
+import {inlineReceipt, outputForCall, settleToolResults, TurnOutputBudget} from './scratchpad.js';
 import {TOOL_CANCELLED_TEXT, DIRECTOR_INTERRUPTED_TOOL_TEXT, USER_INTERRUPTED_TOOL_TEXT} from '../prompts/runtime/interruption.js';
 import {automaContextNote, LOOP_STOP_ERROR} from '../prompts/runtime/recovery.js';
 import {readContinuation} from '../tools/ReadTool/prompt.js';
 import {READ_UNCHANGED_STUB} from '../prompts/runtime/file-changes.js';
-import {baseCardTitle} from '../tools/ui-format.js';
 import {earlierIdenticalRead, readDigest} from './read-reuse.js';
 import type {Prepared, ReadyRequest} from './request.js';
 import type {AgentRun} from './run.js';
@@ -46,19 +47,11 @@ export function truncatedCallResult(turn: Pick<ModelTurn, 'stop'>, call: ToolCal
   return {text: TRUNCATED_ABNORMAL_TEXT, isError: true, disposition: 'skipped'};
 }
 
-/** Short human-readable summary of the first invalid call in a voided batch, for sibling results and muted TUI cards. */
-export function voidBatchCulprit(calls: readonly ToolCall[], schemaErrors: ReadonlyMap<string, Pick<SchemaError, 'text'>>): {readonly label: string; readonly name: string; readonly reason: string} {
-  const failing = calls.find(call => schemaErrors.has(call.id));
-  const raw = failing ? schemaErrors.get(failing.id)!.text : '';
-  const name = failing ? canonicalToolName(failing.name) ?? failing.name : 'another tool';
-  const label = failing ? baseCardTitle(failing) : name;
-  const cleaned = raw
-    .replace(/^Parameter validation failed for tool `[^`]+`:\s*/i, '')
-    .replace(/^The required parameter\(s\)\s+(`[^`]+`(?:,\s*`[^`]+`)*)\s+is missing\.?/i, (_m, params: string) => 'missing ' + params.replaceAll('`', ''))
-    .replace(/^Unexpected parameter\(s\)\s+(`[^`]+`(?:,\s*`[^`]+`)*)\s+provided\.?/i, (_m, params: string) => 'unexpected ' + params.replaceAll('`', ''))
-    .split(/\.\s+Details:|\r?\n/)[0]!.trim().replace(/\.+$/, '');
-  const reason = cleaned.length > 80 ? cleaned.slice(0, 79).trimEnd() + '…' : cleaned || 'invalid arguments';
-  return {label, name, reason};
+/** Each rejected call carries its own reason. Its siblings need only the location, not a copy of the input. */
+export function voidBatchCulprit(calls: readonly ToolCall[], schemaErrors: ReadonlyMap<string, unknown>): string {
+  const index = calls.findIndex(call => schemaErrors.has(call.id));
+  const first = calls[index];
+  return first ? (canonicalToolName(first.name) ?? first.name) + ' #' + (index + 1) : 'another tool';
 }
 
 export interface ToolBatch {
@@ -159,9 +152,13 @@ async function dispatch(run: AgentRun, call: ToolCall, toolContext: AgentRun['co
     tool.name.toLowerCase() === call.name.toLowerCase() ||
     (canonical && canonicalToolName(tool.name) === canonical)
   );
+  if (toolContext.steerPending?.()) return skippedForSteer();
   if (matchedExtra && options.executeExtra) {
     if (!run.approvalHandled.has(call.name) && !run.approvalHandled.has(matchedExtra.name)) {
-      if (!await options.tools.authorizeExtension(call, toolContext)) return {text: PERMISSION_DENIED, isError: true, disposition: 'denied'};
+      const allowed = await options.tools.authorizeExtension(call, toolContext);
+      toolContext.signal.throwIfAborted();
+      if (toolContext.steerPending?.()) return skippedForSteer();
+      if (!allowed) return {text: PERMISSION_DENIED, isError: true, disposition: 'denied'};
       toolContext.startTool?.();
     }
     return options.executeExtra(call, toolContext);
@@ -182,6 +179,7 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
   const calls = turn.message.toolCalls ?? [];
   const schemaErrors = !truncated && !refusal ? await validateBatch(run, ready, calls) : new Map<string, SchemaError>();
   const voidBatch = schemaErrors.size > 0 && calls.some(call => !observationOnly(run, call));
+  const blockedBy = voidBatch ? voidBatchCulprit(calls, schemaErrors) : undefined;
 
   const reasoning = turn.message.reasoning || options.store.getSnapshot().messages.find(message => message.id === thinkingId)?.text;
   const stored: Extract<ModelMessage, {role: 'assistant'}> = truncated ? {...turn.message, toolsExcluded: true, ...(reasoning ? {reasoning} : {})} : {...turn.message, ...(reasoning ? {reasoning} : {})};
@@ -204,6 +202,8 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
   try {
     const execute = async (call: ToolCall): Promise<ToolResult> => {
       const context = run.context;
+      context.signal.throwIfAborted();
+      if (!truncated && context.steerPending?.()) return skippedForSteer();
       if (refusal && !truncated) return {text: refusal, isError: true, disposition: 'error'};
       if (truncated) return truncatedCallResult(turn, call);
       const invalid = schemaErrors.get(call.id);
@@ -211,14 +211,10 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
         if (invalid.plain) return {text: invalid.text, isError: true, disposition: 'error'};
         const detail = invalid.text.startsWith('Parameter validation failed') ? invalid.text : 'Parameter validation failed for tool `' + call.name + '`: ' + invalid.text;
         return {text: detail.replace(/\.*$/, '') + (voidBatch
-          ? '. To prevent partial side effects, the whole batch was not executed. Submit the corrected call and any other still-needed calls.'
-          : '. The other read-only calls in this batch ran. Fix the arguments and reissue only this call.'), isError: true, disposition: 'error'};
+          ? BATCH_REFUSAL
+          : (calls.length > schemaErrors.size ? '. Valid read-only siblings are independent.' : '.') + RETRY_INVALID_CALL), isError: true, disposition: 'error'};
       }
-      if (voidBatch) {
-        const culprit = voidBatchCulprit(calls, schemaErrors);
-        return {text: `Skipped: blocked by ${culprit.label} (${culprit.reason}). To prevent partial side effects, this tool was not executed. Fix ${culprit.name} and reissue complete calls.`, isError: true, disposition: 'skipped'};
-      }
-      context.signal.throwIfAborted();
+      if (blockedBy) return {text: 'Skipped: blocked by ' + blockedBy + ' validation.', isError: true, disposition: 'skipped'};
       context.report('Running tool', call.name);
       const canonical = canonicalToolName(call.name);
       const id = toolIds.get(call.id)!;
@@ -229,9 +225,9 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
         reportSwarm: (swarm: NonNullable<Step['swarm']>) => steps.swarm(id, swarm),
         autoReviewed: (verdict: NonNullable<Step['auto']>) => steps.autoReview(id, verdict),
         reportBriefCheck: (status: Step['briefCheck']) => steps.briefCheck(id, status),
-        permission: (input: Parameters<typeof context.permission>[0]) => waiting('Awaiting permission', () => context.permission(input)),
-        ...context.askPermission ? {askPermission: (input: Parameters<typeof context.permission>[0]) => waiting('Awaiting permission', () => context.askPermission!(input))} : {},
-        ask: (input: Parameters<typeof context.ask>[0]) => waiting('Awaiting answer', () => context.ask(input))};
+        permission: (...args: Parameters<typeof context.permission>) => waiting('Awaiting permission', () => context.permission(...args)),
+        ...context.askPermission ? {askPermission: (...args: Parameters<typeof context.permission>) => waiting('Awaiting permission', () => context.askPermission!(...args))} : {},
+        ask: (...args: Parameters<typeof context.ask>) => waiting('Awaiting answer', () => context.ask(...args))};
       if (canonical === 'LoadTools') {
         const result = resolveToolLoad(loadToolsSchema.parse(JSON.parse(call.arguments)), instruction.pool ?? [], extractDiscoveredToolNames(run.messages));
         const receipt = result.unavailable.length ? {...result, next: 'Use an offered tool or pass exact names from the current tool catalog in names.'} : result;
@@ -264,11 +260,16 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
           const id = toolIds.get(call.id)!;
           try {
             const rawResult = await execute(call);
-            const result = diagnoseToolError(call, rawResult);
+            let result = rawResult.unexecuted ? rawResult : diagnoseToolError(call, rawResult);
             const sent = (canonicalToolName(call.name) ?? call.name) === 'SendMessage' && !result.isError ? sendMessageSchema.safeParse(normalizeToolInput('SendMessage', JSON.parse(call.arguments))) : undefined;
-            if (sent?.success && sent.data.type === 'reply') run.asks.answer(context.sessionId, context.ownerId, sent.data.to);
-            if (sent?.success && sent.data.type === 'withdraw') run.asks.withdraw(context.activityId, sent.data.to);
-            if (sent?.success && sent.data.type === 'ask') {
+            if (sent?.success && sent.data.type === 'reply') {
+              const closed = run.asks.answer(context.sessionId, context.ownerId, sent.data.to);
+              if (closed > 1) result = {...result, text: result.text + ' ' + groupedReplyReceipt(closed)};
+            }
+            if (sent?.success && sent.data.type === 'withdraw') {
+              result = {...result, text: withdrawalReceipt(run.asks.withdraw(context.activityId, sent.data.to))};
+            }
+            if (sent?.success && sent.data.type === 'ask' && sent.data.about === 'work') {
               run.asks.open({sessionId: context.sessionId, from: context.ownerId, fromActivityId: context.activityId, to: sent.data.to,
                 label: (sent.data.summary || sent.data.message).replace(/\s+/g, ' ').slice(0, 120)});
               // The call is done once delivered; "awaiting reply" is a card summary derived from the conversation, not a running step.
@@ -303,9 +304,11 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
           const read = result.facts?.read;
           let readRef: Extract<ModelMessage, {role: 'tool'}>['readRef'];
           // Observe undecorated results in model order so notes cannot become part of a signature.
-          let text = output.text;
+          const inline = inlineReceipt(result, output);
+          let text = inline?.text ?? output.text;
           let signal: AutomaContextSignal | undefined;
-          if (!neverRan(call)) {
+          const unexecuted = result.unexecuted || neverRan(call);
+          if (!unexecuted) {
             const unchanged = run.repeat.readNote(call, result);
             // The same range, word for word, is still in the request the model last saw: point at it instead of sending it again.
             const earlier = unchanged && !result.isError && !result.images?.length && output.text === result.text
@@ -337,16 +340,16 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
             ...(result.changedFiles?.length ? {changedFiles: result.changedFiles} : {}),
             ...(read ? {read} : {}), ...(readRef ? {readRef} : {}),
             ...(output.images ? {images: output.images} : {}),
-            ...(neverRan(call) ? {unexecuted: true as const} : {}),
+            ...(unexecuted ? {unexecuted: true as const} : {}),
           };
-          // Live cards still have the original result; only replay receives the index/reference.
+          // Live cards still have the original result; replay uses the stored projection.
           const facts = result.facts;
           const replay = readRef && read?.kind === 'text' ? {...facts, read: {...read, reused: true as const}}
-            : output.file ? indexedFacts(facts) : undefined;
+            : output.file ? indexedFacts(facts) : inline?.facts;
           await run.persist(toolMessage, signal || replay || result.programRuns ? {...step,
             ...(replay ? {facts: replay} : {}), ...(result.programRuns ? {programRuns: result.programRuns} : {}),
             ...(signal ? {automaContextSignal: signal} : {})} : step);
-          const fingerprint = !truncated && !schemaErrors.size ? toolProgressFingerprint(call, result) : undefined;
+          const fingerprint = !unexecuted && !schemaErrors.size ? toolProgressFingerprint(call, result) : undefined;
           if (fingerprint) await run.observeProgress(fingerprint);
           completed.add(call.id);
         }

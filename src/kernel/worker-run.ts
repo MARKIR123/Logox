@@ -7,7 +7,7 @@ import {omitImages} from '../providers/vision-fallback.js';
 import {ECHO_REMINDER, ECHO_STOP_ERROR, LOOP_STOP_ERROR, TEXT_CALL_RECOVERED_NOTE, executionRecoveryInstruction, REASONING_CUTOFF_ERROR} from '../prompts/runtime/recovery.js';
 import {refineTurn} from './turn-refine.js';
 import type {ToolResult} from '../tools/types.js';
-import {outputForCall, settleToolResults} from './scratchpad.js';
+import {inlineReceipt, outputForCall, settleToolResults} from './scratchpad.js';
 import {LOOP_STREAK, RepeatGuard} from './repeat-guard.js';
 import {reasoningRetry, respondWithReasoningCap} from './reasoning-cap.js';
 import {retryDelay} from './model-turn.js';
@@ -121,7 +121,7 @@ async function respondWithRetries(
 /** Runs the loop until the terminal tool is accepted or the worker stalls; cancellation and provider failures throw. */
 export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
   const {messages, terminal} = run;
-  const repeat = new RepeatGuard(run.cwd);
+  const repeat = new RepeatGuard(run.cwd, !!run.onRepeatLimit);
   const note = (text: string, slot: string) =>
     messages.push(createRuntimeContextMessage('reminder', text, {slot, activityId: run.workerId}));
   let imagesOmitted = false, silent = 0, echoes = 0, truncatedBefore = false, refusals = 0;
@@ -210,7 +210,7 @@ export async function runWorker<T>(run: WorkerRun<T>): Promise<WorkerEnd<T>> {
     let repeatLimit = false;
     for (const [index, call] of business.entries()) {
       const result = results[index]!, output = settled[index]!;
-      let text = output.text;
+      let text = inlineReceipt(result, output)?.text ?? output.text;
       if (!truncated) {
         const unchanged = repeat.readNote(call, result);
         if (unchanged) text += '\n' + unchanged;

@@ -1,5 +1,5 @@
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
-import {lstat, open, readdir, realpath, mkdir, readFile, writeFile} from 'node:fs/promises';
+import {lstat, open, readdir, realpath} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {basename, dirname, join, resolve, relative} from 'node:path';
@@ -8,17 +8,25 @@ import {commandCatalog} from '../commands.js';
 import {parseDocument} from 'yaml';
 import type {SkillCurator} from './skill-curator.js';
 import {ARCHIVE_DIR, collectSkillFiles, describeSkill, metadata, forbiddenPath} from './skill-archive.js';
+import {isPackageCopy, skillRevision} from './skill-provenance.js';
 import {actorIdSchema} from '../actors/definitions.js';
 
 export type ResourceKind = 'guidelines' | 'skills' | 'commands';
 export interface ResourceIssue {readonly kind: ResourceKind; readonly path: string; readonly reason: string}
-export interface TextResource {readonly path: string; readonly text: string}
+export interface TextResource {readonly path: string; readonly text: string; readonly revision?: string}
 export interface SkillResource {
   readonly name: string;
   readonly description: string;
+  readonly learnedBy?: string;
+  readonly learnedAt?: string;
   readonly path: string;
+  readonly source?: 'built-in' | 'user' | 'project';
+  /** SHA-256 of the file at discovery, not proof of what a later read returned. */
+  readonly revision?: string;
   readonly actors?: readonly string[];
   readonly public?: true;
+  /** The frontmatter names `actors:`, so the file, not its folder, decides who sees the skill (`/skills` offers no share or unshare then). */
+  readonly declaredActors?: true;
   readonly level?: 'core' | 'domain';
   readonly category?: string;
   /** `pinned: true` in the frontmatter: the curator never archives it. */
@@ -29,7 +37,11 @@ export interface DomainCategorySignpost {
   readonly category: string;
   readonly description: string;
 }
-export interface CommandResource extends SkillResource {readonly template: string}
+export interface CommandResource {
+  readonly name: string; readonly description: string; readonly path: string;
+  readonly source: 'built-in' | 'user' | 'project'; readonly revision: string;
+  readonly arguments?: string; readonly skill?: string; readonly template: string;
+}
 export interface ResourceSnapshot {
   readonly guidelines: readonly TextResource[];
   readonly skills: readonly SkillResource[];
@@ -55,26 +67,6 @@ export function builtinSkillsRoot(): string {
   const bundled = resolve(here, '..', 'src', 'resources', 'builtin-skills');
   if (existsSync(bundled)) return bundled;
   return resolve(here, '..', '..', 'src', 'resources', 'builtin-skills');
-}
-export async function ensureUserSkillsSeeded(userSkillsDir: string, builtinSkillsDir: string, seedMissing = true): Promise<void> {
-  try {
-    if (!existsSync(builtinSkillsDir)) return;
-    const files = await collectSkillFiles(builtinSkillsDir);
-    for (const file of files) {
-      // API references follow the installed build. A seeded copy would shadow every later update.
-      if (file.endsWith('.reference.md')) continue;
-      const rel = relative(builtinSkillsDir, file);
-      const target = join(userSkillsDir, rel);
-      // The curator archived this shipped skill: it must not be seeded back.
-      if (existsSync(join(userSkillsDir, ARCHIVE_DIR, rel))) continue;
-      if (!existsSync(target)) {
-        if (!seedMissing) continue;
-        await mkdir(dirname(target), {recursive: true});
-        try {await writeFile(target, await readFile(file), {flag: 'wx'});}
-        catch (error) {if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;}
-      }
-    }
-  } catch {}
 }
 async function ancestors(cwd: string, boundary?: string) {
   const canonicalCwd = await realpath(cwd).catch(() => resolve(cwd));
@@ -132,14 +124,10 @@ export class Resources {
   }
   /** Skills the curator restored since the last load: usable and counted at once, but left out of the prompt until the next reload so the prompt prefix never changes mid-session. */
   private restored: readonly SkillResource[] = [];
-  private indexed: {readonly skills: readonly SkillResource[]; readonly restored: readonly SkillResource[]; readonly byPath: Map<string, SkillResource>} | undefined;
-  /** The loaded skill whose file is `path` (an `agent.md` signpost or any other file is none); paths compare canonically. */
+  private byPath = new Map<string, SkillResource>();
+  /** Direct Read may target a shadowed file. Attribute it by path, never by the winning name. */
   skillAt(path: string): SkillResource | undefined {
-    const skills = this.value.skills;
-    if (this.indexed?.skills !== skills || this.indexed.restored !== this.restored) {
-      this.indexed = {skills, restored: this.restored, byPath: new Map([...skills, ...this.restored].map(skill => [key(resolve(skill.path)), skill]))};
-    }
-    return this.indexed.byPath.get(key(resolve(path)));
+    return this.byPath.get(key(resolve(path)));
   }
   private visibleOf(skills: readonly SkillResource[], input: SkillVisibility): readonly SkillResource[] {
     actorIdSchema.parse(input.actorId);
@@ -149,8 +137,12 @@ export class Resources {
         || (isDirector(input.actorId) && skill.actors === undefined);
     }));
   }
+  /** Every live skill: this load's plus those the curator restored since (`adopt`), which are live before the next reload. */
+  liveSkills(): readonly SkillResource[] {
+    return [...this.value.skills, ...this.restored.filter(item => !this.value.skills.some(skill => skill.name === item.name))];
+  }
   skillsFor(input: SkillVisibility): readonly SkillResource[] {
-    return this.visibleOf([...this.value.skills, ...this.restored.filter(item => !this.value.skills.some(skill => skill.name === item.name))], input);
+    return this.visibleOf(this.liveSkills(), input);
   }
   /** The archived skills one actor would see if they were live. */
   archivedFor(input: SkillVisibility): readonly SkillResource[] {
@@ -162,6 +154,7 @@ export class Resources {
   }
   /** Makes a skill the curator just moved back usable now; the prompt follows at the next reload. */
   adopt(skill: SkillResource): void {
+    this.byPath.set(key(resolve(skill.path)), skill);
     this.restored = Object.freeze([...this.restored.filter(item => item.name !== skill.name), skill]);
   }
   categoriesFor(actorId: string, domainSkills?: readonly SkillResource[]): readonly DomainCategorySignpost[] {
@@ -221,11 +214,9 @@ export class Resources {
     ].join('\n'));
     if (actorCategories.length) sections.push([
       '### Domain Repositories',
-      `Base root: skills/${visibility.actorId}/`,
       ...actorCategories.flatMap(cat => [`- ${cat.category}/: ${cat.description}`,
         ...categoryListing(skills.filter(item => item.level === 'domain' && item.category === cat.category), this.value.ranks)]),
       SKILL_DISCOVERY_LINE,
-      `See skills/${visibility.actorId}/agent.md for category boundaries.`,
     ].join('\n'));
     const archivedCount = this.value.archivedSkills.length;
     if (archivedCount) sections.push(ARCHIVED_SKILLS_LINE.replace('{count}', String(archivedCount)));
@@ -236,9 +227,25 @@ export class Resources {
     return {context: [...sections.guidelines.map(item => 'Project Collaboration Guidelines: ' + item.path + '\n' + item.text),
       sections.skills].filter(Boolean).join('\n\n')};
   }
+  /** Completion and help expose names, never command bodies or inaccessible skill bindings. */
+  commandsFor(input: SkillVisibility) {
+    const visible = new Set(this.skillsFor(input).map(skill => skill.name));
+    return this.value.commands.filter(command => !command.skill || visible.has(command.skill))
+      .map(({name, description, arguments: hint}) => ({name, description, usage: '/' + name + (hint ? ' ' + hint : '')}));
+  }
+  /** Bind only explicit slash submissions. Never re-interpret arbitrary history, a mention or a peer message. */
+  command(text: string, input: SkillVisibility) {
+    const match = /^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i.exec(text);
+    const command = match && this.value.commands.find(item => item.name === match[1]!.toLowerCase());
+    if (!command) return;
+    const args = match[2] ?? '';
+    const skill = command.skill ? this.skillsFor(input).find(item => item.name === command.skill) : undefined;
+    const key = [command.source, command.revision, skill?.source, skill?.revision].join(':');
+    return {command, args, skill, key, template: this.expand(command.name, args)};
+  }
   expand(name: string, args: string): string | undefined {
     const command = this.value.commands.find(item => item.name === name.toLowerCase());
-    if (!command) return undefined;
+    if (!command || command.skill) return undefined;
     if (Buffer.byteLength(args) > 16 * 1024 || args.includes('\0')) throw new Error('Command arguments exceed 16 KiB or contain invalid characters');
     // Single-pass replacement; placeholders and characters such as $& inside arguments are not expanded again.
     const expanded = command.template.replace(/\{\{\s*args\s*\}\}|\$ARGUMENTS\b|\$args\b/gi, () => args.trim()).trim();
@@ -270,7 +277,7 @@ export class Resources {
         const text = new TextDecoder('utf-8', {fatal: true}).decode(bytes).trim();
         if (!text) return undefined;
         seen.add(key(canonical));
-        return Object.freeze({path: canonical, text});
+        return Object.freeze({path: canonical, text, ...(kind !== 'guidelines' ? {revision: skillRevision(bytes)} : {})});
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') issue(kind, path, error instanceof Error ? error.message : 'Read failed');
         return undefined;
@@ -312,61 +319,61 @@ export class Resources {
     // Scan order: Builtin -> User global -> Project private (so project overrides user, user overrides builtin)
     const allowBuiltin = !this.options.boundary || builtinSkillsDir.toLowerCase().startsWith(this.options.boundary.toLowerCase());
     const userSkillsDir = join(home, '.logox', 'skills');
-    if (allowBuiltin) {
-      await ensureUserSkillsSeeded(userSkillsDir, builtinSkillsDir);
-    }
+    const packaged = new Map<string, string>();
+    const byPath = new Map<string, SkillResource>();
     const skillRoots = [...new Set([
       ...(allowBuiltin ? [builtinSkillsDir] : []),
       ...userDirs.map(d => join(d, 'skills')),
       join(this.cwd, '.logox', 'skills'),
     ])];
-    const commandRoots = [...new Set([...userDirs.map(d => join(d, 'commands')), join(this.cwd, '.logox', 'commands')])];
+    const builtinCommandsDir = join(dirname(builtinSkillsDir), 'builtin-commands');
+    const userCommandsDir = join(home, '.logox', 'commands');
+    const commandRoots = [...new Set([...(allowBuiltin ? [builtinCommandsDir] : []), userCommandsDir, join(this.cwd, '.logox', 'commands')])];
 
     this.categoriesMap.clear();
 
     // 1. Scan hierarchical skill tree (Path as Prompt / Semantic Signposts)
     for (const directory of skillRoots) {
-      const files = await collectSkillFiles(directory);
-      for (const filePath of files) {
+      const source = directory === builtinSkillsDir ? 'built-in' : directory === userSkillsDir ? 'user' : 'project';
+      for (const filePath of await collectSkillFiles(directory)) {
+        const resource = await read(filePath, 'skills');
+        if (!resource) continue;
+        const rel = relative(directory, filePath).replaceAll('\\', '/');
+        if (source === 'built-in') packaged.set(rel, resource.revision!);
+        if (source === 'user' && isPackageCopy(rel, resource.revision!, packaged)) continue;
         if (basename(filePath).toLowerCase() === 'agent.md') {
-          const resource = await read(filePath, 'skills');
-          if (resource) {
-            try {
-              const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(resource.text);
-              if (header) {
-                const document = parseDocument(header[1]!, {uniqueKeys: true});
-                const fields: unknown = document.toJS({maxAliasCount: 0});
-                if (fields && typeof fields === 'object' && Object.hasOwn(fields, 'categories')) {
-                  const rawCats = (fields as Record<string, unknown>).categories;
-                  if (rawCats && typeof rawCats === 'object') {
-                    const rel = relative(directory, filePath).replaceAll('\\', '/');
-                    const actorSegment = rel.split('/')[0]?.toLowerCase();
-                    if (actorSegment && ['kalon', 'techne', 'aletheia', 'logox', 'public'].includes(actorSegment)) {
-                      let catMap = this.categoriesMap.get(actorSegment);
-                      if (!catMap) {
-                        catMap = new Map<string, string>();
-                        this.categoriesMap.set(actorSegment, catMap);
-                      }
-                      for (const [catName, catDesc] of Object.entries(rawCats as Record<string, unknown>)) {
-                        if (typeof catDesc === 'string') {
-                          catMap.set(catName.toLowerCase(), catDesc.trim());
-                        }
+          try {
+            const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(resource.text);
+            if (header) {
+              const document = parseDocument(header[1]!, {uniqueKeys: true});
+              const fields: unknown = document.toJS({maxAliasCount: 0});
+              if (fields && typeof fields === 'object' && Object.hasOwn(fields, 'categories')) {
+                const rawCats = (fields as Record<string, unknown>).categories;
+                if (rawCats && typeof rawCats === 'object') {
+                  const actorSegment = rel.split('/')[0]?.toLowerCase();
+                  if (actorSegment && ['kalon', 'techne', 'aletheia', 'logox', 'public'].includes(actorSegment)) {
+                    let catMap = this.categoriesMap.get(actorSegment);
+                    if (!catMap) {
+                      catMap = new Map<string, string>();
+                      this.categoriesMap.set(actorSegment, catMap);
+                    }
+                    for (const [catName, catDesc] of Object.entries(rawCats as Record<string, unknown>)) {
+                      if (typeof catDesc === 'string') {
+                        catMap.set(catName.toLowerCase(), catDesc.trim());
                       }
                     }
                   }
                 }
               }
-            } catch {}
-          }
+            }
+          } catch {}
           continue;
         }
-        // A shipped skill whose seeded copy the curator archived stays archived.
-        if (directory === builtinSkillsDir && existsSync(join(userSkillsDir, ARCHIVE_DIR, relative(directory, filePath)))) continue;
-        const resource = await read(filePath, 'skills');
-        if (!resource) continue;
         try {
           const item = describeSkill(directory, filePath, resource);
-          skills.set(item.name, item);
+          const skill = Object.freeze({...item, source, revision: resource.revision!});
+          skills.set(item.name, skill);
+          byPath.set(key(skill.path), skill);
         } catch (error) {
           issue('skills', filePath, error instanceof Error ? error.message : 'Invalid skill actor declaration');
         }
@@ -382,8 +389,13 @@ export class Resources {
         const resource = await read(filePath, 'skills');
         if (!resource) continue;
         try {
+          const source = root === userSkillsDir ? 'user' : 'project';
+          const rel = relative(archive, filePath).replaceAll('\\', '/');
+          if (source === 'user' && isPackageCopy(rel, resource.revision!, packaged)) continue;
           const item = describeSkill(archive, filePath, resource);
-          archivedSkills.set(item.name, item);
+          // Keep an archived customization recoverable instead of masking it with the package.
+          if (skills.get(item.name)?.source === 'built-in') skills.delete(item.name);
+          archivedSkills.set(item.name, Object.freeze({...item, source, revision: resource.revision!}));
         } catch (error) {
           issue('skills', filePath, error instanceof Error ? error.message : 'Invalid archived skill');
         }
@@ -413,7 +425,16 @@ export class Resources {
           issue('commands', path, 'Duplicates a built-in command; not loaded');
           continue;
         }
-        commands.set(name, Object.freeze({name, description: meta.description || name, path: resource.path, template: meta.body}));
+        if (meta.fields.disabled === 'true') {commands.delete(name); continue;}
+        const skill = meta.fields.skill?.toLowerCase();
+        if (skill !== undefined && (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(skill) || meta.body)) {
+          issue('commands', path, 'Use either a skill name or a template body, not both');
+          continue;
+        }
+        const source = directory === builtinCommandsDir ? 'built-in' : directory === userCommandsDir ? 'user' : 'project';
+        commands.set(name, Object.freeze({name, description: meta.description || name, path: resource.path,
+          source, revision: resource.revision!, template: meta.body, ...(skill ? {skill} : {}),
+          ...(meta.fields.arguments ? {arguments: meta.fields.arguments} : {})}));
       }
     }
     const categoriesList: DomainCategorySignpost[] = [];
@@ -426,6 +447,7 @@ export class Resources {
     this.value = Object.freeze({guidelines: Object.freeze(guidelines),
       skills: loaded, categories: Object.freeze(categoriesList), commands: Object.freeze([...commands.values()]), issues: Object.freeze(issues),
       ranks: Object.freeze(await usageRanks(loaded, this.usage)), archivedSkills: Object.freeze([...archivedSkills.values()])});
+    this.byPath = byPath;
     this.restored = Object.freeze([]);
     return this.value;
   }

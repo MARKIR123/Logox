@@ -14,6 +14,47 @@ async function fixture() {
 }
 const draft = (name: string, type: 'user' | 'feedback' | 'project' | 'reference' = 'project') => ({name, description: 'About ' + name, type, content: 'Fact about ' + name + '.'});
 
+test('a late answer cannot overwrite, delete or retarget corrected records; unrelated writes still land', async () => {
+  const f = await fixture();
+  try {
+    const {store} = f;
+    const path = await store.save(draft('direct'));
+    await store.save(draft('same'));
+    await store.save(draft('moved'));
+    await store.save(draft('remove'), 'user');
+    const snapshot = await store.snapshot();
+    await store.save({...draft('same'), content: 'Corrected'});
+    await store.promoteByUser('moved');
+    await store.save({...draft('remove'), content: 'Keep'}, 'user');
+    await store.save({...draft('new'), content: 'Just created'});
+    const save = (name: string) => ({op: 'save', ...draft(name), content: 'Older'});
+    const result = await applyOperations(store, [save('same'), save('moved'), save('new'),
+      {op: 'delete', name: 'remove'}, save('direct'), save('independent')], undefined,
+      {snapshot, writtenPaths: [process.platform === 'win32' ? path.toUpperCase() : path]});
+    assert.deepEqual(result.saved.map(r => r.name), ['independent']);
+    assert.deepEqual(result.deleted, []);
+    assert.deepEqual((await store.list()).map(r => [r.scope, r.name, r.content]), [
+      ['project', 'direct', 'Fact about direct.'], ['project', 'independent', 'Older'], ['project', 'new', 'Just created'],
+      ['project', 'same', 'Corrected'], ['user', 'moved', 'Fact about moved.'], ['user', 'remove', 'Keep'],
+    ]);
+  } finally {await f.close();}
+});
+
+test('writeback checks the raw version after acquiring the foreground file lock', async () => {
+  const f = await fixture();
+  try {
+    const file = await f.store.save(draft('same'));
+    const edited = (await readFile(file, 'utf8')) + '\n'; // parsed record is identical
+    const store = new MemoryStore(f.store.projectDir, f.store.userDir, {
+      async withLock(path, commit) {await writeFile(path, edited); return commit();},
+    });
+    const result = await applyOperations(store, [{op: 'save', ...draft('same'), content: 'Older'}], undefined,
+      {snapshot: await store.snapshot()});
+    assert.deepEqual(result.saved, []);
+    assert.equal(await readFile(file, 'utf8'), edited);
+  } finally {await f.close();}
+});
+
 test('save validates, writes frontmatter and rebuilds the derived index; names are slugs', async () => {
   const f = await fixture();
   try {
@@ -114,7 +155,7 @@ test('operations: new saves land in project unless type is user; patching and de
       {op: 'delete', scope: 'project', name: 'old-fact'},
       {op: 'delete', scope: 'project', name: 'never-existed'},
       {op: 'delete', scope: 'user', name: 'old-fact'},
-    ]);
+    ], undefined, {snapshot: await f.store.snapshot()});
     assert.deepEqual(result.saved.map(item => item.scope + '/' + item.name), ['user/who-i-am', 'project/dashboard', 'project/terse', 'project/release-window']);
     assert.deepEqual(result.deleted, [{scope: 'project', name: 'old-fact'}]);
     assert.deepEqual((await f.store.list()).map(record => record.scope + '/' + record.name),
@@ -130,7 +171,7 @@ test('operations: new saves land in project unless type is user; patching and de
       {op: 'save', type: 'feedback', name: 'promoted-pref', description: 'Updated pref', content: 'New body.'},
       {op: 'save', scope: 'unknown', type: 'reference', name: 'lenient-scope', description: 'Lenient scope still lands in project', content: 'Ok.'},
       {op: 'delete', name: 'old-user-fact'},
-    ]);
+    ], undefined, {snapshot: await f.store.snapshot()});
     const terse = (await f.store.list('project')).filter(record => record.name === 'terse');
     assert.equal(terse.length, 1);
     assert.equal(terse[0]!.content, 'Updated.');
@@ -183,7 +224,7 @@ test('operations: a record that carries an obvious secret is never written', asy
       ...secrets.map((text, index) => ({op: 'save', scope: 'project', type: 'reference', name: 'secret-' + index, description: 'A thing', content: text})),
       {op: 'save', scope: 'project', type: 'reference', name: 'clean', description: 'password=hunter2 in the description', content: 'fine'},
       {op: 'save', scope: 'project', type: 'reference', name: 'fine', description: 'A harmless thing', content: 'Nothing secret.'},
-    ]);
+    ], undefined, {snapshot: await f.store.snapshot()});
     assert.deepEqual(result.saved.map(item => item.name), ['fine']);
     assert.deepEqual((await f.store.list()).map(record => record.name), ['fine']);
   } finally {await f.close();}

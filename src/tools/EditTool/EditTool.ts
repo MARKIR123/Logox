@@ -8,7 +8,7 @@ import {bytesOrMissing, type Snapshots} from '../snapshots.js';
 import {normalizeAliases} from '../aliases.js';
 import {formatRanges, mergeRanges, type LineRange} from '../file-views.js';
 import {decodeText, encodeText, ENCODING_NAMES} from '../file-encoding.js';
-import {editNoMatchRanges, editUnseenError} from '../../prompts/runtime/file-changes.js';
+import {editNoMatchRanges, editOmittedError, editUnseenError} from '../../prompts/runtime/file-changes.js';
 import {findFallback, type EditSpan} from './matchers.js';
 import {recordEdit, withScriptStats} from '../WriteTool/record.js';
 import {WRITE_EDIT_RUN_DESCRIPTION} from '../ShellTool/prompt.js';
@@ -38,6 +38,7 @@ export async function executeEdit(
   ownerId?: string,
   sessionId?: string,
   inScript = false,
+  onSaved?: (bytes: Buffer) => void,
 ): Promise<ToolResult> {
   return snapshots.withLock(canonicalPath, async () => {
     const size = await stat(canonicalPath).then(info => info.size).catch(error => {
@@ -87,16 +88,19 @@ export async function executeEdit(
     // Lines another actor or process changed after this actor saw the file, whose content no note showed: do not edit blind over them.
     if (ownerId) {
       const unseen = snapshots.views.unseenIn(canonicalPath, before, ownerId, sessionId);
-      if (unseen.length) {
-        const touched: LineRange[] = [];
+      const gaps = snapshots.views.omittedIn(canonicalPath, before, ownerId, sessionId);
+      if (unseen.length || gaps.length) {
+        const touched: LineRange[] = [], omitted: LineRange[] = [];
         let line = 1, position = 0;
         for (const span of spans) {
           for (let at = normalized.indexOf('\n', position); at >= 0 && at < span.start; at = normalized.indexOf('\n', at + 1)) line++;
           position = span.start;
           const last = line + normalized.slice(span.start, span.end).split('\n').length - 1;
           for (const range of unseen) if (range.from <= last && range.to >= line) touched.push(range);
+          for (const range of gaps) if (range.from <= last && range.to >= line) omitted.push({from: Math.max(line, range.from), to: Math.min(last, range.to)});
         }
         if (touched.length) throw new Error(editUnseenError(canonicalPath, formatRanges(mergeRanges(touched).slice(0, 12))));
+        if (omitted.length) throw new Error(editOmittedError(canonicalPath, formatRanges(mergeRanges(omitted).slice(0, 12))));
       }
     }
 
@@ -131,6 +135,7 @@ export async function executeEdit(
     if (after.length > 32 * 1024 * 1024) throw new Error('Content exceeds 32 MiB');
 
     await snapshots.apply(canonicalPath, before, after, activityId, signal, ownerId, sessionId);
+    onSaved?.(after);
     const change = recordEdit(canonicalPath, normalized, spans, replacement);
     return {
       facts: {file: inScript ? withScriptStats(change, decoded.text, updated) : change},

@@ -127,7 +127,7 @@ export class Snapshots {
     for (const {file} of batch) await unlink(file);
     return result.restored;
   }
-  async restore(activities: readonly string[], sessionId?: string): Promise<RestoreResult> {
+  private async prepareRestore(activities: readonly string[], sessionId?: string) {
     const batch = (await this.records()).filter(item => activities.includes(item.entry.activityId) &&
       this.belongs(item.entry.sessionId, sessionId));
     const planned = new Map<string, Buffer | null>();
@@ -149,7 +149,29 @@ export class Snapshots {
         originals.set(path, current);
         if (!sameBytes(current, target) && (current === null || hash(current) !== expected.get(path))) throw new Error('File has later modifications: ' + path);
       }
-    } catch (error) {return {success: false, restored: [], failed: [...planned.keys()], error: error instanceof Error ? error.message : String(error)};}
+    } catch (error) {return {success: false as const, restored: [], failed: [...planned.keys()], error: error instanceof Error ? error.message : String(error)};}
+    // Only interactive previews need a revision; include files already restored by an earlier attempt.
+    const revision = () => {
+      const digest = createHash('sha256');
+      for (const {entry} of batch) digest.update(JSON.stringify(entry));
+      for (const bytes of originals.values()) digest.update(bytes === null ? '-' : hash(bytes));
+      return digest.digest('hex');
+    };
+    return {success: true as const, revision, planned, originals};
+  }
+  async previewRestore(activities: readonly string[], sessionId: string) {
+    const plan = await this.prepareRestore(activities, sessionId);
+    if (!plan.success) throw new Error(plan.error);
+    return {files: [...plan.planned.keys()].sort(), revision: plan.revision()};
+  }
+  async restore(activities: readonly string[], sessionId?: string, confirm?: (revision: string) => Promise<void>): Promise<RestoreResult> {
+    const plan = await this.prepareRestore(activities, sessionId);
+    if (!plan.success) {
+      if (confirm) throw new Error(plan.error);
+      return plan;
+    }
+    if (confirm) await confirm(plan.revision());
+    const {planned, originals} = plan;
     const restored: string[] = [], failed: string[] = [];
     let error: string | undefined;
     for (const [path, bytes] of planned) {

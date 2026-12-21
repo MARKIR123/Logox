@@ -7,15 +7,17 @@ import type {ActorContext, TaskHandle, TaskOrigin, TaskResult} from './ensemble.
 import {deliberateResume, findContinuation, recoveryOptionsText, resumeSource, resumeVerdict} from './recovery-options.js';
 import {ActorRecovery, budgetKey, faultKey, modelUnavailable} from './recovery.js';
 import {formatFailureDetail, isProviderOutage, ProviderError} from '../providers/http.js';
+import {projectInterruptions} from './provider-interruptions.js';
 import {OutageBackoff} from './outage.js';
 import type {OutageWaitNotice} from '../runtime/retry-notice.js';
 import type {ActorCatalog} from './catalog.js';
 import {ActorManagement} from './management.js';
+import {skippedForSteer, untilSteer} from '../runtime/steer.js';
 import {craftConfirmPage, craftDecision} from '../tools/orchestration/CraftActorTool/confirm.js';
 import {craftDenied, craftRevise, craftSaved} from '../tools/orchestration/CraftActorTool/prompt.js';
 import type {ActorDefinition} from './definitions.js';
 import {builtinActors} from './builtins.js';
-import {Collaboration} from './collaboration.js';
+import {Collaboration, type CollaborationOptions} from './collaboration.js';
 import type {Resources} from '../resources/manager.js';
 import {storedMessage, type Journal} from '../store/journal.js';
 import {dispatchNotes, liveOwnsNotes, ownsConflicts, reservedOwns} from '../tools/orchestration/ActorTool/notes.js';
@@ -53,6 +55,7 @@ import type {PlanBoard} from '../store/plans.js';
 import {planUnknownLinkNode} from '../prompts/runtime/plan.js';
 import {renderBrief} from '../tools/orchestration/ActorTool/brief.js';
 import {parseExpectMinutes} from '../tools/orchestration/ActorTool/expect.js';
+import {executeEchoes} from '../tools/coordination/EchoesTool/EchoesTool.js';
 import type {ListActorsMemo} from '../tools/coordination/ListActorsTool/ListActorsTool.js';
 import type {Activity, RuntimeSnapshot} from '../runtime/contracts.js';
 import {DeliveryQueue} from './delivery-queue.js';
@@ -63,7 +66,7 @@ import {ENSEMBLE_RECORD_HEADER, DIRECTOR_COORDINATION_WAKE, DIRECTOR_FAILURE,
 import {BRIEF_CHECK_ALREADY_CHECKED, BRIEF_CHECK_CLEAR, BRIEF_CHECK_SKIPPED, BRIEF_CHECK_STOPPED_TEXT, AUTO_PLAN_NOTE, nodesReopenedNote, briefCheckBlocked, briefCheckFailed, dispatchedResult, ownsConflictRefusal, reservedOwnsRefusal, endedBatchResult, queuedBehindNote, resumedBatchResult, resumedPausedResult, type DispatchedTask} from '../tools/orchestration/ActorTool/prompt.js';
 import {briefCheckNeeded, type BriefChecker, type BriefCheckInput, type BriefCheckOutcome} from '../tools/orchestration/ActorTool/brief-check.js';
 import {actorReadCall, actorResumeBatchState, actorResumeCall, actorResumeContinuation, actorResumeDuplicate, actorResumeMismatch,
-  actorResumeMissing, actorResumeMixedRoots, actorResumeOtherRoot, actorResumeState, actorResumeUserStop} from '../tools/orchestration/ActorTool/prompt.js';
+  actorResumeMissing, actorResumeMixedRoots, actorResumeOtherRoot, actorResumeState, actorResumeUserStop, resumeQuestion, RESUME_DECLINED, type ResumeProposal} from '../tools/orchestration/ActorTool/prompt.js';
 import {registerActiveProcess} from '../tools/process.js';
 import {checkpointOrigin, restartStopped} from './restart.js';
 import type {TaskCheckpoint} from '../store/journal.js';
@@ -73,7 +76,7 @@ import {definitionChangeNote, definitionChanges, definitionFingerprint} from '..
 import {dispatchGraph, earlierTasks} from './dispatch-graph.js';
 import {invalidToolJson, PERMISSION_DENIED, toolArgumentsObject, toolUnavailable} from '../tools/tool-errors.js';
 
-const serviceTools = new Set(['Actor', 'CancelActor', 'ListActors', 'CraftActor', 'ReadActor', 'SendMessage', 'Plan', 'Reload']);
+const serviceTools = new Set(['Echoes', 'Actor', 'CancelActor', 'ListActors', 'CraftActor', 'ReadActor', 'SendMessage', 'Plan', 'Reload']);
 
 
 export interface ActorServicesOptions {
@@ -88,8 +91,9 @@ export interface ActorServicesOptions {
   enqueue(owner: string, prompt: string, source: string, origin?: TaskOrigin): TaskHandle;
   getActiveTask?(ownerId: string): { activityId: string } | undefined;
   canReceiveMessage?(ownerId: string): boolean;
-  injectMessage?(targetOwnerId: string, message: string, source: string, summary?: string, mode?: 'interrupt' | 'queue'): Promise<boolean> | boolean;
-  interrupt?(targetOwnerId: string, message: string, source: string, summary?: string): boolean;
+  consult?: CollaborationOptions['consult'];
+  injectMessage?: CollaborationOptions['injectMessage'];
+  expectsReply?: CollaborationOptions['expectsReply'];
   pauseBatch?(batchId: string): void;
   resumeBatch?(batchId: string): void;
   resumePaused?(activityId: string, prompt: string): boolean;
@@ -147,9 +151,10 @@ export class ActorServices {
   private readonly groups = new Map<string, {remaining: Set<string>; depth: number; batchId: string; origin: TaskOrigin; paused: boolean}>();
   constructor(readonly options: ActorServicesOptions) {
     this.deliveries = options.deliveries ?? new DeliveryQueue(options.sessionId, options.journal);
+    this.deliveries.onProviderFailures = items => this.interruptionAdvice(items);
     this.management = new ActorManagement(options.catalog, options.registry, options.requireIdle, owner => this.policy(owner), options.modelResolver, options.modelPool);
     this.collaboration = new Collaboration({
-      ...options,
+      sessionId: options.sessionId, consult: options.consult, expectsReply: options.expectsReply,
       member: owner => !!options.catalog.find(owner),
       members: () => options.catalog.list().map(a => a.id),
       coordinate: async (callId, message, summary, context) => {
@@ -160,26 +165,11 @@ export class ActorServices {
             authorization: [...context.authorization ?? []], ...(context.recovery ? {recovery: context.recovery} : {})}});
         this.wakeDirector();
       },
-      getActiveTask: options.getActiveTask ? (owner) => options.getActiveTask!(owner) : undefined,
-      injectMessage: options.injectMessage ? (target, msg, src, sum, mode) => options.injectMessage!(target, msg, src, sum, mode) : undefined,
-      interrupt: (target, message, source, summary) => {
-        return options.interrupt ? options.interrupt(target, message, source, summary) : false;
-      },
+      getActiveTask: options.getActiveTask, injectMessage: options.injectMessage, getSnapshot: options.getSnapshot,
       post: async (target, text, source, context) => {
         await this.deliveries.enqueue({ownerId: target, source, sourceActivityId: context.activityId, rootActivityId: context.rootActivityId ?? context.activityId,
           kind: 'collaboration', inputKind: 'collaboration', text, passive: true});
       },
-      hasOnStageActivity: (target, context) => {
-        const snapshot = options.getSnapshot?.();
-        if (!snapshot) return false;
-        const root = context.rootActivityId ?? context.activityId;
-        return snapshot.activities.some(activity =>
-          activity.sessionId === options.sessionId &&
-          activity.ownerId === target &&
-          (activity.rootActivityId === root || activity.parentActivityId === root || activity.activityId === root)
-        );
-      },
-      projectDir: options.projectDir,
     });
     this.recovery = new ActorRecovery(options.sessionId, options.coordinationPath);
     this.backoff = new OutageBackoff(() => {
@@ -274,7 +264,10 @@ export class ActorServices {
         if (!this.options.requestReload) throw new Error('Reload requires an interactive terminal.');
         call = {...call, name: canonical};
       }
-      if (this.options.authorize && !await this.options.authorize(call, context)) return {text: PERMISSION_DENIED, isError: true, disposition: 'denied'};
+      const allowed = !this.options.authorize || await this.options.authorize(call, context);
+      context.signal.throwIfAborted();
+      if (context.steerPending?.()) return skippedForSteer();
+      if (!allowed) return {text: PERMISSION_DENIED, isError: true, disposition: 'denied'};
       if (canonical !== 'CraftActor') context.startTool?.();
       if (canonical === 'Reload') {
         context.signal.throwIfAborted();
@@ -294,6 +287,7 @@ export class ActorServices {
         const savedById = new Map(saved.map(task => [task.activityId, task]));
         const resumed = new Set<string>(), roots = new Set<string>(), resumeNotes: string[] = [];
         const resumedSources = new Set<string>();
+        const proposals: ResumeProposal[] = [];
         let humanInputs: Promise<readonly number[]> | undefined;
         const paused = new Map<string, Activity>();
         const liveTasks = this.options.getSnapshot?.().activities.filter(item => item.sessionId === this.options.sessionId) ?? [];
@@ -328,7 +322,8 @@ export class ActorServices {
             const continuation = findContinuation(savedById, previous, this.ended, this.origins);
             if (continuation) throw new Error(actorResumeContinuation(previous.activityId, continuation.activityId, continuation.ownerId, continuation.status as TaskCheckpoint['status']));
             // Resuming an older failure must not dodge a later stop in the same continuation chain.
-            let authorizedStop = false;
+            const original = savedById.get(source) ?? previous;
+            let stopped: TaskCheckpoint | undefined;
             for (const stop of [previous, ...lineage.filter(candidate => candidate.activityId !== previous.activityId)].filter(deliberateResume)) {
               const stoppedAt = await this.stopTime(stop);
               if (stop !== previous && stoppedAt !== undefined && stoppedAt < previous.time) continue;
@@ -337,9 +332,11 @@ export class ActorServices {
               if (stoppedAt === undefined || !(await humanInputs).some(time => time > stoppedAt)) {
                 throw new Error(actorResumeUserStop(stop.activityId, stop.ownerId, stop.stopReason === 'cancelled_by_director', stoppedAt !== undefined));
               }
-              authorizedStop = true;
+              if (!stopped || stop.time > stopped.time) stopped = stop;
             }
-            if (!authorizedStop && root !== (context.rootActivityId ?? context.activityId) && !this.recovery.canResume(context.activityId, root) && !this.restartInterrupted.has(task.resumeTask) &&
+            if (stopped) proposals.push({owner: stopped.ownerId, stoppedId: stopped.activityId, byDirector: stopped.stopReason === 'cancelled_by_director',
+              title: stopped.taskTitle ?? original.taskTitle ?? original.prompt, request: task.prompt});
+            else if (root !== (context.rootActivityId ?? context.activityId) && !this.recovery.canResume(context.activityId, root) && !this.restartInterrupted.has(task.resumeTask) &&
               !this.deliveries.snapshot().some(item => isDirector(item.ownerId) && item.kind === 'failure' && item.sourceActivityId === task.resumeTask) &&
               !this.deliveries.snapshot().some(item => item.recipientActivityId === context.activityId && item.rootActivityId === root)) {
               throw new Error(actorResumeOtherRoot(previous.activityId, previous.ownerId));
@@ -347,8 +344,10 @@ export class ActorServices {
             roots.add(root);
             resumed.add(task.resumeTask);
             resumedSources.add(source);
-            const original = savedById.get(source) ?? previous;
             task.title ??= original.taskTitle ?? (original.prompt.split('\n', 1)[0]?.trim().slice(0, 120) || 'Task');
+            // Restore the last assignment before ownership checks, not just in the prose sent to the actor.
+            task.owns ??= previous.ownedFiles;
+            task.acceptance ??= previous.acceptance;
             // A definition that changed since the work started does not stop the resume; the resumed task and the receipt both say so once.
             const current = this.fingerprintOf(task.ownerId);
             const changed = current ? definitionChangeNote(this.options.catalog.find(task.ownerId)?.name ?? task.ownerId, definitionChanges(previous.fingerprint, current)) : undefined;
@@ -386,6 +385,7 @@ export class ActorServices {
         const graph = dispatchGraph(tasks, prior, ref => !!this.options.catalog.find(ref));
         // The batch resumes after the new tasks exist, so a resumed blocker can take over its waiting dependents first.
         let applyBatch: (() => void) | undefined;
+        if (context.steerPending?.()) return skippedForSteer();
         if (resumeBatch) {
           const group = [...this.groups.values()].find(group => group.batchId === resumeBatch);
           const members = saved.filter(previous => previous.batchId === resumeBatch);
@@ -395,7 +395,7 @@ export class ActorServices {
             const candidates = members.filter(previous => isUnsuccessful(previous.status) &&
               !saved.some(child => child.resumeTaskId === previous.activityId && (child.status === 'completed' || isUnfinished(child.status) && !this.ended.has(child.activityId))));
             throw new Error(actorResumeBatchState(resumeBatch, 'has ended', candidates.length
-              ? 'Resume individual activities with tasks[].resumeTask. ' + candidates.map(task => `${task.ownerId} ${task.activityId} (${task.status})`).join(', ') + '. A deliberate stop requires a later human request.'
+              ? 'Resume individual activities with tasks[].resumeTask. ' + candidates.map(task => `${task.ownerId} ${task.activityId} (${task.status})`).join(', ') + '. A deliberate stop requires a later human request and confirmation.'
               : 'There are no failed or cancelled activities to resume. Use ReadActor with an activity ID from the dispatch receipt to inspect the results.'));
           }
           if (!finishedBatch && !batchPaused) {
@@ -446,12 +446,31 @@ export class ActorServices {
               context.reportBriefCheck?.(undefined);
             }
             if (stoppedByTool) return {text: BRIEF_CHECK_STOPPED_TEXT, isError: true};
+            // A brief check can finish normally without committing the old assignments.
+            if (context.steerPending?.()) return skippedForSteer();
             if (outcome.status === 'blocked') {
               this.briefCheckedActivities.add(context.activityId);
               return {text: briefCheckBlocked(outcome.gaps), isError: false};
             }
             briefLine = outcome.status === 'clear' ? BRIEF_CHECK_CLEAR : briefCheckFailed(outcome.reason);
           }
+        }
+        // Later human input permits asking, never dispatch. Keep confirmations local to this call,
+        // after validation and before even the first plan mutation or paused-batch release.
+        if (proposals.length) {
+          const pending = untilSteer(context);
+          try {
+            for (const proposal of proposals) {
+              if (pending.signal.aborted) return skippedForSteer();
+              const decision = await context.ask(resumeQuestion(proposal), pending.signal);
+              context.signal.throwIfAborted();
+              if (pending.signal.aborted) return skippedForSteer();
+              const answer = decision.status === 'answered' && decision.response.kind === 'question' ? decision.response.answers.resume : undefined;
+              if (answer?.type !== 'option' || answer.optionId !== 'resume') {
+                return {text: RESUME_DECLINED, isError: true, disposition: 'denied', unexecuted: true};
+              }
+            }
+          } finally {pending.dispose();}
         }
         if (paused.size) {
           const latest = this.options.getSnapshot?.().activities;
@@ -543,10 +562,18 @@ export class ActorServices {
       if (canonical === 'CraftActor') {
         const {content, scope} = craftActorSchema.parse(input);
         const result = await this.management.craftActor(content, scope ?? 'project', async review => {
-          const decision = craftDecision(await context.ask(craftConfirmPage(review))); if (decision.kind === 'create') context.startTool?.(); return decision;
+          const pending = untilSteer(context);
+          try {
+            if (pending.signal.aborted) return {kind: 'cancel'};
+            const decision = craftDecision(await context.ask(craftConfirmPage(review), pending.signal));
+            if (pending.signal.aborted) return {kind: 'cancel'};
+            if (decision.kind === 'create') context.startTool?.();
+            return decision;
+          } finally {pending.dispose();}
         }, context.signal);
         if (result.status === 'saved') return {text: craftSaved(result.path), isError: false};
         if (result.status === 'revise') return {text: craftRevise(result.note ?? ''), isError: false};
+        if (context.steerPending?.()) return skippedForSteer();
         return {text: craftDenied(result.path), isError: true, disposition: 'denied'};
       }
       if (canonical === 'ReadActor') {
@@ -571,6 +598,10 @@ export class ActorServices {
 
         return {text: report.slice(0, 4000), isError: false};
       }
+      if (canonical === 'Echoes') {
+        if (context.via || context.inScript || context.sessionId !== this.options.sessionId) throw new Error('Echoes requires the current actor window.');
+        return await executeEchoes(this.options.journal, context, input);
+      }
       if (canonical === 'ListActors') {
         const roles = this.options.catalog.snapshot().definitions.reduce((acc, a) => ({...acc, [a.id]: {name: a.name, title: a.title}}), {});
         return executeListActors({}, {
@@ -578,6 +609,7 @@ export class ActorServices {
           getSnapshot: this.options.getSnapshot ?? (() => ({revision: 0, pending: [], activities: [], interactions: [], messages: []})),
           roles,
           deliveries: () => this.deliveries.snapshot(),
+          idleModel: this.options.modelResolver,
           memo: this.listActorsMemo,
         });
       }
@@ -603,7 +635,7 @@ export class ActorServices {
         });
       }
       const collab = await this.collaboration.execute(call, context);
-      return {text: collab.text, isError: collab.isError, ...(collab.images ? {images: collab.images} : {})};
+      return {text: collab.text, isError: collab.isError, ...(collab.facts ? {facts: collab.facts} : {}), ...(collab.images ? {images: collab.images} : {})};
     } catch (error) {
       if (context.signal.aborted) throw error;
       if (error instanceof z.ZodError) {
@@ -648,6 +680,29 @@ export class ActorServices {
     const batchId = group?.batchId ?? this.origins.get(activityId)?.batchId;
     if (group) group.paused = true;
     if (batchId) this.options.pauseBatch?.(batchId);
+  }
+  private async interruptionAdvice(items: readonly Delivery[], afterReset?: string) {
+    const {options} = this;
+    const tasks = await options.journal.activeTasks(options.sessionId).catch(() => []);
+    // No timer or new delivery: a previously read reset can become relevant once, on a later human turn.
+    const candidates = !afterReset ? items : items.filter(item => !tasks.some(task =>
+      isDirector(task.ownerId) && task.inputKind === 'human' && task.status === 'completed' &&
+      task.activityId !== afterReset && task.rootActivityId === item.rootActivityId && task.time >= item.providerInterruption!.resetAt!));
+    return projectInterruptions(candidates, {
+      saved: new Map(tasks.map(task => [task.activityId, task])), ended: this.ended, origins: this.origins,
+      actors: new Set(options.catalog.list().map(actor => actor.id)), plan: options.plans?.active(),
+      activities: options.getSnapshot?.().activities.filter(activity => activity.sessionId === options.sessionId) ?? [],
+      now: Date.now(),
+    }, !!afterReset);
+  }
+  async elapsedResetHint(context: ActorContext): Promise<string> {
+    if (!context.rootActivityId || context.inputKind !== 'human' || !isDirector(context.ownerId)) return '';
+    const now = Date.now();
+    const crossed = this.deliveries.snapshot().filter(item => item.status === 'delivered' && !item.successorId &&
+      item.rootActivityId === context.rootActivityId && item.providerInterruption?.resetAt &&
+      item.deliveredAt !== undefined && item.deliveredAt < item.providerInterruption.resetAt && item.providerInterruption.resetAt <= now);
+    if (!crossed.length) return '';
+    return [...(await this.interruptionAdvice(crossed, context.activityId)).values()].join('').trim();
   }
   resumeDirector(activityId?: string): string {
     // New human input releases deferred items and held reports together.
@@ -874,15 +929,21 @@ export class ActorServices {
       : executionError ? executionError.kind === 'no_delivery' ? DIRECTOR_EXECUTION_REVIEW : DIRECTOR_STREAM_REVIEW
       : recovery?.exhausted ? DIRECTOR_RECOVERY_EXHAUSTED
       : failed ? DIRECTOR_FAILURE : '';
-    const options = failed ? await this.failureOptions(result, recovery?.actorTask, userStopped ? 'user_stop' : recovery?.exhausted ? 'exhausted' : undefined) : '';
-    const instruction = options ? base + '\n' + options : base;
-    const batches = paused.length ? '\n' + directorPausedTasks(paused) : '';
+    // A provider interruption may be read hours later. Persist facts, not actionable calls based on this instant.
+    const provider = result.status === 'failed' && !userStopped && !isDirector(result.ownerId) && result.error instanceof ProviderError &&
+      (modelUnavailable(result.error) || isProviderOutage(result.error)) ? result.error : undefined;
+    const options = failed && !provider ? await this.failureOptions(result, recovery?.actorTask, userStopped ? 'user_stop' : recovery?.exhausted ? 'exhausted' : undefined) : '';
+    const instruction = provider && base === DIRECTOR_FAILURE ? '' : base;
+    const batches = !provider && paused.length ? directorPausedTasks(paused) : '';
     const planNode = this.origins.get(result.activityId)?.planNode ?? origin.planNode;
     await this.admitHandoff(deliverySchema.parse({id: eventId, sessionId: this.options.sessionId, status: 'pending', time: Date.now(),
       ownerId: DIRECTOR_ID, source: result.ownerId, sourceActivityId: result.activityId,
       rootActivityId, kind: failed ? 'failure' : 'report', inputKind: 'actor',
       ...(!failed ? {title: result.delivery?.title ?? result.summary.title} : {}), ...(!failed && planNode ? {planNode} : {}),
-      text: (instruction + batches ? instruction + batches + '\n' : '') + report,
+      ...(provider ? {providerInterruption: {category: provider.category,
+        ...(provider.diagnostic?.resetAt ? {resetAt: provider.diagnostic.resetAt} : {}),
+        ...(paused.length ? {paused: paused.map(item => item.activityId)} : {})}} : {}),
+      text: [instruction, options, batches, report].filter(Boolean).join('\n'),
       deferredUntilHuman: !!(deferred || noClaim), ...(!failed && !userStopped && !deferred && !isDirector(result.ownerId) ? {hold: 'root' as const} : {}), origin: {parentActivityId: result.activityId, rootActivityId,
         dispatchDepth: group?.depth ?? this.depths.get(result.activityId) ?? origin.dispatchDepth ?? 0,
         authorization: [...origin.authorization ?? []], ...(recovery ? {recovery} : {})}}), outage);
@@ -925,7 +986,6 @@ export class ActorServices {
     this.ended.add(activityId);
     this.briefCheckedActivities.delete(activityId);
     await this.recovery.settled(activityId, status);
-    await this.collaboration.settle(activityId, status);
     const pending = this.pendingHandoffs.get(activityId);
     if (pending) await this.admitHandoff(pending);
     else if (this.groups.has(activityId)) await this.handoff({ownerId: this.definitions.get(activityId)?.id ?? 'actor', activityId,

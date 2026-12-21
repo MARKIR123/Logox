@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Logox · Studio</title><link rel="icon" href="data:,">
+<link rel="stylesheet" href="/studio.css"><script type="module" src="/studio.js"></script>
+</head>
+<body>
+<header>
+  <div class="wordmark"><svg width="32" height="32" viewBox="0 0 32 32" fill="currentColor" aria-hidden="true"><path d="M3 3h6v20h20v6H3zm9 0h6v11h11v6H12zm9 0h8v8h-8z"/></svg> Logox <em>Studio</em></div>
+  <div id="project"></div>
+  <div class="connection"><span id="connection">Connecting</span><button id="guide" aria-label="Studio help">?</button></div>
+</header>
+<main>
+<section class="room" aria-label="Team studio">
+  <div class="scene"><canvas id="room" width="384" height="192" aria-label="Isometric studio. Select a teammate below to see their work."></canvas><div id="markers"></div>
+    <button id="motion" title="Pause animation" aria-label="Pause animation">Ⅱ</button>
+  </div>
+  <div class="people">
+    <div class="row"><h1>In the studio</h1><button id="everyone">Everyone</button></div>
+    <div id="cast"></div>
+    <p id="task"></p>
+  </div>
+</section>
+<section class="desk" aria-label="Reading desk">
+  <nav aria-label="Reading material"><button data-kind="papers" aria-pressed="true">Conversation</button><button data-kind="changes">Changes</button><button data-kind="methods">Shared skills</button></nav>
+  <div class="pager"><button id="index" title="Browse recent work">☰ &nbsp; <span id="count"></span></button><span id="when"></span><button id="older" aria-label="Older">←</button><button id="newer" aria-label="Newer">→</button></div>
+  <div id="list" hidden></div>
+  <article tabindex="0" aria-label="Current passage"><div id="source"></div><h2 id="title"></h2><div id="text"></div></article>
+  <div id="annotate">
+    <div id="picked" hidden><span></span><button id="clear" aria-label="Clear selection">×</button></div>
+    <textarea rows="2" maxlength="1800" id="note" placeholder="What would you change?" aria-label="Note for the terminal draft"></textarea>
+    <div class="row"><small id="feedback" role="status"></small><button id="send" disabled>Add to draft ↗</button></div>
+  </div>
+</section>
+</main>
+<footer><span id="foot">Local view · This session only</span><span>To disconnect, type <code>/studio close</code> in Logox.</span></footer>
+<dialog><form method="dialog"><button id="dismiss" aria-label="Close help">×</button></form><h2>At the same desk.</h2>
+<p>Choose a teammate to see their recent work. Select text or click a paragraph to mark exactly what you mean. Add a note and return it to your terminal draft. Nothing is sent to a model until you press Enter in Logox.</p>
+<p>Changes are saved edit previews, not live files. Shared skills are project descriptions. For older conversations, use Alt+F in the terminal. For managing methods, use /skills.</p>
+<p>Local to this terminal session for up to 30 minutes. Switch sessions or run /studio close to disconnect. This tab stores no history of its own.</p></dialog>
+</body></html>

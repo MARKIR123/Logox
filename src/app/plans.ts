@@ -8,7 +8,6 @@ import {isAbsolute, relative, sep} from 'node:path';
 import type {ActorCatalog} from '../actors/catalog.js';
 import {ledgerFacts} from '../context/round-memory.js';
 import {TeamStream} from '../runtime/team-events.js';
-import {isDirector} from '../runtime/director-id.js';
 import type {PlanNode} from '../runtime/plan.js';
 import {PLAN_ABANDONED_STOP} from '../prompts/runtime/plan.js';
 import type {RuntimeStore} from '../runtime/store.js';
@@ -42,10 +41,13 @@ export function createPlans(deps: PlansDeps): PlanBoard {
   };
   return new PlanBoard({
     cwd, sessionId: session, notice: deps.notice,
-    // Abandoning the whole plan ends the companion work that carries it out (everything on the plan's root, the Director's own activity excepted).
-    onAbandon: root => {
+    // A direct human request may share a root with the plan. Only cancel actual assignments on its nodes.
+    onAbandon: plan => {
+      const linked = new Set<string>();
+      for (const node of plan.nodes) for (const link of node.links) if (link.activityId) linked.add(link.activityId);
       for (const item of store.getSnapshot().activities) {
-        if (item.sessionId === session && item.rootActivityId === root && !isDirector(item.ownerId) && isUnfinished(item.status)) deps.cancel(item.activityId, PLAN_ABANDONED_STOP);
+        if (item.sessionId !== session || item.kind !== 'actor' || item.inputKind !== 'director') continue;
+        if (linked.has(item.activityId) && isUnfinished(item.status)) deps.cancel(item.activityId, PLAN_ABANDONED_STOP);
       }
     },
     work,

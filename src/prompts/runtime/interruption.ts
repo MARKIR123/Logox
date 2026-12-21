@@ -9,6 +9,8 @@ export function userInterruptMarkerWithWorking(names: readonly string[]): string
 /** Prefix on a human message that reached the model between steps of a run it was already executing (the message follows). */
 export const USER_STEER_NOTICE = '[The user sent this while you were working. Take it into account now; it may change your direction.]';
 
+export const STEER_NOT_DISPATCHED = 'Not dispatched: the user sent a Steer. Reconsider this call after reading the new input.';
+
 export const steeredModelText = (text: string): string => USER_STEER_NOTICE + '\n' + text;
 /** The human's own words from a steered ledger entry (the notice is model-facing only). */
 export const steeredText = (text: string): string => text.startsWith(USER_STEER_NOTICE + '\n') ? text.slice(USER_STEER_NOTICE.length + 1) : text;
@@ -33,3 +35,6 @@ export const DIRECTOR_STOP_LABEL = 'Stopped by Director';
 
 /** Plain tool result when a run is cancelled for a reason other than a deliberate stop. */
 export const TOOL_CANCELLED_TEXT = 'Tool cancelled.';
+
+/** Marker appended to a ledger after a model failure (service error, dropped stream, abnormal stop) cut off a reply that had already streamed text. */
+export const MODEL_FAILURE_MARKER = '[Reply cut off by a model failure]\nYour previous reply above was cut off by a model service failure before it finished. It is incomplete, and nothing in it ran. If asked to continue, re-check the current state, then continue from where the reply stopped; do not treat it as a finished answer.';

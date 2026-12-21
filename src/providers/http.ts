@@ -29,6 +29,8 @@ type ProtocolIssue = 'empty_assistant' | 'tool_pairing' | 'reasoning' | 'invalid
 export interface ProviderDiagnostic {
   status?: number; code?: string; phase?: 'connection' | 'stream'; parameter?: string; issue?: ProtocolIssue;
   retryAfterMs?: number; elapsedMs?: number; progressIdleMs?: number; transportIdleMs?: number; receivedBytes?: number;
+  /** Account usage reset (Unix milliseconds), only from an explicit future resets_at. */
+  resetAt?: number;
   /** Public request id from the response headers, and a sanitized, truncated excerpt of the error body (see `publicSnippet`). */
   requestId?: string; snippet?: string;
 }
@@ -40,10 +42,15 @@ export class ProviderError extends Error {
     readonly category: ProviderErrorCategory = retryable ? 'temporary' : 'protocol',
     readonly diagnostic?: ProviderDiagnostic) {super(message);}
 }
-const rateLimitCodes = ['rate_limit_error', 'overloaded_error'];
-/** True for HTTP 429/529 and `rate_limit_error` / `overloaded_error` payloads, including errors raised mid-stream (status 200). */
+/** Public rate-limit and overload codes (Anthropic error types, OpenAI error codes); kept on the diagnostic and slowed down on by the request gate. */
+const rateLimitCodes = ['rate_limit_error', 'overloaded_error', 'rate_limit_exceeded', 'server_is_overloaded', 'slow_down'];
+/** Public server-side failure codes a stream may report after HTTP 200 (Anthropic `api_error`, OpenAI `server_error`); temporary and kept on the diagnostic. */
+const serverErrorCodes = ['api_error', 'server_error'];
+/** Public request-shape codes kept on a protocol failure's diagnostic. */
+const requestCodes = ['invalid_request_error', 'invalid_parameter', 'invalid_json', 'invalid_message', 'invalid_prompt', 'context_length_exceeded'];
+/** True for HTTP 429/529 and rate-limit or overload codes (`rate_limit_error`, `overloaded_error`, `rate_limit_exceeded`, ...), including errors raised mid-stream (status 200). */
 export function isRateLimitFailure(error: unknown): error is ProviderError {
-  const diagnostic = error instanceof ProviderError ? error.diagnostic : undefined;
+  const diagnostic = error instanceof ProviderError && error.category !== 'quota' ? error.diagnostic : undefined;
   return !!diagnostic && (diagnostic.status === 429 || diagnostic.status === 529 || rateLimitCodes.includes(diagnostic.code ?? ''));
 }
 /** Parses a `Retry-After` header (delta-seconds or HTTP-date) to milliseconds; undefined when absent or malformed. */
@@ -146,12 +153,25 @@ function idleDeadline(signal: AbortSignal, milliseconds: number) {
 }
 /** Known public errors keep API wording; unknown echoes use structured diagnostics and never carry the whole response body. */
 export function providerFailure(status: number, payload?: unknown, retryAfterMs?: number, response?: {requestId?: string; body?: string}): ProviderError {
-  const parsed = z.object({error: z.object({code: z.string().optional(), type: z.string().optional(),
-    message: z.string().optional(), param: z.string().nullable().optional()}).optional()}).safeParse(payload);
+  // A Responses `error` event may send `code: null`; a null field must not discard the rest of the error.
+  const field = z.string().nullish().transform(value => value ?? undefined);
+  const parsed = z.object({error: z.object({code: field, type: field, message: field, param: z.string().nullable().optional()}).optional()}).safeParse(payload);
   const code = parsed.success ? parsed.data.error?.code ?? parsed.data.error?.type : undefined;
   const snippet = publicSnippet(parsed.success && parsed.data.error?.message ? parsed.data.error.message : response?.body);
   const evidence = {...(response?.requestId ? {requestId: response.requestId} : {}), ...(snippet ? {snippet} : {})};
   if (status === 401 || status === 403) return new ProviderError('Model authentication or permission unavailable. Run /login to reconnect.', false, 'authentication', {status, ...evidence});
+  // A Responses event may carry only type: 'error' and this public message. Never classify echoes or generic limit text.
+  const uncodedLimit = (status === 200 || status === 429) && parsed.success && !parsed.data.error?.code &&
+    (!parsed.data.error?.type || parsed.data.error.type === 'error') &&
+    parsed.data.error?.message?.trim() === 'The ChatGPT user has reached their Subscription Sharing usage limit. Ask the user to try again after their usage limit resets or use an API key instead.';
+  if (code === 'usage_limit_reached' || (parsed.success && parsed.data.error?.type === 'usage_limit_reached') || uncodedLimit) {
+    // Unix seconds through year 9999. A millisecond value or Retry-After is not an absolute reset in seconds.
+    const reset = z.object({error: z.object({resets_at: z.number().int().max(253402300799)})}).safeParse(payload);
+    const at = reset.success ? reset.data.error.resets_at * 1000 : 0;
+    const resetAt = at > Date.now() ? at : undefined;
+    const when = resetAt ? ' Reset: ' + new Date(resetAt).toISOString() + '.' : '';
+    return new ProviderError('Account usage limit reached.' + when, false, 'quota', {status, code: 'usage_limit_reached', ...(resetAt ? {resetAt} : {})});
+  }
   if (status === 402 || ['insufficient_quota', 'quota_exceeded', 'billing_hard_limit_reached', 'credit_balance_exhausted'].includes(code ?? '')) {
     const message = parsed.success ? parsed.data.error?.message?.trim() ?? '' : '';
     // Keep only fully matched public balance hints so error bodies never carry request data or credentials.
@@ -170,7 +190,10 @@ export function providerFailure(status: number, payload?: unknown, retryAfterMs?
     return new ProviderError('Model service temporarily unavailable', true, 'temporary', {status,
       ...(code && rateLimitCodes.includes(code) ? {code} : {}), ...wait, ...evidence});
   }
-  if ([408, 500, 502, 503, 504].includes(status)) return new ProviderError('Model service temporarily unavailable', true, 'temporary', {status, ...wait, ...evidence});
+  if ([408, 500, 502, 503, 504].includes(status) || serverErrorCodes.includes(code ?? '')) {
+    return new ProviderError('Model service temporarily unavailable', true, 'temporary', {status,
+      ...(code && serverErrorCodes.includes(code) ? {code} : {}), ...wait, ...evidence});
+  }
   const error = parsed.success ? parsed.data.error : undefined, text = error?.message ?? '';
   // A 4xx that says the endpoint cannot stream: the only case where `model-turn.ts` resends the same request without `stream`.
   const streamRejected = [400, 404, 405, 415, 422, 501].includes(status) &&
@@ -186,10 +209,25 @@ export function providerFailure(status: number, payload?: unknown, retryAfterMs?
     too_many_images: 'Request carries more images than the model accepts', stream_unsupported: 'Endpoint does not support streaming',
   };
   const parameter = error?.param && /^(?:messages|tools)(?:\[\d{1,6}\]|\.\d{1,6})?(?:\.(?:content|role|reasoning_content|tool_calls|tool_call_id|function|arguments|parameters|name))*$/.test(error.param) ? error.param : undefined;
-  const safeCode = ['invalid_request_error', 'invalid_parameter', 'invalid_json', 'invalid_message'].includes(code ?? '') ? code : undefined;
+  const safeCode = requestCodes.includes(code ?? '') ? code : undefined;
   return new ProviderError('Model request failed (HTTP ' + status + ')' + (issue ? ': ' + descriptions[issue] : '') +
     (parameter ? '; field: ' + parameter : ''), false, 'protocol',
     {status, ...(safeCode ? {code: safeCode} : {}), ...(parameter ? {parameter} : {}), ...(issue ? {issue} : {}), ...(response?.requestId ? {requestId: response.requestId} : {})});
+}
+/**
+ * A Responses `response.failed` (its `response.error`) or `error` event: classified by its code like any other failure. Other failures with no recognised code are
+ * temporary, as in Codex (`codex-api/src/sse/responses_error.rs`): the generation step it ends has no side effects, so a bounded retry is safe.
+ */
+export function responseFailure(error: unknown): ProviderError {
+  const failure = providerFailure(200, {error});
+  if (failure.category !== 'protocol' || failure.diagnostic?.code || failure.diagnostic?.issue) return failure;
+  const message = z.object({message: z.string()}).safeParse(error);
+  const snippet = publicSnippet(message.success ? message.data.message : undefined);
+  return new ProviderError('Model response failed', true, 'temporary', {status: 200, ...(snippet ? {snippet} : {})});
+}
+/** A stream that closed cleanly before its protocol's terminal event: a dropped stream, retried like a reset connection. */
+export function streamEndedEarly(): ProviderError {
+  return new ProviderError(formatTransportFailure('stream', 'Stream closed before the response completed'), true, 'temporary', {phase: 'stream', status: 200});
 }
 /** Parsed JSON error body (when it is JSON) plus the raw text, capped; the text feeds `publicSnippet` for non-JSON gateways. */
 async function errorBody(response: Response): Promise<{payload?: unknown; text?: string}> {
@@ -241,7 +279,8 @@ const deltaSchema = z.object({
 const eventSchema = z.object({
   type: z.string().optional(), index: z.number().int().nonnegative().optional(),
   error: z.unknown().optional(), usage: usageSchema.nullable().optional(),
-  message: z.object({usage: usageSchema.optional()}).optional(), delta: z.union([deltaSchema, z.string()]).optional(),
+  // Anthropic `message_start` carries an object; a Responses `error` event carries its text here as a string.
+  message: z.union([z.object({usage: usageSchema.optional()}).passthrough(), z.string()]).optional(), delta: z.union([deltaSchema, z.string()]).optional(),
   output_index: z.number().int().nonnegative().optional(),
   arguments: z.string().optional(),
   item: z.object({
@@ -250,7 +289,7 @@ const eventSchema = z.object({
   }).passthrough().optional(),
   response: z.object({
     id: z.string().optional(), status: z.string().optional(),
-    usage: usageSchema.nullable().optional(),
+    usage: usageSchema.nullable().optional(), error: z.unknown().optional(),
   }).passthrough().optional(),
   content_block: z.object({
     type: z.string(), id: z.string().optional(), name: z.string().optional(),
@@ -675,7 +714,7 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
           {...(requestId ? {requestId} : {}), ...(body.text ? {body: body.text} : {})});
       }
       let text = '', reasoning = '', signature = '';
-      let stop: ModelTurn['stop'] = 'other';
+      let stop: ModelTurn['stop'] = 'other', ended = false;
       let usage: ModelTurn['usage'];
       const calls = new Map<number, ToolCall>();
       let pendingBreak = false;
@@ -804,7 +843,8 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
           if (hasProgress(event)) deadline.progress();
           if (calls.size > 128) throw new ProviderError('Too many tool calls in a single response');
           if (isResponsesApi) {
-            if (event.type === 'error' || event.error) throw providerFailure(200, {error: event.error ?? event});
+            if (event.type === 'response.failed') throw responseFailure(event.response?.error);
+            if (event.type === 'error' || event.error) throw responseFailure(event.error ?? event);
             if (event.type === 'response.output_text.delta') {
               if (typeof event.delta === 'string') append('text', event.delta);
             } else if (event.type === 'response.reasoning.delta' || event.type === 'response.reasoning_text.delta' ||
@@ -852,6 +892,7 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
                 calls.set(idx, call);
               }
             } else if (event.type === 'response.incomplete' || event.type === 'response.completed') {
+              ended = true;
               stop = event.type === 'response.incomplete' || event.response?.status === 'incomplete' ? 'length' : calls.size > 0 ? 'tools' : 'complete';
               if (event.response?.usage) {
                 usage = {
@@ -865,7 +906,7 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
           } else if (native) {
             if (event.type === 'error') throw providerFailure(200, {error: event.error});
             if (event.type === 'message_start') {
-              const value = event.message?.usage;
+              const value = typeof event.message === 'object' ? event.message.usage : undefined;
               usage = {input: (value?.input_tokens ?? 0) + (value?.cache_read_input_tokens ?? 0) + (value?.cache_creation_input_tokens ?? 0),
                 output: 0, ...(value?.cache_read_input_tokens !== undefined ? {cacheRead: value.cache_read_input_tokens} : {}),
                 ...(value?.cache_creation_input_tokens !== undefined ? {cacheWrite: value.cache_creation_input_tokens} : {}), ...oneHourWrites(value)};
@@ -889,9 +930,11 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
                 }
               }
             }
+            if (event.type === 'message_stop') ended = true;
             if (event.type === 'message_delta') {
               const delta = typeof event.delta === 'object' && event.delta ? event.delta : undefined;
               const reason = delta?.stop_reason;
+              if (reason) ended = true;
               stop = reason === 'tool_use' ? 'tools' : reason === 'max_tokens' ? 'length'
                 : ['end_turn', 'stop_sequence'].includes(reason ?? '') ? 'complete' : 'other';
               if (usage && event.usage) {
@@ -927,6 +970,9 @@ export function createProvider(settings: ModelSettings, fetcher: typeof fetch = 
           }
         }
         for (const part of splitter?.flush() ?? []) append(part.kind, part.text);
+        // Responses and Anthropic Messages always end with a terminal event; a clean EOF before it is a dropped stream, not a model stop.
+        // Chat routes are left alone: gateways differ on `finish_reason`, and a missing one stays an abnormal stop (`kernel/turn-outcome.ts`).
+        if ((isResponsesApi || native) && !ended) throw streamEndedEarly();
       } catch (error) {
         if (signal.aborted) signal.throwIfAborted();
         if (timed.aborted) throw providerTimeout();
