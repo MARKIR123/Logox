@@ -6,10 +6,10 @@ LOGOX 的标志是一朵像素花：上下两片雾蓝花瓣、左右两片骨�
 
 | 文件 | 用途 |
 |---|---|
-| `assets/banner.svg`、`assets/banner-light.svg` | README 横幅（1280 × 392，微凸立体卡片与四色并行轨迹），README 按 GitHub 的深浅主题自动切换 |
+| `assets/banner.svg`、`assets/banner-light.svg` | 旧版终端协作横幅（1280 × 392，微凸立体卡片与四色并行轨迹） |
 | `assets/banner-classic.svg`、`assets/banner-classic-light.svg` | 原版扁平横幅备份（1280 × 400），标语下方带四位角色名牌 |
 | `assets/stage.svg` | README 的舞台示意图：一个终端窗口里的一轮协作，按 `logox-dark` 主题绘制 |
-| `assets/logo.svg`、`assets/logo-light.svg` | 横版组合：标志加字标 |
+| `assets/logo.svg`、`assets/logo-light.svg` | README 页首的横版组合：标志加字标，按 GitHub 的深浅主题切换。定位文字独立排版，不烘焙到图里。 |
 | `assets/wordmark.svg`、`assets/wordmark-light.svg` | 字标：Cinzel 的 LOG 与 X，第二个 O 换成像素花心 |
 | `assets/logo-mark.svg`、`assets/logo-mark-light.svg` | 标志母版（52 格），带克制的边缘光影 |
 | `assets/logo-mark-mono.svg`、`assets/logo-mark-reversed.svg` | 单色墨版与反白版，不带光影 |
