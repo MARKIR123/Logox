@@ -48,6 +48,7 @@ Requires [Node.js](https://nodejs.org/) 22.19 or later.
 
 ```sh
 npm install -g https://github.com/MARKIR123/Logox/releases/download/v0.2.0-preview.2/kurios-logox-0.2.0-preview.2.tgz
+logox --install-profiles
 ```
 
 No API key yet? Watch the offline demo first:
@@ -161,7 +162,7 @@ The guides are written in Chinese for now.
 <summary><strong>Trouble installing?</strong></summary>
 
 - Run `logox --doctor` to check your setup.
-- Skipped the install scripts and teammates are missing? Run `logox --install-profiles`.
+- Teammates are missing? Run `logox --install-profiles` again. It only adds what is not there.
 - Icons show up as squares? Use a Nerd Font such as [Maple Mono NF CN](https://github.com/subframe7536/maple-font/releases) in your terminal.
 - `@kurios/logox` on npm is still 0.1.0 and does not have the interface shown here. Back up important sessions and settings before upgrading.
 

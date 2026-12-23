@@ -48,6 +48,7 @@
 
 ```sh
 npm install -g https://github.com/MARKIR123/Logox/releases/download/v0.2.0-preview.2/kurios-logox-0.2.0-preview.2.tgz
+logox --install-profiles
 ```
 
 还没有 API key？先看一遍离线演示：
@@ -159,7 +160,7 @@ logox --demo
 <summary><strong>安装遇到问题？</strong></summary>
 
 - 运行 `logox --doctor` 检查环境。
-- 安装时跳过了脚本、缺少成员？运行 `logox --install-profiles`。
+- 缺少成员？再运行一次 `logox --install-profiles`，它只补上缺的。
 - 图标显示成方块？给终端换一款 Nerd Font，例如 [Maple Mono NF CN](https://github.com/subframe7536/maple-font/releases)。
 - npm 上的 `@kurios/logox` 目前还是 0.1.0，没有这里展示的新界面。升级前请备份重要的会话和设置。
 
