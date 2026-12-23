@@ -5,6 +5,8 @@ import type {AutomaJobState, Step} from '../../../runtime/contracts.js';
 import {stepElapsed} from '../../../runtime/steps.js';
 import type {ToolRenderContext, ToolUI} from '../../ui-types.js';
 import {palette} from '../../../tui/appearance/theme.js';
+import {callMark, callMarkColor} from '../../../tui/appearance/call-mark.js';
+import {familyPart} from '../../../tui/appearance/family.js';
 import {SWARM_TIME_WIDTH, swarmElapsed} from '../../../tui/appearance/animation.js';
 import {clipLine, patchRow} from '../../../tui/terminal/text.js';
 import {insetFrame, type SceneRow, type SceneSegment} from '../../../tui/timeline/scene.js';
@@ -16,6 +18,7 @@ import {pushCornerFault} from '../../../tui/timeline/corner-row.js';
 import {AUTOMA_ANIMATION_FRAMES, FORK_MARK} from './prompt.js';
 
 const SEP = ' · ';
+const workerCallMark = familyPart((state: string) => state === 'completed' ? '✓' : state === 'failed' ? '✗' : '·', (state: string) => callMark({state}));
 const LIVE = new Set(['running', 'waiting', 'queued']);
 const nouns: Readonly<Record<string, readonly [string, string]>> = {
   'drone swarm': ['drone', 'drones'], 'atelier hands': ['hand', 'hands'], 'runners': ['runner', 'runners'], 'work crew': ['member', 'members'],
@@ -193,7 +196,7 @@ function renderJob(context: ToolRenderContext, job: AutomaJobState, id: string, 
     renderBody(inner) {
       // The shared body anatomy: call rows then the receipt, capped with the one `… N more lines` expander and the common empty state.
       const calls: ToolLine[] = job.calls.map(call => ({segments: [
-        {text: (call.state === 'completed' ? '✓' : call.state === 'failed' ? '✗' : '·') + ' ', color: call.state === 'failed' ? palette.error : palette.muted},
+        {text: workerCallMark()(call.state) + ' ', color: callMarkColor(call, palette.automa) ?? palette.muted},
         {text: call.name + (call.title ? ' ' + call.title : ''), color: palette.muted}]}));
       const rawReceipt = job.receipt?.trim() || (job.state === 'skipped' ? job.summary?.trim() : '') || '';
       const receiptText = job.state === 'skipped' && rawReceipt ? formatSkippedReceipt(rawReceipt, jobs) : rawReceipt;

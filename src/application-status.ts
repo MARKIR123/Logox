@@ -108,7 +108,7 @@ export function stageStatus(options: StageStatusOptions, ownerId: string): Stage
   const modelInfo = {...(window ? {window} : {}), ...(hit?.model.maxOutput ? {maxOutput: hit.model.maxOutput} : {}),
     ...(price ? {currency: price.currency, ...(price.input !== undefined ? {input: price.input} : {}), ...(price.output !== undefined ? {output: price.output} : {}),
       ...(price.cache_read !== undefined ? {cacheRead: price.cache_read} : {}), ...(price.subscription ? {subscription: true} : {})} : {})};
-  return {ownerId, name: actor?.name ?? ownerId, ...(actor?.color ? {color: actor.color} : {}), model: {provider: selected.provider, model: selected.model}, modelInfo,
+  return {ownerId, name: actor?.name ?? ownerId, ...(actor?.symbol ? {symbol: actor.symbol} : {}), ...(actor?.color ? {color: actor.color} : {}), model: {provider: selected.provider, model: selected.model}, modelInfo,
     effort, ...(effortError ? {effortError} : {}), permission: permissions.mode, state: windowState(store, ownerId),
     ...(reading ? {context: {tokens: reading.input, window: reading.window, high: reading.high, estimated: reading.estimated, over: reading.input > reading.window,
       ...(reading.categories ? {categories: reading.categories} : {})}} : {}),

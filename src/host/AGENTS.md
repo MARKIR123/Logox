@@ -15,7 +15,7 @@ Use `workspace-hub.ts:WorkspaceHub.blankSession()` only for browser creation. Sk
 | Rename a session | `workspace-hub.ts:WorkspaceHub.renameSession()` | A live writer keeps a temporary title until its first task. Cold edits take a catalog lease without starting a host. See `tests/session-terminal.test.tsx`. |
 | Browse projects and manage cold history | `workspace-catalog.ts:WorkspaceCatalog` | `src/store/sessions.ts:SessionManager.forData()`, `src/store/session-pins.ts:SessionPins` |
 | Subscribe to incremental workspace, interaction and turn changes | `workspace-hub.ts:WorkspaceHub.subscribeEvents()` | `contracts.ts:workspaceHubEventSchema` is synchronous and JSON-safe. See `tests/workspace-hub.test.ts`. |
-| Open or evict one project, aggregate attention, or guard restart | `workspace-hub.ts:createWorkspaceHub()` | `contracts.ts:WorkspaceHubSnapshot`, `src/session-hub.ts:createSessionHubForHost()` |
+| Open or evict one project, aggregate attention, or guard restart | `workspace-hub.ts:createWorkspaceHub()`, `workspace-hub.ts:WorkspaceHub.restartBlocker()` | `contracts.ts:WorkspaceHubSnapshot`, `src/session-hub.ts:createSessionHubForHost()` |
 | Change user permission propagation | `src/permissions/user-stores.ts` | `src/permissions/engine.ts:PermissionEngine` |
 
 ## 3. Common Changes

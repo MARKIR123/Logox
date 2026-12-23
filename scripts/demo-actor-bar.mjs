@@ -15,7 +15,7 @@ const roles = {
     name: 'Aletheia',
     title: '澄明 · 侦察者',
     color: '#7FAE99',
-    symbol: '◎',
+    symbol: '◬',
     cardClosed: '#232E2E',
     cardOpen: '#2C3A39',
     thinkingAnimation: ['·', '○', '⊙', '⊚', '◉', '⊚', '⊙', '○'],
@@ -25,7 +25,7 @@ const roles = {
     name: 'Techne',
     title: '精工 · 构建匠人',
     color: '#E5C07B',
-    symbol: '⊞',
+    symbol: '⬡',
     cardClosed: '#403622',
     cardOpen: '#57492F',
     thinkingAnimation: [
@@ -212,7 +212,7 @@ function DemoApp() {
               ? e(
                   Box,
                   {key: 'card-techne', height: 3, flexDirection: 'column'},
-                  e(Text, {color: '#E5C07B', bold: focusedCard === 'techne'}, `${focusedCard === 'techne' ? '▶ ' : '  '}⊞ Techne · LCD 像素天际线与交互 · 正在联调渲染管线`),
+                  e(Text, {color: '#E5C07B', bold: focusedCard === 'techne'}, `${focusedCard === 'techne' ? '▶ ' : '  '}⬡ Techne · LCD 像素天际线与交互 · 正在联调渲染管线`),
                   e(Text, {color: palette.muted}, '     Files: js/screen/ui.js, js/screen/main.js | Running: browser_take_screenshot')
                 )
               : null,
@@ -228,7 +228,7 @@ function DemoApp() {
               ? e(
                   Box,
                   {key: 'card-aletheia', height: 3, flexDirection: 'column'},
-                  e(Text, {color: '#7FAE99', bold: focusedCard === 'aletheia'}, `${focusedCard === 'aletheia' ? '▶ ' : '  '}◎ Aletheia · 架构与性能独立审查 · 正在测量 60fps 帧率`),
+                  e(Text, {color: '#7FAE99', bold: focusedCard === 'aletheia'}, `${focusedCard === 'aletheia' ? '▶ ' : '  '}◬ Aletheia · 架构与性能独立审查 · 正在测量 60fps 帧率`),
                   e(Text, {color: palette.muted}, '     Files: js/screen/core.js | Running: Shell node --check')
                 )
               : null,

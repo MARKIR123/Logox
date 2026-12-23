@@ -8,11 +8,12 @@ import {palette} from '../appearance/theme.js';
 import {pointerOnRow, selectionLook} from '../appearance/selection.js';
 import {safeText} from '../terminal/text.js';
 import {clipLine} from '../terminal/text.js';
-import {emptyDraft, erase, graphemes, insert, type Draft} from '../input/editor.js';
+import {emptyDraft, erase, move as moveCaret, insert, type Draft} from '../input/editor.js';
+import {titleLine} from '../input/title-editor.js';
 import {PanelFrame as CommandPane, footerParts, hitFooter, panePadding} from '../components/panel-frame.js';
 import {toggleMarker} from '../components/toggle-marker.js';
 import {overflows, SCROLL_BAR_COLS, scrollThumb} from '../components/scroll-thumb.js';
-import {tabRow} from '../components/tab-row.js';
+import {tabNavigation, tabRow} from '../components/tab-row.js';
 import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 
 export interface EffortStyle {
@@ -69,6 +70,8 @@ export function Picker({title, description = '', items, current = '', status = '
   const currentGroup = items.find(item => item.id === current)?.group;
   // Entries are replaced wholesale once the catalog loads, so the tab follows the current item by default and is pinned only when the user presses Tab.
   const [pickedTab, setPickedTab] = useState<string | undefined>(undefined);
+  // Arrow focus: undefined leaves the arrows to the list; a strip is a focus stop only while it is on screen.
+  const [strip, setStrip] = useState<'tabs' | 'filter' | undefined>(undefined);
   const activeTab = pickedTab && tabs.includes(pickedTab) ? pickedTab
     : currentGroup && tabs.includes(currentGroup) ? currentGroup : (tabs[0] ?? '');
   const filter = search.text.toLocaleLowerCase();
@@ -100,6 +103,8 @@ export function Picker({title, description = '', items, current = '', status = '
   const showDescription = !tabbed && contentRows >= 3;
   // The filter row sits between the header and the search box; it needs a search row and at least one list row besides.
   const showFilter = marked && !nothing && showSearch && contentRows - (showTabs ? 1 : 0) >= 3;
+  // A hidden strip is no focus stop, so a resize that drops it hands the arrows back to the list.
+  const atTabs = strip === 'tabs' && showTabs, atFilter = strip === 'filter' && showFilter, atStrip = atTabs || atFilter;
   const count = Math.max(0, contentRows - (showTabs ? 1 : 0) - (showSearch ? 1 : 0)
     - (showSearchGap ? 1 : 0) - (showDescription ? 1 : 0) - (showFilter ? 1 : 0));
   // An item with a `detail` takes two rows (name and badge, then the muted detail); the list is then paged in pairs.
@@ -110,8 +115,9 @@ export function Picker({title, description = '', items, current = '', status = '
   const bar = overflows(visible, matches.length), listColumns = columns - (bar ? SCROLL_BAR_COLS : 0);
   const thumb = bar ? scrollThumb({rows: visible * rowHeight, offset: start * rowHeight, total: matches.length * rowHeight}) : [];
   const searchWidth = Math.max(1, columns - 9);
-  let tail = search.text;
-  while (stringWidth(tail) > searchWidth) tail = graphemes(tail).slice(1).join('');
+  const {text: tail, column} = titleLine(search, searchWidth);
+  const [editing, setEditing] = useState(false);
+  const inSearch = editing && showSearch && !atStrip;
   // The description column takes whatever the widest visible label leaves, instead of a fixed cap.
   // Rows that carry marks keep the last cells of the row for them.
   const rowColumns = marked ? Math.max(1, listColumns - MARK_RESERVE) : listColumns;
@@ -124,9 +130,9 @@ export function Picker({title, description = '', items, current = '', status = '
   const filterY = y + 2 + (showTabs || showDescription ? 1 : 0) + (showSectionRules ? 1 : 0);
   const searchY = filterY + (showFilter ? 1 : 0);
   const listY = searchY + (showSearch ? 1 : 0) + (showSearchGap ? 1 : 0), effortY = listY + count + 1;
-  const tabStrip = tabRow({tabs: tabs.map(name => ({id: name, label: name})), active: activeTab, windowColor: hoverColor, width: columns, y: y + 2, x0: padding, pointer, gap: 0});
+  const tabStrip = tabRow({tabs: tabs.map(name => ({id: name, label: name})), active: activeTab, focused: atTabs, windowColor: hoverColor, width: columns, y: y + 2, x0: padding, pointer, gap: 0});
   const tabCells = showTabs ? tabStrip.regions : [];
-  const filterStrip = tabRow({tabs: MARK_FILTERS.map(({value, label}) => ({id: String(value), label})), active: String(markFilter), windowColor: hoverColor, width: columns, y: filterY, x0: padding, pointer});
+  const filterStrip = tabRow({tabs: MARK_FILTERS.map(({value, label}) => ({id: String(value), label})), active: String(markFilter), focused: atFilter, windowColor: hoverColor, width: columns, y: filterY, x0: padding, pointer});
   const filterCells = showFilter ? filterStrip.regions.map(cell => ({...cell, value: MARK_FILTERS.find(item => String(item.value) === cell.id)?.value})) : [];
   const filterX = padding + (showFilter ? filterStrip.regions.reduce((end, cell) => Math.max(end, cell.region.x1), 0) - padding : 0);
   const filterHint = showFilter && columns - (filterX - padding) >= 14 ? clipLine('  ' + FILTER_HINT, columns - (filterX - padding)) : '';
@@ -134,19 +140,48 @@ export function Picker({title, description = '', items, current = '', status = '
     const at = Math.max(0, MARK_FILTERS.findIndex(item => item.value === markFilter));
     setMarkFilter(MARK_FILTERS[(at + delta + MARK_FILTERS.length) % MARK_FILTERS.length]!.value);
   };
-  setCursorPosition(status === 'ready' && showSearch ? {x: Math.min(width - padding - 1, padding + 8 + stringWidth(tail)), y: searchY} : undefined);
-  const edit = (next: Draft) => {if (next.text.length <= 512) {setSearch(next); setFocused('');};};
+  // The search caret is the focused region's mark, so a focused strip hides it.
+  setCursorPosition(status === 'ready' && inSearch ? {x: Math.min(width - padding - 1, padding + 8 + column), y: searchY} : undefined);
+  const edit = (next: Draft) => {if (next.text.length <= 512) {setSearch(next); setEditing(!!next.text); setFocused(''); setStrip(undefined);}};
+  const stepTab = (delta: number) => {
+    const at = Math.max(0, tabs.indexOf(activeTab));
+    setPickedTab(tabs[(at + delta + tabs.length) % tabs.length]!);
+    setFocused('');
+  };
   usePaste(text => {if (status === 'ready' && showSearch) edit(insert(search, text.replace(/[\r\n]/g, ' ')));});
   useInput((input, key) => {
     if (key.eventType === 'release') return;
     if (key.escape) {if (status !== 'saving') onCancel(); return;}
     if (status !== 'ready') return;
+    // Row shortcuts belong to the list: a focused strip swallows them instead of acting on the row behind it.
+    if (key.ctrl && atStrip && (input === 'x' || input === 'e')) return;
     if (key.ctrl && input === 'x' && selected?.deletable && onDelete) {onDelete(selected.id); return;}
     if (key.ctrl && input === 'e' && selected?.editable && onEdit) {onEdit(selected.id); return;}
+    const at = enabled.findIndex(item => item.id === selected?.id);
+    // Up from the first row enters the strips (filter first, then tabs); once a strip has focus the arrows act on
+    // that strip only, and Down or Enter hands them back to the list.
+    if (inSearch && (key.leftArrow || key.rightArrow || key.home || key.end)) {
+      return setSearch(moveCaret(search, key.home ? -Infinity : key.end ? Infinity : key.leftArrow ? -1 : 1));
+    }
+    if (key.upArrow || key.downArrow || key.tab) setEditing(false);
+    const nav = tabNavigation(key, atStrip, at <= 0 && (showTabs || showFilter));
+    if (nav === 'prev' || nav === 'next') {
+      const delta = nav === 'next' ? 1 : -1;
+      if (atTabs && tabs[tabs.indexOf(activeTab) + delta]) stepTab(delta);
+      if (atFilter && MARK_FILTERS[MARK_FILTERS.findIndex(item => item.value === markFilter) + delta]) cycleFilter(delta);
+      return;
+    }
+    if (nav === 'stay') {if (atFilter && showTabs) setStrip('tabs'); return;}
+    if (nav === 'tabs') {setStrip(showFilter ? 'filter' : 'tabs'); return;}
+    if (nav === 'body') {setStrip(atTabs && showFilter && key.downArrow ? 'filter' : undefined); return;}
+    // A focused strip owns the keyboard: paging belongs to the list, so it stops here instead of moving the selection
+    // to a row the strip is not showing.
+    if (atStrip && (key.home || key.end || key.pageUp || key.pageDown)) return;
     if (key.return) {if (selected) onSelect(selected.id, currentEffort); return;}
     if (marked && onMark) {
-      // Plain keys edit the marks only while the search box is empty (a name may start with a digit or `v`); Alt+key always does.
-      const editing = !key.ctrl && (key.meta || search.text === '');
+      // Plain keys edit the marks only on the list with an empty search box (a name may start with a digit or `v`);
+      // Alt+key always does. A focused strip types into the search instead.
+      const editing = !key.ctrl && !atStrip && (key.meta || search.text === '');
       if (selected?.marks && editing) {
         if (/^[1-4]$/.test(input)) {onMark(selected.id, {tier: Number(input) as 1 | 2 | 3 | 4}); return;}
         if (input.toLowerCase() === 'v') {onMark(selected.id, {vision: !selected.marks.vision}); return;}
@@ -154,12 +189,7 @@ export function Picker({title, description = '', items, current = '', status = '
       }
       if (showFilter && search.text === '' && !key.ctrl && !key.meta && (input === '[' || input === ']')) {cycleFilter(input === ']' ? 1 : -1); return;}
     }
-    if (tabbed && key.tab) {
-      const at = Math.max(0, tabs.indexOf(activeTab));
-      setPickedTab(tabs[(at + (key.shift ? tabs.length - 1 : 1)) % tabs.length]!);
-      setFocused('');
-      return;
-    }
+    if (tabbed && key.tab) {stepTab(key.shift ? -1 : 1); return;}
     if (itemEffortLevels && itemEffortLevels.length > 0 && (key.leftArrow || key.rightArrow) && selected) {
       const idx = Math.max(0, itemEffortLevels.indexOf(currentEffort ?? itemEffortLevels[0]!));
       const nextIdx = (idx + (key.leftArrow ? -1 : 1) + itemEffortLevels.length) % itemEffortLevels.length;
@@ -167,14 +197,13 @@ export function Picker({title, description = '', items, current = '', status = '
       setItemEfforts(prev => ({...prev, [selected.id]: nextEffort}));
       return;
     }
-    const at = enabled.findIndex(item => item.id === selected?.id);
     let next: number | undefined;
     if (key.upArrow || key.downArrow) next = at + (key.upArrow ? -1 : 1);
     if (key.pageUp || key.pageDown) next = at + (key.pageUp ? -visible : visible);
     if (key.home || key.end) next = key.home ? 0 : enabled.length - 1;
     if (next !== undefined) {setFocused(enabled[Math.max(0, Math.min(enabled.length - 1, next))]?.id ?? ''); return;}
     if (!showSearch) return;
-    if (key.backspace || key.delete) {edit(erase(search, true)); return;}
+    if (key.backspace || key.delete) {edit(erase(search, !!key.backspace)); return;}
     if (key.ctrl && input === 'u') {edit(emptyDraft); return;}
     if (!key.ctrl && !key.meta && !key.tab && input) edit(insert(search, input));
   });
@@ -201,18 +230,20 @@ export function Picker({title, description = '', items, current = '', status = '
   })();
   // Tabbed pickers have no description row. Keep the edit shortcut visible even on narrow screens.
   const editHint = selected?.editable && editLabel ? 'Ctrl+E ' + editLabel : '';
-  const footer = status === 'saving' ? 'Processing...' : nothing ? 'Esc Back' : (editHint ? editHint + ' · ' : '') + '↑↓ Select' + (tabbed ? ' · Tab Provider' : '') + (hasEffortBar ? ' · ←→ Thinking' : '') + ' · Enter Confirm · Esc Back' + (selected?.deletable && deleteLabel ? ' · Ctrl+X ' + deleteLabel : '');
+  const arrows = inSearch ? ' · ←→ Cursor' : atTabs ? ' · ←→ Provider' : atFilter ? ' · ←→ Filter' : hasEffortBar ? ' · ←→ Thinking' : '';
+  const footer = status === 'saving' ? 'Processing...' : atStrip ? arrows.slice(3) + ' · Enter List · Esc Back' : nothing ? 'Esc Back' : (editHint ? editHint + ' · ' : '') + '↑↓ Select' + (tabbed ? ' · Tab Provider' : '') + arrows + ' · Enter Confirm · Esc Back' + (selected?.deletable && deleteLabel ? ' · Ctrl+X ' + deleteLabel : '');
   const footerText = notice || footer;
-  const nextTab = () => {if (tabbed) {setPickedTab(tabs[(Math.max(0, tabs.indexOf(activeTab)) + 1) % tabs.length]!); setFocused('');}};
+  const nextTab = () => {if (tabbed) stepTab(1);};
   const footerView = footerParts(footerText, notice || status === 'saving' ? [] : [
     ...(selected && editHint && onEdit ? [{label: editHint, run: () => onEdit(selected.id)}] : []),
     ...(tabbed ? [{label: 'Tab Provider', run: nextTab}] : []),
-    ...(nothing ? [] : [{label: 'Enter Confirm', run: () => {if (selected) onSelect(selected.id, currentEffort);}}]),
+    ...(atStrip ? [{label: 'Enter List', run: () => setStrip(undefined)}] : nothing ? [] : [{label: 'Enter Confirm', run: () => {if (selected) onSelect(selected.id, currentEffort);}}]),
     {label: 'Esc Back', run: onCancel},
     ...(selected?.deletable && deleteLabel && onDelete ? [{label: 'Ctrl+X ' + deleteLabel, run: () => onDelete(selected.id)}] : [])], width, y, height, true);
   const move = (delta: number) => {
     const at = enabled.findIndex(item => item.id === selected?.id);
     setFocused(enabled[Math.max(0, Math.min(enabled.length - 1, at + delta))]?.id ?? '');
+    setStrip(undefined); setEditing(false);
   };
   useMouse(event => {
     if (event.x < 0 || event.x >= width || event.y < y || event.y >= y + height) return;
@@ -223,16 +254,19 @@ export function Picker({title, description = '', items, current = '', status = '
     if (status !== 'ready') return;
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {move(event.action === 'wheel_up' ? -1 : 1); return;}
     if (event.action !== 'press' || event.button !== 0) return;
+    if (showSearch && event.y === searchY) {setStrip(undefined); setEditing(true); return;}
     const tab = tabCells.find(cell => inRegion(event, cell.region));
-    if (tab) {setPickedTab(tab.id === '' ? tabs[(Math.max(0, tabs.indexOf(activeTab)) + 1) % tabs.length]! : tab.id); setFocused(''); return;}
+    setEditing(false);
+    if (tab) {setStrip('tabs'); if (tab.id === '') stepTab(1); else {setPickedTab(tab.id); setFocused('');} return;}
     const level = effortBar?.cells.find(cell => inRegion(event, cell.region));
-    if (level && selected) {setItemEfforts(prev => ({...prev, [selected.id]: level.tier})); return;}
+    if (level && selected) {setStrip(undefined); setItemEfforts(prev => ({...prev, [selected.id]: level.tier})); return;}
     const filterCell = filterCells.find(cell => inRegion(event, cell.region));
-    if (filterCell) {if (filterCell.value === undefined) cycleFilter(1); else setMarkFilter(filterCell.value); return;}
+    if (filterCell) {setStrip('filter'); if (filterCell.value === undefined) cycleFilter(1); else setMarkFilter(filterCell.value); return;}
     const row = event.y - listY;
     if (row < 0 || row >= count) return;
     const item = matches[start + Math.floor(row / rowHeight)];
     if (!item || item.disabled) return;
+    setStrip(undefined);
     if (item.marks && onMark && event.x >= padding + listColumns - MARK_CELLS && event.x < padding + listColumns) {
       setFocused(item.id);
       if (event.x < padding + listColumns - MARK_CELLS + 2) onMark(item.id, {tier: (item.marks.tier % 4 + 1) as 1 | 2 | 3 | 4});
@@ -268,7 +302,7 @@ export function Picker({title, description = '', items, current = '', status = '
         const highlight = active && !item.disabled;
         const rowTop = listY + (matches.indexOf(item) - start) * rowHeight;
         const hovered = !item.disabled && !active && pointerOnRow(pointer, rowTop, width, {rows: rowHeight});
-        const look = selectionLook({selected: active, hovered, windowColor: hoverColor, rest: {color: item.disabled ? palette.muted : palette.fg}});
+        const look = selectionLook({selected: active && !atStrip, hovered, windowColor: hoverColor, rest: {color: item.disabled ? palette.muted : palette.fg}});
         const valueColor = highlight ? hoverColor : item.valueTone === 'warning' ? palette.warning : palette.muted;
         return <Box key={item.id} height={rowHeight} flexShrink={0} flexDirection="column">
           <Text wrap="truncate">

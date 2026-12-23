@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {APPROVAL_SETTLE_MS} from '../src/tui/interactions/approval-view.js';
 import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
@@ -107,7 +108,10 @@ test('App result owns copy/back, restores draft/history/focus, and preserves glo
     assert.doesNotMatch(screen(output), /Copied result/, 'Copy feedback belongs only to the closed result footer');
     await key('\t'); assert.match(screen(output), /keep this chat draft/, 'Returning to input reveals the unchanged original chat draft');
     assert.deepEqual(submissions, [], 'Reading, copying and closing a result never submit the draft');
-    await key('\t'); await key('\r'); assert.equal((await ticket.result).status, 'answered', 'The pending approval retains single-input ownership');
+    await key('\t');
+    // Returning from a full-screen surface starts a fresh approval guard.
+    await act(async () => {await delay(APPROVAL_SETTLE_MS + 10);});
+    await key('\r'); assert.equal((await ticket.result).status, 'answered', 'The pending approval retains single-input ownership');
     await key('\r'); assert.deepEqual(submissions, ['keep this chat draft']);
     assert.equal(store.getSnapshot().messages.some(message => message.text.includes('query-only')), false, 'Result text never enters the chat');
     await act(async () => {

@@ -3,13 +3,15 @@ import {homedir} from 'node:os';
 import {basename, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {z} from 'zod';
-import {applyTheme, defaultPalette, isThemeColorKey, resolveThemeColors, setActiveTheme, themeColorValueSchema, type ThemeOverrides, type ThemePalette} from './theme-palette.js';
+import {applyTheme, defaultPalette, isThemeColorKey, resolveThemeColors, setActiveTheme, themeColorValueSchema, type ThemeFamily, type ThemeOverrides, type ThemePalette} from './theme-palette.js';
 
 /**
  * Theme palettes are data, not code: shipped JSON lives in `src/config/themes/`
  * and users overlay their own files from `~/.logox/themes/`.
  */
 export const DEFAULT_THEME = 'logox-dark';
+export function defaultTheme(family: ThemeFamily): string {return family === 'classic' ? DEFAULT_THEME : 'moonlight';}
+export function themeFamilyLabel(family: ThemeFamily): string {return family === 'classic' ? 'Classic' : 'Retro Modern';}
 
 const themeFileSchema = z.strictObject({
   base: z.string().min(1).optional(),
@@ -42,7 +44,11 @@ const builtinDir = () => {
   return existsSync(bundled) ? bundled : local;
 };
 
-let registry: Map<string, ThemeFile> | undefined;
+let registry: Record<ThemeFamily, Map<string, ThemeFile>> | undefined;
+function familyThemes(family: ThemeFamily): Map<string, ThemeFile> {
+  if (!registry) loadThemePresets();
+  return registry![family];
+}
 
 function lookupTheme(themes: ReadonlyMap<string, ThemeFile>, name: string): ThemeFile | undefined {
   const normalized = name.trim().toLowerCase().replace(/[\s_]+/g, '-');
@@ -114,13 +120,16 @@ export function loadThemePresets(home: string = homedir()): readonly ThemeFile[]
     }
     if (!changed) break;
   }
-  registry = themes;
-  const names = [...themes.keys()].sort((a, b) => a === DEFAULT_THEME ? -1 : b === DEFAULT_THEME ? 1 : a.localeCompare(b));
-  return names.map(name => themes.get(name)!);
+  // Separate namespace: even a user file named moonlight belongs to Classic.
+  const retro = readDirectory(join(builtinDir(), 'retro-modern'), true);
+  for (const theme of retro.values()) resolveThemeColors(flatten(theme, retro));
+  registry = {classic: themes, 'retro-modern': retro};
+  return listThemes();
 }
 
-export function listThemes(): readonly ThemeFile[] {
-  return registry ? [...registry.values()].sort((a, b) => a.name === DEFAULT_THEME ? -1 : b.name === DEFAULT_THEME ? 1 : a.name.localeCompare(b.name)) : loadThemePresets();
+export function listThemes(family: ThemeFamily = 'classic'): readonly ThemeFile[] {
+  const first = defaultTheme(family);
+  return [...familyThemes(family).values()].sort((a, b) => a.name === first ? -1 : b.name === first ? 1 : a.name.localeCompare(b.name));
 }
 
 /** One row of the `/theme` page: a usable theme, or a file that failed to load with the reason. */
@@ -135,22 +144,22 @@ export interface ThemeListing {
  * The themes of the `/theme` page: shipped ones first in their usual order, then the user's, then user files that failed to load
  * (with their reason; they cannot be chosen). Unknown colour keys only drop that key, so they are not failures.
  */
-export function themeListing(): readonly ThemeListing[] {
-  const themes = listThemes();
+export function themeListing(family: ThemeFamily = 'classic'): readonly ThemeListing[] {
+  const themes = listThemes(family);
   const usable = [...themes.filter(theme => theme.source === 'shipped'), ...themes.filter(theme => theme.source === 'user')]
     .map((theme): ThemeListing => ({name: theme.name, source: theme.source}));
+  if (family !== 'classic') return usable;
   const failed = themeIssues().filter(issue => !issue.message.startsWith('unknown color key'))
     .map((issue): ThemeListing => ({name: basename(issue.file, '.json'), source: 'user', unavailable: (issue.message.split('\n')[0] ?? issue.message).slice(0, 120)}));
   return [...usable, ...failed];
 }
 
-export function resolveTheme(name: string): ThemeFile | undefined {
-  if (!registry) loadThemePresets();
-  return lookupTheme(registry!, name);
+export function resolveTheme(name: string, family: ThemeFamily = 'classic'): ThemeFile | undefined {
+  return lookupTheme(familyThemes(family), name);
 }
 
 /** `base` chains are flattened root-first so a file only lists its own deltas. */
-function flatten(theme: ThemeFile, themes = registry!): ThemeOverrides {
+function flatten(theme: ThemeFile, themes: ReadonlyMap<string, ThemeFile>): ThemeOverrides {
   const chain: ThemeFile[] = [], seen = new Set<string>();
   let current: ThemeFile | undefined = theme;
   while (current) {
@@ -167,17 +176,18 @@ function flatten(theme: ThemeFile, themes = registry!): ThemeOverrides {
   return merged as ThemeOverrides;
 }
 
-export function themeBackgroundFor(name: string): string {
-  const theme = resolveTheme(name);
+export function themeBackgroundFor(name: string, family: ThemeFamily = 'classic'): string {
+  const theme = resolveTheme(name, family);
   if (!theme) return defaultPalette.bg;
-  try {return resolveThemeColors(flatten(theme)).bg;}
+  try {return resolveThemeColors(flatten(theme, familyThemes(family))).bg;}
   catch {return defaultPalette.bg;}
 }
 
-export function applyThemePreset(name: string): ThemePalette {
-  const theme = resolveTheme(name);
-  setActiveTheme(theme?.name ?? DEFAULT_THEME);
-  return theme ? applyTheme(flatten(theme)) : applyTheme();
+export function applyThemePreset(name: string, family: ThemeFamily = 'classic'): ThemePalette {
+  const theme = resolveTheme(name, family) ?? resolveTheme(defaultTheme(family), family);
+  const colors = theme && flatten(theme, familyThemes(family));
+  setActiveTheme(theme?.name ?? defaultTheme(family), family);
+  return applyTheme(colors);
 }
 
 export const cursorEscapes: Record<CursorStyleName, string> = {

@@ -2,6 +2,7 @@ import {useState} from 'react';
 import {Box, Text, useInput} from 'ink';
 import type {LoginFlow, LoginState} from '../../providers/login.js';
 import type {AccountView} from '../../providers/account-view.js';
+import {pageGround} from '../appearance/page-ground.js';
 import {palette} from '../appearance/theme.js';
 import {HintText} from '../components/key-hints.js';
 import {titleDraft, editTitle, titleLine} from '../input/title-editor.js';
@@ -135,7 +136,7 @@ export function AccountPanel({flow, state, view, width, height, y}: {
     : editing ? 'Enter saves the name for all sessions.' : !choose ? (item ? 'Default affects new sessions only.' : 'Provider settings affect all sessions.')
     : item ? (inner < 52 ? 'May share history with this login.' : 'Future requests may include this session’s history.') : extra ? 'Rename, set a default or sign out.' : 'Sign in without replacing a saved account.');
   const preview = choose && item ? 'Next turn: ' + (current && item !== current ? current.label + ' → ' : '') + name : '';
-  return <Box width={width} height={height} overflow="hidden" flexDirection="column" paddingX={margin}>
+  return <Box width={width} height={height} overflow="hidden" flexDirection="column" paddingX={margin} {...pageGround()()}>
     <Text color={palette.line}>{'─'.repeat(inner)}</Text>
     <Text bold color={palette.accent}>{pad(clipEllipsis('ChatGPT · ' + caption, inner - 2), inner - 1)}<Text color={over(closeX, 1, 1) ? palette.accent : palette.muted}>×</Text></Text>
     {Array.from({length: available}, (_, at) => {

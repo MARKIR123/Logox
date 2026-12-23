@@ -1,6 +1,6 @@
 // The review page of a multi-question form as a self-contained panel (keyboard + mouse), for hosts without the runtime
 // question dock (the interactive preview). The dock draws the same rows through `productionQuestionView`.
-import {useState} from 'react';
+import {useEffect, useState} from 'react';
 import {Box, Text, useInput} from 'ink';
 import {useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {TabDividerRule} from '../components/panel-frame.js';
@@ -8,7 +8,7 @@ import {palette} from '../appearance/theme.js';
 import {pointerOnRow} from '../appearance/selection.js';
 import type {ReviewItem} from '../../tools/AskUserQuestionTool/review.js';
 import {buildReviewRows} from './review-rows.js';
-import type {QuestionTab} from './tab-bar.js';
+import {questionTabNavigation, type QuestionTab} from './tab-bar.js';
 
 export function ReviewPanel({items, tabs, width, height, y = 0, error, motion = true, onJump, onSubmit, onCancel}: {
   readonly items: readonly ReviewItem[];
@@ -24,15 +24,26 @@ export function ReviewPanel({items, tabs, width, height, y = 0, error, motion = 
   readonly onCancel: () => void;
 }) {
   const [selected, setSelected] = useState(items.length);
+  /** The tab bar owns the keyboard: entered from row 0, left with ↓ or Enter, and ← / → step through its tabs. */
+  const [tabFocus, setTabFocus] = useState(false);
   const pointer = usePointer(), hoverColor = useAccent();
   const hoveredTabX = pointer && pointer.y === y + 1 ? pointer.x : undefined;
-  const {rows} = buildReviewRows({items, selected, width, height, tabs, windowColor: hoverColor, hoveredTabX, ...error ? {error} : {}});
+  const {rows} = buildReviewRows({items, selected, width, height, tabs, tabFocused: tabFocus, windowColor: hoverColor, hoveredTabX, ...error ? {error} : {}});
+  // The bar is a keyboard stop only while its row is drawn (two or more tabs and enough rows for it).
+  const tabBar = tabs.length > 1 && rows.some(row => row.targets !== undefined && row.targets.length > 0);
+  useEffect(() => {if (!tabBar && tabFocus) setTabFocus(false);}, [tabBar, tabFocus]);
   const choose = (index: number) => {if (index >= items.length) onSubmit(); else onJump(index);};
   useInput((input, key) => {
     if (key.eventType === 'release') return;
-    if (key.upArrow || key.downArrow) setSelected(current => ((current + (key.upArrow ? -1 : 1)) % (items.length + 1) + items.length + 1) % (items.length + 1));
+    const step = tabBar ? questionTabNavigation(key, tabFocus, selected === 0) : undefined;
+    if (step === 'tabs') {setTabFocus(true); return;}
+    if (step === 'body') {setTabFocus(false); return;}
+    if (step === 'stay' || step === 'next') return; // Submit is the last tab of the review page.
+    if (step === 'prev') {onJump(items.length - 1); return;}
+    if (tabFocus) setTabFocus(false);
+    if (key.upArrow || key.downArrow) setSelected(current => Math.max(0, Math.min(items.length, current + (key.upArrow ? -1 : 1))));
     else if (key.return) choose(selected);
-    else if (key.leftArrow) onJump(items.length - 1);
+    else if (key.leftArrow && !tabBar) onJump(items.length - 1);
     else if (key.escape) onCancel();
   });
   useMouse(event => {

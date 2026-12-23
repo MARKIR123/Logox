@@ -1,6 +1,7 @@
 // The one scroll thumb (docs/DESIGN-PRINCIPLES.md principle 1): every list or page that scrolls inside a fixed window and has more content than rows shows a one-column
 // `┃` bar at its right edge, quiet (`palette.muted`). Pure: the host reserves SCROLL_BAR_COLS columns when `overflows` says the content does not fit, lays the content out
 // that much narrower and appends `scrollThumb(...)[row]` to each row. The timeline's side scroller is a richer design and keeps its own drawing.
+import {familyPart} from '../appearance/family.js';
 import {palette} from '../appearance/theme.js';
 
 /** Columns an overflowing window gives up to its thumb. */
@@ -29,9 +30,10 @@ export function thumbSpan(input: {rows: number; offset: number; total: number}):
   return {size, top: Math.round(offset / maxOffset * (rows - size))};
 }
 
+const restColor = familyPart(() => palette.muted, () => palette.line);
 /** One cell per window row; empty when the content fits. */
 export function scrollThumb(input: {rows: number; offset: number; total: number; color?: string}): ScrollThumbCell[] {
-  const span = thumbSpan(input), color = input.color ?? palette.muted;
+  const span = thumbSpan(input), color = input.color ?? restColor()();
   if (!span) return [];
   return Array.from({length: input.rows}, (_, row) => row >= span.top && row < span.top + span.size
     ? {text: THUMB_GLYPH, color, thumb: true} : {text: ' ', color, thumb: false});

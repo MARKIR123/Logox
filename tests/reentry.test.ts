@@ -164,7 +164,7 @@ test('collectProjectReentry gathers real stopping-point evidence, open plan, bul
     assert.match(formatted.body, /Last session\s+Polish studio layout/);
     assert.match(formatted.body, /Stopped at\s+.*interrupted · 1 paused · 1 held · plan 2\/3 left/);
     assert.match(formatted.body, /Waiting\s+3 new in \/anamnesis · Board: Confirm token refresh on browser reload/);
-    assert.match(formatted.body, /Continue\s+Ctrl\+R Resume · \/studio · \/skills · Alt\+F Echoes/);
+    assert.match(formatted.body, /Continue\s+Enter Last session · Ctrl\+R All sessions/);
   });
 });
 

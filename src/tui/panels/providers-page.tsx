@@ -2,6 +2,7 @@ import {useEffect, useMemo, useRef, useState, type ReactElement} from 'react';
 import {Box, Text, useInput} from 'ink';
 import type {CommandTab, ProviderRow} from '../../runtime/command-surface.js';
 import {SELECT_BLANK, SELECT_LEAD} from '../appearance/selection.js';
+import {pageGround} from '../appearance/page-ground.js';
 import {palette} from '../appearance/theme.js';
 import {footerParts, hitFooter, PanelFrame, planPanelFrame, TabDividerRule} from '../components/panel-frame.js';
 import {overflows, SCROLL_BAR_COLS, scrollThumb} from '../components/scroll-thumb.js';
@@ -27,7 +28,9 @@ export function ProvidersPanel({tab, width, height, y = 0, motion = true, onClos
   const current = providers.find(p => p.current);
   // null is Connect. Keep the name, not the array position, through refresh and login.
   const [name, select] = useState<string | null>(current?.name ?? providers[0]?.name ?? null);
-  const [zone, focus] = useState<Zone>('tabs'), [action, point] = useState(''), [model, pick] = useState('');
+  const hasTabs = providers.length > 0;
+  const [area, focus] = useState<Zone>('tabs'), [action, point] = useState(''), [model, pick] = useState('');
+  const zone = hasTabs ? area : 'actions';
   const [offset, scroll] = useState(0);
   const show = (target?: ProviderRow, next: Zone = 'tabs') => {
     select(target?.name ?? null); focus(next); point(''); pick(''); scroll(0);
@@ -46,10 +49,10 @@ export function ProvidersPanel({tab, width, height, y = 0, motion = true, onClos
   const selected = Math.max(0, models.findIndex(m => model ? modelId(m) === model : m.current));
   const locked = saving || !!login || height <= 0;
   const cancel = () => onAction?.(tab.id, 'cancel_confirm');
-  const back = () => confirm ? cancel() : zone !== 'tabs' ? focus('tabs') : onClose();
+  const back = () => confirm ? cancel() : hasTabs && zone !== 'tabs' ? focus('tabs') : onClose();
   const feedback = error || notice;
   const contextFooter = confirm ? '' : feedback || (zone === 'models' ? 'Enter uses the selected model for new requests.' : 'Browsing tabs never changes the model in use.');
-  const frame = {width, height, top: y, tabDivider: true, tabs: true, contextFooter,
+  const frame = {width, height, top: y, tabDivider: true, tabs: hasTabs, contextFooter,
     onClose: () => {if (!locked) (confirm ? cancel : onCloseSettings ?? onClose)();},
     ...(onCloseSettings && !confirm ? {onBack: () => {if (!locked) onClose();}, backLabel: 'Settings'} : {})};
   const {titleWidth, padding, columns, bodyHeight, bodyY, context} = planPanelFrame(frame);
@@ -67,7 +70,13 @@ export function ProvidersPanel({tab, width, height, y = 0, motion = true, onClos
   const bar = scrollThumb({rows: page, total: lines.length, offset: at});
   const visible = lines.slice(at, at + page);
   const hits = visible.flatMap((line, i) => line.buttons?.map(b => ({...b, region: {y: top + i, x0: padding + b.x, x1: padding + b.x + 2 + displayWidth(b.text)}})) ?? []);
-  const step = (delta: number) => show(providers[(active + delta + providers.length + 1) % (providers.length + 1)]);
+  const step = (delta: number, cycle = true) => {
+    const next = active + delta;
+    if (!hasTabs || !cycle && (next < 0 || next > providers.length)) return;
+    show(providers[(next + providers.length + 1) % (providers.length + 1)]);
+  };
+  const buttonRows = lines.flatMap(line => line.buttons ? [line.buttons] : []);
+  const row = buttonRows.findIndex(buttons => buttons.some(b => b.index === button));
   const enterModels = (index: number) => {
     const item = models[index];
     if (item) {focus('models'); pick(modelId(item)); scroll(at);}
@@ -81,8 +90,8 @@ export function ProvidersPanel({tab, width, height, y = 0, motion = true, onClos
   const connect = () => {openingConnect.current = true; onAction?.(tab.id, 'connect');};
   const enter = () => {
     if (confirm) onAction?.(confirm.tabId, confirm.action);
-    else if (!p) connect();
     else if (zone === 'tabs') focus('actions');
+    else if (!p) connect();
     else if (zone === 'actions') run(button);
     else if (models[selected] && !models[selected].current) onAction?.(tab.id, 'use:' + p.name + ':' + modelId(models[selected]));
   };
@@ -107,34 +116,45 @@ export function ProvidersPanel({tab, width, height, y = 0, motion = true, onClos
     if (letter === 'c') return connect();
     const delta = key.leftArrow || letter === 'a' ? -1 : key.rightArrow || letter === 'd' ? 1 : 0;
     if (delta) {
-      if (zone === 'tabs') step(delta);
-      else if (zone === 'actions') point(actions[clamp(button + delta, actions.length - 1)]!.id);
+      if (zone === 'tabs') step(delta, false);
+      else if (zone === 'actions' && buttonRows[row]?.some(b => b.index === button + delta)) point(actions[button + delta]!.id);
+      return;
+    }
+    const vertical = key.upArrow || letter === 'w' ? -1 : key.downArrow || letter === 's' ? 1 : 0;
+    if (vertical) {
+      if (zone === 'tabs') {if (vertical > 0) focus('actions'); return;}
+      if (zone === 'models') return move(vertical);
+      const adjacent = buttonRows[row + vertical];
+      if (adjacent) {
+        const x = buttonRows[row]!.find(b => b.index === button)!.x;
+        const nearest = adjacent.reduce((a, b) => Math.abs(a.x - x) <= Math.abs(b.x - x) ? a : b);
+        point(actions[nearest.index]!.id);
+      } else if (vertical < 0 && hasTabs) focus('tabs');
+      else if (vertical > 0) enterModels(0);
       return;
     }
     if (!p) return;
     if (letter === 'm') return enterModels(selected);
     if (key.pageUp || key.pageDown) return move((key.pageUp ? -1 : 1) * page);
-    if (key.upArrow || letter === 'w') return zone === 'models' ? move(-1) : focus('tabs');
-    if (key.downArrow || letter === 's') return zone === 'tabs' ? focus('actions') : zone === 'actions' ? enterModels(selected) : move(1);
     const i = actions.findIndex(a => a.label[0] === letter);
     if (i >= 0) run(i);
   });
-  const esc = {label: 'Esc ' + (zone === 'tabs' ? onCloseSettings ? 'Settings' : 'Close' : 'Tabs'), run: back};
+  const esc = {label: 'Esc ' + (!hasTabs || zone === 'tabs' ? onCloseSettings ? 'Settings' : 'Close' : 'Tabs'), run: back};
   const foot = confirm ? [{label: 'Enter Confirm', run: enter}, {label: 'Esc Cancel', run: cancel}]
-    : !p ? [{label: 'Enter Connect', run: connect}, esc]
+    : !p ? [zone === 'tabs' ? {label: '↓ Actions', run: enter} : {label: 'Enter Connect', run: connect}, esc]
     : zone === 'tabs' ? [{label: '↓ Actions', run: enter}, ...(models.length ? [{label: 'm Models', run: () => enterModels(selected)}] : []), {label: 'c Connect', run: connect}, esc]
     : [{label: 'Enter ' + (zone === 'actions' ? actions[button]!.label.slice(2) : 'Use for Logox'), run: enter}, esc];
-  const hints = zone === 'tabs' ? '←→ Browse' : zone === 'actions' ? '←→ Action · ↓ Models' : '↑↓ Model';
+  const hints = zone === 'tabs' ? '←→ Browse' : zone === 'actions' ? !p ? '' : buttonRows.length > 1 ? '←→ ↑↓ Actions' : models.length ? '←→ Action · ↓ Models' : '←→ Action' : '↑↓ Model';
   const labelsInFooter = foot.map(a => a.label);
   if (!confirm) {
-    if (displayWidth([hints, ...labelsInFooter].join(' · ')) <= columns) labelsInFooter.unshift(hints);
-    if (displayWidth([...labelsInFooter, '[ ] Provider'].join(' · ')) <= columns) labelsInFooter.splice(-1, 0, '[ ] Provider');
+    if (hints && displayWidth([hints, ...labelsInFooter].join(' · ')) <= columns) labelsInFooter.unshift(hints);
+    if (hasTabs && displayWidth([...labelsInFooter, '[ ] Provider'].join(' · ')) <= columns) labelsInFooter.splice(-1, 0, '[ ] Provider');
     while (labelsInFooter.length > 2 && displayWidth(labelsInFooter.join(' · ')) > columns) labelsInFooter.splice(-2, 1);
   }
   const footer = labelsInFooter.join(' · ');
   const parts = footerParts(footer, foot, width, y, height, false, frame);
   const tabs = [...providers.map((item, i) => ({id: String(i), label: indicator(item).text + ' ' + item.name})), {id: String(providers.length), label: '+ Connect'}];
-  const strip = tabRow({tabs, active: String(active), windowColor: accent, width: columns, y: y + 1, x0: padding, pointer: locked || confirm ? null : pointer});
+  const strip = tabRow({tabs, focused: zone === 'tabs' && !locked && !confirm, active: String(active), windowColor: accent, width: columns, y: y + 1, x0: padding, pointer: locked || confirm ? null : pointer});
   const title = confirm ? 'Confirm logout' : 'Providers';
   const right = width - padding - 2, available = titleWidth - title.length - 2;
   const links: {item: ProviderRow; text: string; region: {x0: number; x1: number; y: number}}[] = [];
@@ -158,12 +178,12 @@ export function ProvidersPanel({tab, width, height, y = 0, motion = true, onClos
     if (click && hitFooter(parts, event)) return hitFooter(parts, event)?.run?.();
     if (confirm) return;
     const wheel = event.action === 'wheel_down' ? 1 : event.action === 'wheel_up' ? -1 : 0;
-    if (wheel && event.y === y + 1) return step(wheel);
+    if (hasTabs && wheel && event.y === y + 1) return step(wheel);
     if (click) {
       const link = links.find(l => inRegion(event, l.region));
       if (link) return show(link.item, link.item.current && link.item.models.length ? 'models' : 'actions');
       const tabHit = strip.regions.find(t => inRegion(event, t.region));
-      if (tabHit) return strip.narrow ? step(compactTabStep(tabHit, event.x)) : show(providers[Number(tabHit.id)]);
+      if (hasTabs && tabHit) return strip.narrow ? step(compactTabStep(tabHit, event.x)) : show(providers[Number(tabHit.id)]);
     }
     if (event.y < top || event.y >= top + page) return;
     if (wheel) return move(wheel);
@@ -181,12 +201,12 @@ export function ProvidersPanel({tab, width, height, y = 0, motion = true, onClos
     return <Text key={i} color={part.color} bold={!!part.bold}>{item && part.text.startsWith(indicator(item).text)
       ? <><Text color={indicator(item).color}>{part.text[0]}</Text>{part.text.slice(1)}</> : part.text}</Text>;
   })}</Text>;
-  if (login) return <Box width={width} height={height} flexDirection="column" overflow="hidden">
+  if (login) return <Box width={width} height={height} flexDirection="column" overflow="hidden" {...pageGround()()}>
     <Box height={1} paddingX={padding}>{header}</Box><Box height={1} paddingX={padding}>{labels}</Box>
     <TabDividerRule columns={columns} color={accent} lights={lights} motion={motion} padding={padding}/>
     {login(Math.max(0, height - 3), y + 3)}
   </Box>;
-  return <PanelFrame {...frame} title={title} header={header} tabs={labels} tabLights={lights} motion={motion} footer={footer} parts={parts} hovered={hitFooter(parts, pointer)} hoverColor={accent}>
+  return <PanelFrame {...frame} title={title} header={header} tabs={hasTabs ? labels : null} tabLights={hasTabs ? lights : []} motion={motion} footer={footer} parts={parts} hovered={hitFooter(parts, pointer)} hoverColor={accent}>
     {confirm ? wrap(confirm.prompt, columns).map((text, i) => <Text key={i} color={palette.warning}>{text}</Text>) : <>
       {visible.map((line, i) => {
         const selectedRow = line.model !== undefined && zone === 'models' && line.model === selected;

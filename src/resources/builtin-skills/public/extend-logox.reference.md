@@ -23,11 +23,11 @@ Check the active tools, Skill search, existing project programs and configured i
 
 **Creating or adapting a Skill.** Start with a real case, a nearby case that should not trigger it, and the user's original decision, not just a summary. For outside material, note the source and revision, check reuse terms, and separate essential constraints from conventions to change or drop. Treat examples as data, not authority. Keep one worked example and a stop condition.
 
-Choose audience (actor or public) separately from scope (project or user). For a Logox product change only, use the repository's built-in skill recipe. Verify the effective path with Skill search and load: project beats user beats package. Package skills are read in place. Check source and revision before diagnosing a local override; never overwrite personal data. Try the example as another intended actor without the author's history. Report what failed and the smallest useful change to the procedure, not just a successful load.
+For portable skills use a matching lowercase name and directory, e.g. network-diagnosis/SKILL.md. Reference files relative to that entry. Test the whole folder outside the workspace; do not require use() or a Logox profile. Choose audience (actor or public) separately from scope (project or user). For a Logox product change only, use the repository's built-in skill recipe. Verify the effective path with Skill search and load: project beats user beats package. Package skills are read in place. Check source and revision before diagnosing a local override; never overwrite personal data. Try the example as another intended actor without the author's history. Report what failed and the smallest useful change to the procedure, not just a successful load.
 
 ## 2. Keep the boundary clear
 
-Keep service-specific behavior in the integration. A terminal command serves the user. It does not register a model tool. For a missing capability, identify the smallest missing public operation before proposing a core change. Fix a shared runtime defect at its source.
+Keep service-specific behavior in the integration. In a trusted terminal plugin, registerCommand serves the user; registerTool adds a permission-checked tool for the Director. Provide message data, not a custom renderer, for outgoing correspondence. For a missing capability, identify the smallest missing public operation before proposing a core change. Fix a shared runtime defect at its source.
 
 Check authorization before installing executables, enabling servers or changing global settings. Terminal plugins run with the user's full Node.js privileges. Keep credentials out of examples and prompts.
 

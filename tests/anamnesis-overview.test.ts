@@ -148,7 +148,8 @@ test('disk helpers read project usage files, cross-session notices, and archived
     const projSkills = join(root, 'project', '.logox', 'skills');
     const userSkills = join(root, 'home', '.logox', 'skills');
     await mkdir(join(projSkills, '.archive', 'techne', 'testing'), {recursive: true});
-    await writeFile(join(projSkills, '.archive', 'techne', 'testing', 'old-learned.md'), '---\nname: old-learned\ndescription: x\norigin: learned\n---\nBody.\n');
+    await mkdir(join(projSkills, '.archive', 'techne', 'testing', 'old-learned'), {recursive: true});
+    await writeFile(join(projSkills, '.archive', 'techne', 'testing', 'old-learned', 'SKILL.md'), '---\nname: old-learned\ndescription: x\nmetadata: {logox-origin: learned}\n---\nBody.\n');
     await writeFile(join(projSkills, '.archive', 'techne', 'testing', 'old-manual.md'), '---\nname: old-manual\ndescription: x\n---\nBody.\n');
     const store = new SkillStore({user: userSkills, project: projSkills});
     assert.deepEqual(await store.listArchivedLearned(), {project: 1, user: 0});

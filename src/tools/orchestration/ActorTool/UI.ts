@@ -6,7 +6,7 @@ import {uiSettings} from '../../../config/ui-settings.js';
 import {basename} from 'node:path';
 import type {Activity, Interaction, Message} from '../../../runtime/contracts.js';
 import {briefCheckClock, type LiveStatus} from '../../../tui/timeline/live-status.js';
-import {faintColor, quietRail} from '../../../tui/appearance/colors.js';
+import {faintColor} from '../../../tui/appearance/colors.js';
 import type {ThinkingRequest} from '../../../tui/timeline/thinking-groups.js';
 import {type ActorStyles} from '../../../tui/appearance/actor-style.js';
 import type {ToolFrame} from '../../ui-types.js';
@@ -22,7 +22,22 @@ import {pushToolGroupCard} from '../../../tui/timeline/group-row.js';
 import {pushPeerMessage, type PeerBlock} from '../../../tui/timeline/peer-message.js';
 import {isDelivery, speakerBlocks} from '../../../tui/timeline/speaker-blocks.js';
 import {pushCornerFault, pushCornerText} from '../../../tui/timeline/corner-row.js';
+import type {RecordedExchange} from '../../../tui/timeline/exchanges.js';
 import {formatElapsed} from '../../../tui/appearance/animation.js';
+
+export interface DispatchFacts {
+  /** The task's own name, without the temporary state the card title can carry. */
+  readonly title: string;
+  readonly from: string;
+  readonly brief: string;
+  readonly briefTime?: number | undefined;
+  /** What blocks it, its checks and the files it owns. */
+  readonly facts: readonly string[];
+  readonly exchanges: readonly RecordedExchange[];
+  /** A temporary state that replaces the status: a reconnection, an approval. */
+  readonly state?: string | undefined;
+  readonly live?: LiveStatus | undefined;
+}
 
 export interface ActorActivityContext {
   builder: ReturnType<typeof createBuilder>;
@@ -33,6 +48,8 @@ export interface ActorActivityContext {
   railColor?: string | undefined;
   title: string;
   brief?: PeerBlock | undefined;
+  /** The dispatch as one conversation, for a look that groups by it (`tui/timeline/look.ts`). */
+  dispatch?: DispatchFacts | undefined;
   /** Current summary heading, running activity or fallback tool label for the folded card. */
   live?: LiveStatus | undefined;
   status: string;
@@ -92,7 +109,7 @@ export function renderActivity(context: ActorActivityContext): void {
     if (activity.status !== 'failed') return {result: {text: (activity.status === 'completed' ? parts.slice(1) : parts).join(' · ')}};
     const id = resultId(activity.activityId);
     return {result: {text: 'Failed', error: true, corner: headFrame => pushCornerFault(builder, {id, fault: {label: 'Failed', tone: 'error', lines: failureLines(activity.detail)},
-      expanded: context.isOpen?.(faultFoldId(id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame, hoverColor: roleColor, railEnd: quietRail(roleColor)})}};
+      expanded: context.isOpen?.(faultFoldId(id)) ?? false, bodyExpanded: context.isOpen?.(expanderId(faultFoldId(id))) ?? false, frame: headFrame, hoverColor: roleColor})}};
   }
 }
 

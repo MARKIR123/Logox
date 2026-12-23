@@ -6,15 +6,6 @@ color: "#7DA1DE"
 card_closed: "#242B3A"
 card_open: "#2E3850"
 symbol: ◈
-thinking_animation:
-  - "·"
-  - "⋄"
-  - "◇"
-  - "◈"
-  - "◆"
-  - "◈"
-  - "◇"
-  - "⋄"
 context:
   keep_recent_rounds: 2
   keep_recent_tools: 2

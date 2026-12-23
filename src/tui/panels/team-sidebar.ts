@@ -264,6 +264,9 @@ export function selectedId(layout: TeamLayout, view: TeamView): string | undefin
 }
 /** 1-based position of the selected post among the visible posts (0 with none). */
 export const positionOf = (layout: TeamLayout, view: TeamView): number => {const id = selectedId(layout, view); return id === undefined ? 0 : layout.byId.get(id)! + 1;};
+/** The page of the Team tab is at its top (the first post is the selected one and the feed is not scrolled; an empty feed is always at its top). */
+export const teamAtTop = (layout: TeamLayout, view: TeamView, geometry: TeamGeometry): boolean =>
+  !layout.ids.length || positionOf(layout, view) === 1 && effectiveScroll(layout, view, geometry) === 0;
 /** The first row shown: the bottom while live, else the scroll position moved just enough to show the selected post. */
 export function effectiveScroll(layout: TeamLayout, view: TeamView, geometry: TeamGeometry): number {
   const max = maxScroll(layout, geometry);
@@ -459,7 +462,7 @@ const planAt = (acts: ActModel, index: number, width: number, label: Labeler): S
   planCache = {acts, index, width, label, plan};
   return plan;
 };
-/** `── #13  ⊞ techne → @logox · done ─────────── 08:32`, one body line and a closing rule: the current post under the stage. */
+/** `── #13  ⬡ techne → @logox · done ─────────── 08:32`, one body line and a closing rule: the current post under the stage. */
 function eventCard(event: TeamEvent, ordinal: number, width: number, label: Labeler): readonly TeamRow[] {
   const lead: TeamCell[] = [{text: '── ', tone: 'line'}, {text: '#' + ordinal, tone: 'muted'}];
   // The card is not a list row: its cursor slot is one plain blank.

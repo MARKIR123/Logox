@@ -18,7 +18,7 @@ import type {ActorServices} from '../actors/services.js';
 import type {TaskModelLedger, TaskModels} from '../actors/task-models.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import {settleStep} from '../runtime/contracts.js';
-import {inputKind} from '../runtime/provenance.js';
+import {EXTERNAL_REPLY, inputKind} from '../runtime/provenance.js';
 import {reportBlocks} from '../runtime/mailbox.js';
 import {formatReportEnvelope} from '../runtime/envelope.js';
 import type {RuntimeStore} from '../runtime/store.js';
@@ -173,7 +173,7 @@ export async function replaySession(deps: ReplayDeps) {
           ...(task.rootActivityId ? {rootActivityId: task.rootActivityId} : {}),
           ...(task.actorDispatch ? {actorDispatch: task.actorDispatch} : {}),
           ...(task.planNode ? {planNode: task.planNode} : {})});
-        store.message(session, task.ownerId, 'user', task.prompt, {activityId: task.activityId, source: task.source,
+        if (task.source !== EXTERNAL_REPLY || inputKind(task) !== 'collaboration') store.message(session, task.ownerId, 'user', task.prompt, {activityId: task.activityId, source: task.source,
           inputKind: inputKind(task), attachments: task.attachments, time: task.time});
         continue;
       }
@@ -238,7 +238,7 @@ export async function replaySession(deps: ReplayDeps) {
       const attemptId = entry.message?.role === 'assistant' && (entry.message.reasoning || step)
         ? store.message(session, entry.ownerId, 'assistant', entry.message.reasoning ?? '', {...origin, ...thought, kind: 'thinking', ...(step ? {step} : {})})
         : undefined;
-      if (entry.text) {
+      if (entry.text && !(entry.role === 'user' && entry.source === EXTERNAL_REPLY && origin.inputKind === 'collaboration')) {
         const text = entry.message?.role === 'tool' ? entry.message.name + '\n' + entry.text :
           entry.source === 'steered' && entry.role === 'user' ? steeredText(entry.text) : repairedAnswers.get(entry) ?? entry.text;
         if (origin.inputKind === 'human' && entry.message?.role === 'user') {

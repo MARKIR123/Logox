@@ -4,6 +4,7 @@ import {PassThrough} from 'node:stream';
 import {TerminalScreen} from './terminal-screen.js';
 import {act} from 'react';
 import {setTimeout as delay} from 'node:timers/promises';
+import {APPROVAL_SETTLE_MS} from '../src/tui/interactions/approval-view.js';
 import {renderTerminal as render} from '../src/tui/terminal/terminal.js';
 import chalk from 'chalk';
 import {buildDemoSceneRows, initialDemoSceneState} from '../src/demo/scene.js';
@@ -155,8 +156,8 @@ test('npm run demo 场景接线：内联思考/工具卡、三角色卡、内联
   };
   try {
     assert.match(output.text, /Keep the project content, but make it feel like a developer's work with taste/);
-    assert.match(output.text, /(?:◇|◎).*?Aletheia/);
-    assert.match(output.text, /⊞.*?Techne/);
+    assert.match(output.text, /(?:◇|◬).*?Aletheia/);
+    assert.match(output.text, /⬡.*?Techne/);
     assert.match(output.text, /Allow edits to these two files?/);
     await key('\x1b[6~'); // 较低的终端滚动后可见排队中的 Kalon
     assert.match(output.text, /✧.*?Kalon/);
@@ -209,7 +210,7 @@ test('npm run demo 场景接线：内联思考/工具卡、三角色卡、内联
 
     // 4. Ctrl+G 切换角色独立历史窗口，Esc 返回 Logox
     await key('\x07');
-    assert.match(output.text, /(?:◇|◎) Aletheia · Scout · Own thread/);
+    assert.match(output.text, /(?:◇|◬) Aletheia · Scout · Own thread/);
     await key('\x1b');
     assert.match(output.text, /◈ Logox · Round complete · Anamnesis sorting candidates/);
   } finally {
@@ -261,6 +262,7 @@ test('多行输入真实 Ink 接线：Shift+Enter、粘贴、五行视口、缩�
     await key('\r');
     assert.deepEqual(submissions, ['first\nsecond\n三🙂\n四\n五\n六\n七!\n八']);
     await key('\t');
+    await delay(APPROVAL_SETTLE_MS + 10);
     await key('\r');
     const result = await permission.result;
     assert.equal(result.status, 'answered');
@@ -406,7 +408,9 @@ test('真实舞台 Ink 接线：内联许可可稍后回答，草稿保留，拒
     await key('保留的主草稿');
     await key('\t'); await key('\x1b');
     assert.equal(runtime.store.interactions.list()[0]?.status, 'pending');
-    await key('\t'); await key('n'); await key('\r'); // 拒绝：n 打开说明，Enter 发送
+    await key('\t');
+    await delay(APPROVAL_SETTLE_MS + 10);
+    await key('n'); await key('\r'); // 拒绝：n 打开说明，Enter 发送
     await act(async () => {await waitForSnapshot(runtime.store, snapshot => snapshot.activities.some(item => item.status === 'completed'));});
     await assert.rejects(readFile(join(directory, 'never.txt')));
     await key('\r'); // 草稿仍能提交
@@ -646,12 +650,12 @@ test('正式舞台命令联想：过滤、选择、补齐、执行、参数确�
   const frame = () => output.lines.join('\n');
   try {
     await key('/');
-    assert.match(frame(), /\/help/); assert.match(frame(), /(?:登录并保存 API key|Log in, save)/);
+    assert.match(frame(), /\/help/); assert.match(frame(), /Sign in, save/);
     await key('\x1b[B'); await key('\t');
     assert.deepEqual(submissions, [], 'Tab 不执行命令，也不抢占审批');
     assert.match(frame(), /\/login/);
     await key('\r'); assert.deepEqual(submissions, ['/login']);
-    await key('/mod'); assert.match(frame(), /(?:选择已登录提供商的模型|Select model|Open model picker)/);
+    await key('/mod'); assert.match(frame(), /Choose the model/);
     await key('\t'); assert.match(frame(), /techne/);
     await key('\x1b[B'); await key('\t');
     assert.deepEqual(submissions, ['/login']);
@@ -660,13 +664,14 @@ test('正式舞台命令联想：过滤、选择、补齐、执行、参数确�
     assert.match(frame(), /\/providers/);
     await key('\r'); assert.deepEqual(submissions, ['/login', '/model techne', '/providers']);
     await key('/l'); await key('\x1b');
-    assert.doesNotMatch(frame(), /(?:登录并保存 API key|Log in, save)/); assert.match(frame(), /\/l/);
+    assert.doesNotMatch(frame(), /Sign in, save/); assert.match(frame(), /\/l/);
+    await delay(APPROVAL_SETTLE_MS + 10);
     await key('\t'); await key('\r');
     assert.equal((await ticket.result).status, 'answered', '菜单关闭后 Tab 仍可聚焦审批');
     assert.match(frame(), /\/l/, '审批后保留主草稿');
-    await key('o'); assert.match(frame(), /(?:登录并保存 API key|Log in, save)/, '编辑后重新联想');
+    await key('o'); assert.match(frame(), /Sign in, save/, '编辑后重新联想');
     await key('g'); await key('\x7f');
-    assert.match(frame(), /(?:登录并保存 API key|Log in, save)/, '回到曾经关闭的前缀也重新联想');
+    assert.match(frame(), /Sign in, save/, '回到曾经关闭的前缀也重新联想');
     output.columns = 32; output.rows = 12;
     await act(async () => output.emit('resize')); await flushRender(instance);
     assert.match(frame(), /\/login/);

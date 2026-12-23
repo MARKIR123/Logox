@@ -52,7 +52,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       currentView, demoScene, edgePointer, edgeTimer, edit, editableComposer, exitDeadline, flash, footerHeight, footerLayout,
       footerStatusText, footerStatusY, gesture, hoveredFoldIdRef, hoveredPillRef, hoveredStopRef, hoveredWidgetRef, inputColumns,
       inputDrag, inputHeight, inputKey, inputLayout, inputView, inputY, lastClickRef, lastHoverRef, loginFolded, loginState, menuHeight,
-      messageRows, mouseListeners, noticeInline, onSubmit, pendingAt, presentReading, promptWidth, questionHeight, readingRows, roles,
+      messageRows, mouseListeners, noticeInline, onSubmit, pendingAt, presentReading, promptWidth, readingRows, roles,
       screenRows, sendPending, setAnchor, setComposerMode, setEditingCustom, setExpandHovered, setExpanded, setFocus, setHoveredFoldId,
       setHoveredPill, setHoveredStop, setHoveredWidget, setHoveredNotice, hoveredNoticeRef, noticeRow, setNotice, setPendingHover, stage, statusSelectionRef, stopEdgeScroll,
       surface, switchView, takePendingBack, timelineHeight, theater, setHoveredStageActor, width, planSidebar, setComposerBlurred,
@@ -119,7 +119,30 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       for (const listener of mouseListeners.current) listener(event);
       return;
     }
-    if (ctx.messageActions?.mouse(ctx, event)) return;
+    const panel = ctx.questionPane;
+    const overPanel = panel && !gesture.current && !inputDrag.current && !scrollerDragRef.current && !theater.pointerCaptured() &&
+      event.x >= panel.x && event.x < panel.x + panel.width && event.y >= panel.y && event.y < panel.y + panel.height;
+    if (panel && event.action === 'move') ctx.hoverQuestion?.(overPanel ? event.x - panel.x : -1, overPanel ? event.y - panel.y : -1);
+    if (overPanel) {
+      for (const listener of mouseListeners.current) listener(event);
+      clearScrollerHover();
+      return;
+    }
+    if (ctx.floatingMenu && !gesture.current && !inputDrag.current && !statusSelectionRef.current?.active &&
+        !scrollerDragRef.current && !theater.pointerCaptured() && ctx.floatingMenu(event)) {
+      clearScrollerHover();
+      if (event.action === 'move') {
+        setHoveredStageActor(null);
+        setPendingHover(null);
+        setExpandHovered(false);
+        ctx.setImageHover(undefined);
+        if (hoveredFoldIdRef.current !== null) {hoveredFoldIdRef.current = null; setHoveredFoldId(null);}
+      }
+      return;
+    }
+    // An open Inbox lies over the last rows of the conversation: nothing under it answers.
+    const overTray = event.y < timelineHeight && Boolean(pendingAt(event));
+    if (ctx.messageActions?.mouse(ctx, overTray ? {...event, x: -1, y: -1} : event)) return;
     if (theater.pointerCaptured()) {
       if (event.action === 'wheel_up' || event.action === 'wheel_down') {
         scroll(event.action === 'wheel_up' ? -3 : 3, readingHeight);
@@ -136,12 +159,15 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       return;
     }
     // A critter standing over a docked menu or list takes the pointer: the cells under it see the pointer leave, and no click reaches them.
-    const theaterHit = theater.hit(event.x, event.y);
+    const composerBorder = ctx.jumpY, pill = ctx.jumpPill?.();
+    const onPill = Boolean(pill && event.y === composerBorder && event.x >= pill.x && event.x < pill.x + pill.width);
+    // A floating pill is the topmost sheet: a critter behind it is not under the pointer.
+    const theaterHit = onPill && ctx.jumpFloats ? undefined : theater.hit(event.x, event.y);
     const underCritter = theaterHit?.kind === 'actor';
-    const composerBorder = ctx.inputY - 1, pill = ctx.jumpPill?.();
     const echoes = ctx.echoes?.control;
-    const overEchoes = echoes && event.y === footerStatusY - 1 && event.x >= echoes.x && event.x < echoes.x + echoes.width;
-    const overJump = pill && !theaterHit && event.y === composerBorder && event.x >= pill.x && event.x < pill.x + pill.width;
+    const overEchoes = echoes && event.y === ctx.echoesY && event.x >= echoes.x && event.x < echoes.x + echoes.width;
+    const overJump = onPill && !theaterHit;
+    if (!underCritter && event.action === 'press' && event.button === 0 && ctx.clickRecent?.(event.x, event.y)) return;
     if (!underCritter) for (const listener of mouseListeners.current) listener(event);
     else if (event.action === 'move' || event.action === 'drag') for (const listener of mouseListeners.current) listener({...event, x: -1, y: -1});
     if (composerExpanded || loginState && !loginFolded || surface) {inputDrag.current = null; scrollerDragRef.current = null; return;}
@@ -194,7 +220,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
       return;
     }
     const scrollerActive = scrollerReserve > 0 && scrollerHeight > 0 && timelineHeight > 0 && !gesture.current && !inputDrag.current && !statusSelectionRef.current?.active;
-    const overScroller = scrollerActive &&
+    const overScroller = scrollerActive && !overTray &&
       event.y >= 0 && event.y < scrollerHeight && event.x >= scrollerX + SCROLLER_GAP && event.x < scrollerX + scrollerReserve;
     if (overScroller) {
       if (event.action === 'wheel_up' || event.action === 'wheel_down') {
@@ -343,7 +369,7 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         ctx.setSplashPointer(overSplash ? {x: event.x, y: event.y} : null);
       }
       const rows = readingRows();
-      const row = event.y < timelineHeight && theaterHit?.kind !== 'actor' ? (rows[event.y] as SceneRow | undefined) : undefined;
+      const row = event.y < timelineHeight && !overTray && theaterHit?.kind !== 'actor' ? (rows[event.y] as SceneRow | undefined) : undefined;
       const control = row?.controls?.find(item => event.x >= item.startCol && event.x < item.endCol && !item.disabled);
       const nextStop = control?.action.foldId ?? '';
       if (hoveredStopRef.current !== nextStop) {
@@ -386,10 +412,10 @@ export function createMouseHandler(ctx: ShellContext): (event: SgrMouseEvent) =>
         clickTimeline(ctx, {kind: 'jump_bottom'}, undefined, event);
         return;
       }
-      const menuY = readingHeight + activityHeight + questionHeight;
+      const menuY = ctx.menuY;
       // The shared menu handles its own item coordinates through MouseContext.
       // Keep presses on its title/footer away from the timeline/composer handlers.
-      if (menuHeight && event.y >= menuY && event.y < menuY + menuHeight) return;
+      if (!ctx.floatingMenu && menuHeight && event.y >= menuY && event.y < menuY + menuHeight) return;
       // Footer click: row 2 is passive except for the parts of a persistent notice.
       if (footerHeight > 1 && event.y > footerStatusY) {
         const region = noticeRow && event.y === footerStatusY + 1 ? regionAt(noticeRow.regions, event.x) : undefined;

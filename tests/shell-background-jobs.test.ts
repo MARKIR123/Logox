@@ -232,9 +232,13 @@ test('a ShellJob stop by the owner suppresses the exit notice; a closing session
   const f = await fixture();
   const session = 's-stop', {events, stop} = collect(session);
   try {
-    const job = await start(await f.script('setInterval(() => {}, 1000);'), f.cwd, {sessionId: session, activityId: 'a1', ownerId: 'techne'});
+    const job = await start(await f.script('console.log(process.pid); setTimeout(() => {}, 15000);'), f.cwd, {sessionId: session, activityId: 'a1', ownerId: 'techne'});
+    const child = await waitFor(() => Number(job.unread.trim()), pid => pid > 0);
+    assert.ok(alive(child));
     const result = await executeShellJob({id: job.id, stop: true}, session);
     assert.match(result.text, /stopp/);
+    assert.equal(result.isError, false, result.text);
+    await waitFor(() => alive(child), running => !running, {label: 'actual shell child exits'});
     await waitFor(() => alive(job.pid), running => !running);
     await new Promise(resolve => setTimeout(resolve, 1300));
     assert.equal(events.length, 0);
@@ -353,6 +357,22 @@ test('looksInteractive recognises prompts and not ordinary output', () => {
     assert.equal(looksInteractive('output\n' + line), true, line);
   for (const line of ['epoch 3 of 90', 'Downloading... 40%', 'Why did this fail?', 'compiled successfully', ''])
     assert.equal(looksInteractive('output\n' + line), false, line);
+});
+
+test('Windows stop covers descendants born during shutdown and releases their working directory', {skip: process.platform !== 'win32', timeout: 30_000}, async () => {
+  const f = await fixture(), session = 's-tree';
+  try {
+    // The PowerShell command starts a child while the stop request is in flight.
+    // The child expires independently if the implementation misses it.
+    const command = await f.script('console.log(process.pid); setTimeout(() => {}, 6500);');
+    const job = await start(`[Console]::WriteLine('ready'); [Threading.Thread]::Sleep(750); ${command}`, f.cwd, {sessionId: session});
+    await waitFor(() => job.unread, text => text.includes('ready'));
+    stopBackgroundJob(job.id, session);
+    assert.equal(await waitForBackgroundJob(job, 10_000), 'exit');
+    const pid = Number(job.unread.split(/\s+/)[1]);
+    if (pid) assert.equal(alive(pid), false, 'child still running after stop');
+    await rm(f.cwd, {recursive: true});
+  } finally {await f.cleanup(session);}
 });
 
 test('a user Stop of the activity still kills its jobs, without a notice; other activities and sessions keep theirs', {timeout: 20_000}, async () => {

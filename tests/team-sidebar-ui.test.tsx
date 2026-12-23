@@ -81,6 +81,35 @@ const feed = (rig: Rig, needle: string) => rig.find(needle, rig.sidebarX, rig.fi
 /** A click on the rule under the act header gives the sidebar the keyboard and changes nothing else. */
 const focusSidebar = async (rig: Rig) => {const head = rig.find('Act 1 of 1', rig.sidebarX); await rig.click(rig.sidebarX + 10, head.y + 1);};
 
+test('the feed keeps ↑ until the first post, then the tab bar takes it: ← → change tabs only there and ↓ returns the arrows to the posts', {timeout: 60000}, async () => {
+  const f = await fixture(); let rig!: Rig;
+  try {
+    const app = await f.open();
+    seed(app);
+    rig = await mount(app, 120, 36);
+    // Ctrl+B shows the sidebar with the keyboard in it; Live sits on the newest of the three posts.
+    await rig.send('\x02');
+    await waitFor(() => posts(rig), text => /Act 1 of 1 · /.test(text) && /3\/3 · /.test(text), {label: 'the stage on the team stream'});
+    assert.ok(!rig.side()[0]!.includes('❯'), 'no cursor on the tab strip while the feed has the keyboard');
+    await rig.send('\x1b[A');
+    await waitFor(() => posts(rig), text => /2\/3 · /.test(text), {label: '↑ stepped to the previous post'});
+    assert.ok(!rig.side()[0]!.includes('❯'), '↑ from a later post stays in the feed');
+    await rig.send('\x1b[H');
+    await waitFor(() => posts(rig), text => /1\/3 · /.test(text), {label: 'Home went to the first post'});
+    await rig.send('\x1b[A');
+    await waitFor(() => rig.side()[0]!, line => line.includes('❯Team'), {label: '↑ from the first post reached the tab bar'});
+    await waitFor(() => posts(rig), text => /1\/3 · /.test(text), {label: 'the feed kept its post'});
+    // On the bar ← → are the strip's: with one tab open they move neither the tab nor the posts.
+    await rig.send('\x1b[C'); await rig.send('\x1b[D');
+    assert.ok(rig.side()[0]!.includes('❯Team') && /1\/3 · /.test(posts(rig)), 'the bar keeps the keyboard and the feed is untouched');
+    // ↓ hands the arrows back to the feed: → steps to the next post.
+    await rig.send('\x1b[B');
+    await waitFor(() => rig.side()[0]!, line => !line.includes('❯'), {label: '↓ returned to the content'});
+    await rig.send('\x1b[C');
+    await waitFor(() => posts(rig), text => /2\/3 · /.test(text), {label: '→ stepped to the next post'});
+  } finally {if (rig) await unmount(rig); await f.close();}
+});
+
 test('the Team tab is the team stage: the plan opens the sidebar on it, its header is the act header, and Ctrl+B hides and shows it again', {timeout: 60000}, async () => {
   const f = await fixture(); let rig!: Rig;
   try {
@@ -91,7 +120,7 @@ test('the Team tab is the team stage: the plan opens the sidebar on it, its head
     await waitFor(() => posts(rig), text => /Act 1 of 1 · /.test(text) && /● Live/.test(text) && text.includes('◈ logox → @kalon · assign'), {label: 'the sidebar opens on the stage'});
     assert.match(rig.side()[2]!, /^│ +‹ Act 1 of 1 · Draw th/, 'the act is titled by its first assignment: the plan has no work linked yet, so its nodes belong to no act');
     assert.doesNotMatch(posts(rig), /Tasks|Team +●/, 'no tabs');
-    for (const expected of ['✓ you → @logox', '◈ logox → @kalon · assign', '⊞ techne → @kalon', 'Draw the SVG', 'Renamed to buildStreetProps()']) assert.ok(posts(rig).includes(expected), expected + '\n' + posts(rig));
+    for (const expected of ['✓ you → @logox', '◈ logox → @kalon · assign', '⬡ techne → @kalon', 'Draw the SVG', 'Renamed to buildStreetProps()']) assert.ok(posts(rig).includes(expected), expected + '\n' + posts(rig));
     assert.match(posts(rig), /◀ ▶ ▶ \S+ .*3\/3 · \+\d+s/, 'the stage controls carry the stepping and the counter');
     assert.match(posts(rig).split('\n').find(line => line.includes('all members ▾'))!, /^ *│? *● Live +all members ▾ *$/, 'the footer keeps the Live switch and the member filter');
     // Ctrl+B focuses it, again hides it, again shows it.
@@ -121,7 +150,7 @@ test('/team opens the sidebar (a second /team hides it) even with no acts, and /
     await waitFor(() => posts(rig), text => !/● Live/.test(text), {label: '/team hide'});
     await assert.rejects(app.submit('/team sideways'), /Usage: \/team/);
     assert.ok(commandCatalog.some(command => command.name === 'team'));
-    assert.match(commandHelp(), /\/team \[show\|hide\|toggle\]: Team stage sidebar/);
+    assert.match(commandHelp(), /\/team \[show\|hide\|toggle\]: The team at work/);
   } finally {if (rig) await unmount(rig); await f.close();}
 });
 

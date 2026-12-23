@@ -115,7 +115,7 @@ test('typing a search keeps the plain keys for the text; Alt+key still edits, an
     await f.clickAt(markAt + 3, f.row('zz-fast').y);
     await waitFor(() => f.stored(), file => file.models['openai/zz-fast']?.vision === false, {label: 'click toggles vision'});
     await f.click('◉ Vision');
-    assert.doesNotMatch(f.screen(), /❯ ◉ Vision/);
+    assert.match(f.screen(), /❯ ◉ Vision/, 'the clicked filter owns the arrows');
     assert.doesNotMatch(f.screen(), /^\s*(?:❯\s)?zz-fast/m, 'models that cannot see images leave the Vision filter');
     assert.match(f.screen(), /^\s*(?:❯\s)?claude-haiku-4-5/m);
     await f.click('All');

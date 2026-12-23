@@ -207,7 +207,7 @@ function DemoPipeline() {
             e(
               Box,
               {flexDirection: 'row'},
-              e(Text, {color: techneGold, bold: true}, '⊞ Techne '),
+              e(Text, {color: techneGold, bold: true}, '⬡ Techne '),
               e(Text, {color: palette.fg}, '· 运动学动画与音效驱动构建 '),
               e(Text, {color: isRunning ? techneGold : palette.muted, bold: isRunning}, isRunning ? '· Running (Pass 2) · 18s' : '· Completed · 18s')
             ),
@@ -225,7 +225,7 @@ function DemoPipeline() {
           e(Text, {color: palette.muted}, ' · 完整任务书'),
         ], cardBg, 1),
         techneOpen && RailRow(e(Text, {color: techneGold}, '│'), cardBg, 1),
-        techneOpen && RailRow(e(Text, {color: techneGold, bold: true}, '⊞ 我先检查相关文件'), cardBg, 1),
+        techneOpen && RailRow(e(Text, {color: techneGold, bold: true}, '⬡ 我先检查相关文件'), cardBg, 1),
         techneOpen && RailRow([
           e(Text, {color: techneGold}, '│ '),
           e(Text, {color: palette.muted}, '▸ Observe 2 files · palette.md, theme.json · 0.2s')
@@ -235,7 +235,7 @@ function DemoPipeline() {
           e(Text, {color: palette.fg}, '相关文件浏览完毕。确认了 masterGain 初始值只有 0.6，接下来进行增益校准与防削波配置。')
         ], cardBg, 1),
         techneOpen && RailRow(e(Text, {color: techneGold}, '│'), cardBg, 1),
-        techneOpen && RailRow(e(Text, {color: techneGold, bold: true}, '⊞ 开始实现'), cardBg, 1),
+        techneOpen && RailRow(e(Text, {color: techneGold, bold: true}, '⬡ 开始实现'), cardBg, 1),
         techneOpen && RailRow([
           e(Text, {color: techneGold}, '│ '),
           e(Text, {color: palette.muted}, '▮ Edit screen/audio.js · +5 -1 lines · 0.8s')
@@ -245,7 +245,7 @@ function DemoPipeline() {
           e(Text, {color: palette.muted}, '▮ Edit motion/rig-driver.js · +12 -2 lines · 0.9s')
         ], cardBg, 1),
         techneOpen && RailRow(e(Text, {color: techneGold}, '│'), cardBg, 1),
-        techneOpen && RailRow(e(Text, {color: techneGold, bold: true}, '⊞ 开始测试'), cardBg, 1),
+        techneOpen && RailRow(e(Text, {color: techneGold, bold: true}, '⬡ 开始测试'), cardBg, 1),
         techneOpen && RailRow([
           e(Text, {color: techneGold}, '│ '),
           isRunning
@@ -263,7 +263,7 @@ function DemoPipeline() {
           e(Text, {color: palette.muted}, '▮ mcp.playwright.snapshot · 1.2s')
         ], cardBg, 1),
         techneOpen && RailRow(e(Text, {color: techneGold}, '│'), cardBg, 1),
-        techneOpen && RailRow(e(Text, {color: techneGold, bold: true}, '⊞ 测试已完成，汇报结果'), cardBg, 1),
+        techneOpen && RailRow(e(Text, {color: techneGold, bold: true}, '⬡ 测试已完成，汇报结果'), cardBg, 1),
         techneOpen && RailRow([
           e(Text, {color: techneGold}, '│ '),
           e(Text, {color: palette.fg}, '音效与双骨骼 IK 运动学解算已全部绿标通过，全按键音达到 −22 dBFS 标准，向 Logox 交付。')
@@ -290,7 +290,7 @@ function DemoPipeline() {
             e(
               Box,
               {flexDirection: 'row'},
-              e(Text, {color: aletheiaGreen, bold: true}, '◎ Aletheia '),
+              e(Text, {color: aletheiaGreen, bold: true}, '◬ Aletheia '),
               e(Text, {color: palette.fg}, '· 16 相位 IK 运动学解算审计与无缝卷轴防穿模验证 '),
               e(Text, {color: palette.muted}, '· Completed · 12s')
             ),
@@ -300,7 +300,7 @@ function DemoPipeline() {
           1
         ),
         aletheiaOpen && RailRow(e(Text, {color: aletheiaGreen}, '│'), cardBg, 1),
-        aletheiaOpen && RailRow(e(Text, {color: aletheiaGreen, bold: true}, '◎ 审计骨骼相位与踏板约束'), cardBg, 1),
+        aletheiaOpen && RailRow(e(Text, {color: aletheiaGreen, bold: true}, '◬ 审计骨骼相位与踏板约束'), cardBg, 1),
         aletheiaOpen && RailRow([
           e(Text, {color: aletheiaGreen}, '│ '),
           e(Text, {color: palette.muted}, '▸ Audit 3 files · rig-contract.md, rig-driver.js, test.log · 0.2s')

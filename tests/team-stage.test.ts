@@ -12,7 +12,7 @@ import {PLAY_STEP_MS, arrived, buildTeamLayout, emptyTeamView, paintTeam, positi
   togglePlay, type TeamLayout, type TeamPointer, type TeamView} from '../src/tui/panels/team-sidebar.js';
 import {GAP, PULSE_MS, buildStage, controlsRow, nextSpeed, pulseAt, reserveFor, scrubPosition, stageHeight, stripRow, workerPieces, type StagePlan} from '../src/tui/panels/team-stage.js';
 
-const SYMBOLS: Record<string, string> = {logox: '◈', kalon: '✧', techne: '⊞', aletheia: '◎'};
+const SYMBOLS: Record<string, string> = {logox: '◈', kalon: '✧', techne: '⬡', aletheia: '◬'};
 const label = teamLabeler(id => ({symbol: SYMBOLS[id] ?? '◇', name: id}));
 const T0 = new Date(2026, 10, 20, 8, 0, 0).getTime();
 let counter = 0;
@@ -161,7 +161,7 @@ test('Logox is a rounded card at the top centre, the person above it, the compan
   assert.equal(aletheia.x0 - techne.x1, GAP);
   assert.ok(widthOf(kalon) >= 11);
   assert.ok(rows[kalon.y0 + 1]!.includes('✧ Kalon') && rows[kalon.y0 + 2]!.includes('working'));
-  assert.ok(rows[aletheia.y0 + 1]!.includes('◎ Aletheia') && rows[aletheia.y0 + 2]!.includes('working'));
+  assert.ok(rows[aletheia.y0 + 1]!.includes('◬ Aletheia') && rows[aletheia.y0 + 2]!.includes('working'));
 });
 
 test('assign runs down the bus with ▼ and its label, a report up with ▲; used edges stay, the current one is accent, a wait is dashed warning', () => {
@@ -305,9 +305,9 @@ test('a short sidebar collapses the stage to the controls and a one-line status;
   assert.deepEqual([geometry.header, geometry.stage, geometry.footer, geometry.body], [2, 2, 2, 18]);
   assert.deepEqual(teamGeometry(24), {height: 24, header: 2, footer: 2, body: 20, stage: 0, stageMode: 'off'}, 'the plain geometry has no stage');
   const strip = stripRow(stageAt(events, 5).actors, 60, label).map(cell => cell.text).join('');
-  assert.equal(strip, 'Working ✧ kalon ⊞ techne · Waiting ◎ aletheia · Done —');
+  assert.equal(strip, 'Working ✧ kalon ⬡ techne · Waiting ◬ aletheia · Done —');
   const done = stripRow(stageAt(events, 6).actors, 60, label).map(cell => cell.text).join('');
-  assert.equal(done, 'Working ✧ kalon ◎ aletheia · Waiting — · Done ⊞ techne');
+  assert.equal(done, 'Working ✧ kalon ◬ aletheia · Waiting — · Done ⬡ techne');
   assert.ok(stringWidth(stripRow(stageAt(events, 6).actors, 20, label).map(cell => cell.text).join('')) <= 20);
   const lines = paintTeam({layout, view: {...emptyTeamView, live: false, selected: layout.ids[5]!}, width: 56, height: 24, focused: false, ownerColor: () => '#fff', label, stage: true}).map(line => line.map(segment => segment.text).join(''));
   assert.equal(lines.length, 24);
@@ -315,7 +315,7 @@ test('a short sidebar collapses the stage to the controls and a one-line status;
   assert.match(lines[3]!, /^│ Working kalon techne · Waiting aletheia · Done —/, 'the glyphs go when the line would not fit');
   const roomy = buildTeamLayout(events, {width: teamWidth(64), label});
   const wide = paintTeam({layout: roomy, view: {...emptyTeamView, live: false, selected: roomy.ids[5]!}, width: 64, height: 24, focused: false, ownerColor: () => '#fff', label, stage: true}).map(line => line.map(segment => segment.text).join(''));
-  assert.match(wide[3]!, /^│ Working ✧ kalon ⊞ techne · Waiting ◎ aletheia · Done —/);
+  assert.match(wide[3]!, /^│ Working ✧ kalon ⬡ techne · Waiting ◬ aletheia · Done —/);
   assert.match(lines[2]!, /^│ ◀ ▶ ▶ Play /);
   assert.match(lines.at(-1)!, /^│ [●○] Live +all members ▾ *$/, 'with a stage the footer keeps the Live switch and the member filter; the controls row carries the stepping');
   assert.equal(lines.filter(line => line.includes('◀ ▶')).length, 1, 'the stepping buttons appear once');

@@ -8,8 +8,10 @@ import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {viewport, type Anchor} from '../src/tui/timeline/viewport.js';
 import {actionAt, type SceneRow} from '../src/tui/timeline/scene.js';
 import {clickTimeline} from '../src/tui/timeline/timeline-click.js';
-import {FADE_MS, NAV_FADE_MS, STICKY_ID, glowStep, overlayView, rulePill, scrolledUp, stickyIndex, timelineView, unseenCount} from '../src/tui/timeline/timeline-overlay.js';
+import {marginAt} from '../src/tui/timeline/message-margin.js';
+import {FADE_MS, LIGHT_MS, NAV_FADE_MS, STICKY_ID, glowStep, overlayView, rulePill, scrolledUp, stickyIndex, timelineView, unseenCount} from '../src/tui/timeline/timeline-overlay.js';
 import {encodeRow, TerminalPlane} from '../src/tui/terminal/terminal-plane.js';
+import {activeTheme, activeThemeFamily, applyTheme, setActiveTheme} from '../src/config/theme-palette.js';
 import {App} from '../src/tui/app.js';
 import {mixHex, palette} from '../src/tui/appearance/theme.js';
 import {JUMP_HALO_WEIGHTS, jumpHaloColor, ruleInset} from '../src/tui/input/composer-fade.js';
@@ -146,6 +148,7 @@ test('clicking the sticky header puts that message at the top of the timeline', 
   const row = view.rows[0] as SceneRow;
   const act = actionAt(row, 10)!;
   assert.equal(act.kind, 'jump_message'); assert.equal(row.hover?.foldId, STICKY_ID);
+  assert.equal(marginAt(view.rows, 0), undefined, 'no message buttons over ↑ Jump');
   const set: (Anchor | null)[] = [];
   clickTimeline({setAnchor: (next: Anchor | null) => {set.push(next);}} as never, act, row, {x: 10, y: 0} as never);
   assert.equal(set.length, 1);
@@ -163,7 +166,7 @@ test('an actor window pins the assignment that started its round', () => {
   assert.ok(head >= 0, 'the assignment header is a turn start');
   const view = overlayView({rows, height: 14, width: 80, anchor: {messageId: '__top__', line: head + 7}});
   assert.equal(view.overlay.sticky, head);
-  assert.match(strip(encodeRow(view.rows[0]!, 0, null, 80)), /Logox · Port the parser.*⊞ Techne +↑ Jump/);
+  assert.match(strip(encodeRow(view.rows[0]!, 0, null, 80)), /Logox · Port the parser.*⬡ Techne +↑ Jump/);
 });
 
 test('the hover fade eases over about 150 ms in a few frames, both ways, and is immediate without motion', () => {
@@ -180,6 +183,22 @@ test('the hover fade eases over about 150 ms in a few frames, both ways, and is 
   assert.deepEqual(glowStep(undefined, false, 5, true), {state: {from: 0, to: 0, since: -Infinity}, level: 0, busy: false}, 'a control nobody hovers is idle');
   const instant = glowStep(undefined, true, 0, false);
   assert.equal(instant.level, 1); assert.equal(instant.busy, false);
+});
+
+test('light on glass rises slowly out of the dark and settles as gently; Retro Modern pins its message that way', () => {
+  let state = undefined as ReturnType<typeof glowStep>['state'] | undefined;
+  const levels = Array.from({length: 11}, (_, i) => {const step = glowStep(state, true, 1000 + LIGHT_MS * i / 10, true, LIGHT_MS, true); state = step.state; return step.level;});
+  const steps = levels.slice(1).map((level, i) => level - levels[i]!);
+  assert.equal(levels[0], 0); assert.equal(levels.at(-1), 1); assert.ok(steps.every(step => step > 0));
+  assert.ok(steps[0]! < 0.04 && steps[9]! < 0.04 && Math.max(...steps) === Math.max(steps[4]!, steps[5]!), steps.join());
+  const before = {name: activeTheme(), family: activeThemeFamily()}, rows = rowsOf(conversation());
+  try {
+    setActiveTheme('moonlight', 'retro-modern'); applyTheme();
+    const row = overlayView({rows, height: 20, width: 80, anchor: at(rows, 8, 20)}).rows[0] as SceneRow;
+    assert.deepEqual([row.glow?.fadeMs, row.glow?.soft], [LIGHT_MS, true]);
+    const look = (level: number) => row.glow!.paint(level).map(part => [part.text, !!part.bold, !!part.underline]);
+    assert.deepEqual(look(1), look(0), 'only colours change on the way');
+  } finally {setActiveTheme(before.name, before.family); applyTheme();}
 });
 
 test('the plane repaints the single-row sticky glass bar through the 180 ms dark-to-bright fade and settles cleanly', async () => {

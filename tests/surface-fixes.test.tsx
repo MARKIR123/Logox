@@ -59,3 +59,16 @@ test('a short docked question or permission card takes only its rows, so no blan
   assert.equal(screenHeights({...base, questionPanel: undefined, request: interaction, requestContentHeight: 7}).questionHeight, 7);
   assert.equal(screenHeights({...base, questionPanel: undefined, request: interaction}).questionHeight, Math.floor(36 * 0.6));
 });
+
+test('the sign-in wizard takes only its rows and leaves the rest to the page above it', async () => {
+  const {screenHeights} = await import('../src/tui/input/screen-heights.js');
+  const {loginWizardRows} = await import('../src/tui/login/login-wizard.js');
+  const state = {phase: 'wizard', wizard: {key: 'name', index: 0, answered: 0, questions: [{id: 'name', title: 'Welcome', question: 'What should Logox call you?'}]}} as never;
+  const base = {loginState: state, loginFolded: false, surface: null, screenRows: 40, inputHeight: 1, pendingHeight: 0, hairlineHeight: 1, footerHeight: 2, menuHeight: 0,
+    demoScene: false, stage: false, activity: undefined, activityContentHeight: 0, expanded: false, inlineRequest: undefined, questionPanel: undefined, request: undefined};
+  const drawn = loginWizardRows(state, 80, 24);
+  assert.ok(drawn < 12);
+  const measured = screenHeights({...base, loginRows: height => loginWizardRows(state, 80, height)});
+  assert.equal(measured.loginHeight, drawn); assert.equal(measured.timelineHeight, 40 - drawn);
+  assert.equal(screenHeights({...base, loginRows: () => 99}).loginHeight, 24);
+});

@@ -72,6 +72,7 @@ export interface ToolDayV1 {
 }
 
 export interface ToolTraceV1 {
+  readonly revision?: string | undefined;
   readonly time: number;
   readonly sessionId: string;
   readonly actorId: string;

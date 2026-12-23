@@ -12,7 +12,7 @@ import type {ActorTelemetryV1, EvalReportSummaryV1, TelemetrySummaryV1} from '..
 import {summarizeDailyActivity, telemetryRange} from '../../runtime/telemetry.js';
 import {ownerColor, ownerStyle} from '../appearance/actor-style.js';
 import {expandedTint} from '../appearance/colors.js';
-import {selectionLook} from '../appearance/selection.js';
+import {selectionLook, tabLead} from '../appearance/selection.js';
 import {palette} from '../appearance/theme.js';
 import {planActivityHeatmap} from '../components/activity-heatmap.js';
 import {planGroupHeader} from '../components/group-header.js';
@@ -21,15 +21,16 @@ import {meterBarSegments} from '../components/meter-bar.js';
 import {PanelFrame, footerParts, hitFooter, planPanelFrame, type FooterAction} from '../components/panel-frame.js';
 import {SCROLL_BAR_COLS, scrollThumb} from '../components/scroll-thumb.js';
 import {planSplitPane, resolvePaneTier, type PaneTier} from '../components/split-pane.js';
-import {compactTabStep, tabRow, tabRowLights, type TabRowSegment} from '../components/tab-row.js';
+import {compactTabStep, tabNavigation, tabRow, tabRowLights, type TabRowSegment} from '../components/tab-row.js';
 import {inRegion, useAccent, useMouse, usePointer, type Region} from '../terminal/mouse.js';
 import {clipEllipsis, displayWidth, wrapCells} from '../terminal/text.js';
 import {FOLD_MARK_COLS, foldMarkText} from '../timeline/fold-mark.js';
 import {tabDisplay} from './tabbed-page.js';
 import {encodeSegs} from './settings-layout.js';
+import {WorkbenchHistory, type VersionSource} from './workbench-history.js';
 import type {GridDirection} from './workbench-grid.js';
 import type {InsightTarget} from './workbench-insights.js';
-import {libraryScope, planLibrary, type Bookmark, type LibraryPosition} from './workbench-library.js';
+import {libraryScope, planLibrary, wholeCabinet, type Bookmark, type LibraryPosition} from './workbench-library.js';
 
 const actorTabs = ['Overview', 'Skills', 'Tools', 'Programs', 'Knowledge', 'Growth'];
 const teamTabs = ['Overview', 'Skills', 'Tools', 'Assets', 'Telemetry', 'Evals'];
@@ -415,13 +416,13 @@ function runPreview(r: EvalReportSummaryV1, s: TeamWorkbenchSnapshot, ctx: Layou
   return lines;
 }
 
-function periodLine(ctx: Layout, window: WindowLabel): Line {
+function periodLine(ctx: Layout, window: WindowLabel, focused: boolean): Line {
   const cells: Cell[] = [], hits: Hit[] = [];
-  const labels = ctx.width >= 47 ? ['Last 7 days', 'Last 30 days', 'All time', 'Session'] : ['7d', '30d', 'All', 'Session'];
+  const labels = ctx.width >= 49 ? ['Last 7 days', 'Last 30 days', 'All time', 'Session'] : ['7d', '30d', 'All', 'Session'];
   let x = 0;
   windows.forEach((id, i) => {
-    if (i) {cells.push(muted(' · ')); x += 3;}
-    const label = labels[i]!;
+    if (i) {cells.push(muted(' ')); x++;}
+    const label = (focused && id === window ? tabLead() : '  ') + labels[i]!;
     hits.push({window: id, region: {y: 0, x0: x, x1: x + label.length}});
     cells.push(id === window ? cell(label, ctx.accent, true) : muted(label));
     x += label.length;
@@ -429,7 +430,7 @@ function periodLine(ctx: Layout, window: WindowLabel): Line {
   return {cells, hits};
 }
 function telemetryLines(s: TeamWorkbenchSnapshot, ctx: Layout, window: WindowLabel, summary: TelemetrySummaryV1 | undefined,
-  loading: boolean, selectedDay?: number): Line[] {
+  loading: boolean, selectedDay?: number, periodFocus = false): Line[] {
   const {width, tier, accent} = ctx, lines: Line[] = [];
   // The session reader only knows about its own days. Keep the calendar on the project snapshot.
   const source = s.telemetry;
@@ -445,7 +446,7 @@ function telemetryLines(s: TeamWorkbenchSnapshot, ctx: Layout, window: WindowLab
     }))}));
     lines.push(line());
   }
-  lines.push(periodLine(ctx, window));
+  lines.push(periodLine(ctx, window, periodFocus));
   if (loading) return [...lines, line('Loading telemetry…', palette.muted)];
   if (!summary?.coverage.sessionsIncluded) {
     return [...lines, ...blockLines(workbenchBlocks({actorId: null, snapshot: s}, 'telemetry', summary), ctx)];
@@ -504,14 +505,15 @@ function Cells({cells, accent, highlight = false, hover}: {cells: readonly Cell[
 
 const noSubscription = () => () => {};
 const noProgress = () => undefined;
-export function WorkbenchPage({view, telemetry, evals, width, height, motion = true, onClose}: {
+export function WorkbenchPage({view, telemetry, history, evals, width, height, motion = true, onClose}: {
   view: WorkbenchView; telemetry?: WorkbenchProviders['telemetry']; width: number; height: number; motion?: boolean; onClose(): void;
-  evals?: WorkbenchEvalActions | undefined;
+  history?: WorkbenchProviders['history']; evals?: WorkbenchEvalActions | undefined;
 }) {
   const [pos, go] = useState<Position>({actorId: view.actorId, tab: view.assetId ? 'personal' : 'overview',
     ...(view.assetId ? {assetId: view.assetId} : view.focusActorId ? {cursor: view.focusActorId} : {})});
   const [parent, saveParent] = useState<Position>({actorId: null, tab: 'overview'});
   const [origin, saveOrigin] = useState<Position>();
+  const [versions, showVersions] = useState<VersionSource>();
   const [menu, showMenu] = useState<number>();
   const [expanded, expand] = useState<ReadonlySet<string>>(new Set());
   const [window, setWindow] = useState<WindowLabel>('7d');
@@ -527,6 +529,8 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
   const accent = useAccent(), pointer = usePointer();
   const [day, selectDay] = useState<number>();
   const [keyboard, setKeyboard] = useState(false);
+  const [tabFocus, focusTabs] = useState(false);
+  const onTabs = tabFocus && !picking && !review;
   const tier = resolvePaneTier(width, height), calendar = tab === 'telemetry';
   const library = tab === 'skills' || tab === 'tools' ? tab : undefined;
   const master = team && !library && !assetId && !calendar && !review && !!snapshot;
@@ -550,19 +554,19 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
   const places = useRef(new Map<string, Bookmark>());
   const place = (id: string | null, page: string, category = '') => JSON.stringify([id, page, category]);
   const scope = useMemo(() => snapshot && library ? libraryScope(snapshot, actorId, library, pos.pinned) : undefined,
-    [snapshot, actorId, library, pos.pinned]);
+    [snapshot, actorId, library, pos.pinned, wholeCabinet()]);
   const panel = useMemo(() => scope && !picking && tier !== 'floor' ? planLibrary(scope, pos, columns, rows, accent,
-    pointer && !keyboard ? {x: pointer.x - x0, y: pointer.y - top} : null) : undefined,
-    [scope, picking, tier, pos, columns, rows, accent, pointer, keyboard, x0, top]);
+    pointer && !keyboard ? {x: pointer.x - x0, y: pointer.y - top} : null, !onTabs) : undefined,
+    [scope, picking, tier, pos, onTabs, columns, rows, accent, pointer, keyboard, x0, top]);
   const grid = panel?.grid, cards = panel?.cards ?? [];
   function remember() {
     if (!panel) return;
     places.current.set(place(actorId, tab), panel.bookmark);
     places.current.set(place(actorId, tab, panel.bookmark.category), panel.bookmark);
   }
-  function chooseCategory(category: string) {
+  function chooseCategory(category: string, focus?: string) {
     remember();
-    go({actorId, tab, category, pinned: pos.pinned, ...places.current.get(place(actorId, tab, category))});
+    go({actorId, tab, category, focus, pinned: pos.pinned, ...places.current.get(place(actorId, tab, category))});
   }
   const stepCategory = (n: number) => {if (panel) chooseCategory(panel.step(n));};
   function locate(target: InsightTarget) {
@@ -580,10 +584,22 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
   const moveCard = (direction: GridDirection) => {
     if (!panel || !grid) return;
     const arrow = direction === 'left' || direction === 'right' || direction === 'up' || direction === 'down';
-    if (arrow && (panel.selected || (direction === 'up' && grid.selected < grid.columns))) {
-      const target = panel.insights.move(direction);
-      if (target || direction === 'down') go({...pos, ...panel.bookmark, focus: target?.key});
-      return;
+    if (arrow) {
+      const categories = rows > 1 && (scope?.categories.length ?? 0) > 1;
+      if (panel.categoryFocus && (direction === 'left' || direction === 'right')) {
+        const id = panel.neighbour(direction === 'left' ? -1 : 1);
+        if (id) chooseCategory(id, 'category');
+        return;
+      }
+      if (panel.categoryFocus && direction === 'down') return go({...pos, focus: undefined});
+      const fromCards = !panel.selected && !panel.categoryFocus && direction === 'up' && grid.selected < grid.columns;
+      if (panel.selected || panel.categoryFocus || fromCards) {
+        const target = fromCards && categories ? 'category' : panel.insights.move(direction)?.key;
+        if (target) go({...pos, ...panel.bookmark, focus: target});
+        else if (direction === 'up') focusTabs(true);
+        else if (direction === 'down') go({...pos, focus: categories ? 'category' : undefined});
+        return;
+      }
     }
     const next = grid.move(direction);
     go({...pos, cursor: cards[next.selected]!.id, offset: next.offset, focus: undefined});
@@ -592,7 +608,7 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
     const card = cards[index];
     if (!grid || !card) return;
     saveOrigin({...pos, cursor: card.id, offset: grid.offset, focus: undefined});
-    const member = actorId ?? view.focusActorId ?? actors[0]?.actorId ?? null;
+    const member = actorId ?? card.owner ?? view.focusActorId ?? actors[0]?.actorId ?? null;
     go({actorId: member, tab: team ? 'team' : 'personal', assetId: card.id});
   };
   const chooseTab = (id: string) => {
@@ -608,7 +624,7 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
   const stepTab = (step: number) => chooseTab(tabs[(tabs.findIndex(t => t.id === tab) + tabs.length + step) % tabs.length]!.id);
   const chooseWindow = (label: WindowLabel) => {
     setWindow(label);
-    go({actorId, tab});
+    go({actorId, tab, focus: 'period', offset: Math.max(0, periodIndex - rows + 1)});
     if (label !== '7d' && !requested.current.has(label) && telemetry) {
       requested.current.add(label);
       // Key results by requested window. A slower read cannot replace a later selection.
@@ -641,12 +657,12 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
     if (snapshot && team) {
       if (tab === 'overview') return roster(snapshot, ctx);
       if (tab === 'assets') return assetList(groups, snapshot.partial, ctx);
-      if (calendar) return telemetryLines(snapshot, ctx, window, summary, loading, day);
+      if (calendar) return telemetryLines(snapshot, ctx, window, summary, loading, day, !onTabs && pos.focus === 'period');
       if (!review) return evalList(snapshot, ctx, progress);
     }
     return blockLines(workbenchBlocks({...view, actorId}, tab === 'knowledge' ? 'memory' : tab, summary, progress, review), ctx, actors[owner]?.telemetry);
   }), [leftWidth, accent, tier, expanded, rows, picking, snapshot, team, tab, groups, library, cards, calendar, window, summary,
-    loading, day, review, progress, view, actorId, assetId, actors, owner]);
+    loading, day, onTabs, pos.focus, review, progress, view, actorId, assetId, actors, owner]);
   const targets = useMemo(() => lines.flatMap((line, start) =>
     line.target && !line.continuation ? [{target: line.target, start}] : []), [lines]);
   const current = picking ? targets[menu] : targets.find(t => t.target.id === pos.cursor) ?? targets[0];
@@ -673,7 +689,14 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
     l.hits?.flatMap(h => 'day' in h ? [{...h, index}] : []) ?? []) : [], [calendar, lines]);
   const selected = dayHits.find(h => h.day === day);
   const visible = (index: number) => index >= offset && index < offset + listRows;
-  const browsingDays = dayHits.some(h => visible(h.index));
+  const periodIndex = calendar ? lines.findIndex(l => l.hits?.some(h => 'window' in h)) : -1;
+  const period = pos.focus === 'period' && visible(periodIndex);
+  const browsingDays = !period && pos.focus !== 'usage' && dayHits.some(h => visible(h.index));
+  const dayFocus = browsingDays && selected && visible(selected.index) ? selected : undefined;
+  const pointDay = (hit: typeof dayHits[number]) => {
+    selectDay(hit.day);
+    go({actorId, tab, offset: Math.max(0, Math.min(offset, hit.index), hit.index - rows + 1)});
+  };
   const scrollPreview = (n: number) => go({...pos, previewOffset: Math.max(0, Math.min(n, right.max))});
   const scroll = (n: number) => {
     const next = Math.max(0, Math.min(n, left.max));
@@ -684,14 +707,15 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
   const move = (step: number) => {
     if (detail) return scrollPreview(right.offset + step);
     if (picking) return showMenu(Math.max(0, Math.min(actors.length - 1, menu + step)));
+    if (period && step < 0 && dayHits.length) return pointDay(dayHits.filter(h => h.index === dayHits.at(-1)!.index).at(-1)!);
+    if (period && step > 0) return go({actorId, tab, focus: 'usage', offset: Math.min(left.max, offset + 1)});
+    if (calendar && pos.focus === 'usage' && step < 0 && visible(periodIndex)) return go({...pos, focus: 'period'});
     if (browsingDays) {
-      const start = Math.min(...dayHits.map(h => h.day)), end = Math.max(...dayHits.map(h => h.day));
-      if (step > 0 && selected?.day === end) return scroll(dayHits.at(-1)!.index + 1);
-      const nextDay = Math.min(end, Math.max(start, (selected?.day ?? end) + step));
-      const next = dayHits.find(h => h.day === nextDay)!;
-      selectDay(next.day);
-      go({...pos, offset: Math.max(0, next.index - rows + 1)});
-      return;
+      const next = dayFocus ? dayHits.find(h => h.index === dayFocus.index + step && h.region.x0 === dayFocus.region.x0) :
+        dayHits.filter(h => h.index === dayHits[0]!.index).at(-1);
+      if (next) return pointDay(next);
+      if (step > 0) return go({actorId, tab, focus: 'period', offset: Math.max(0, periodIndex - rows + 1)});
+      return focusTabs(true);
     }
     if (!current || calendar || (step < 0 && current === targets[0]) || (step > 0 && current === targets.at(-1))) {
       return go({...pos, offset: Math.max(0, Math.min(left.max, offset + step))});
@@ -768,6 +792,8 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
     }
   }
   const enter = () => {
+    if (period || dayFocus) return;
+    if (panel?.categoryFocus) return go({...pos, focus: undefined});
     if (panel?.selected) return locate(panel.selected);
     if (grid) return openCard(grid.selected);
     if (detail) return;
@@ -777,7 +803,7 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
     if (current && (visible(current.start) || calendar)) activate(current.target);
     else if (current) go({...pos, offset: Math.max(0, current.start - rows + 1)});
   };
-  const strip = tabRow({tabs, active: tab, width: columns, windowColor: accent, x0, y: frame.bodyY - 2, pointer});
+  const strip = tabRow({tabs, active: tab, focused: onTabs, width: columns, windowColor: accent, x0, y: frame.bodyY - 2, pointer});
   const title = picking ? 'Choose member' : (assetId ? 'Asset · ' : 'Workbench · ') +
     (team || (assetId && tab === 'team') ? 'Team' : actors[owner]?.name ?? actorId);
   const latest = snapshot?.reports[0];
@@ -808,49 +834,79 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
     return {line, hit};
   }
   const hover = pointer && !keyboard ? hitAt(pointer.x, pointer.y) : undefined;
-  const context = picking ? (current ? lines[current.start]?.description ?? '' : '') : panel ? panel.context :
+  const context = onTabs ? 'Choose a tab, then move down to its content.' : picking ? (current ? lines[current.start]?.description ?? '' : '') : panel ? panel.context :
     assetId ? (tab === 'team' ? 'Team' : actors[owner]?.name ?? 'Personal') + '  ›  ' + assetId + (origin ? '   ·   Esc to ' + frame.back?.text.slice(2) : '') : detail && run && progress?.message ? progress.message :
     hover?.hit && 'day' in hover.hit ? hover.hit.description : calendar ?
-    selected?.description ?? (dayHits.length ? 'Select a UTC day to inspect activity across sessions.' : 'Usage in the selected window.') :
+    period ? '←→ Choose a time window' : dayFocus?.description ?? (dayHits.length ? 'Select a UTC day to inspect activity across sessions.' : 'Usage in the selected window.') :
     review ? 'Review the estimate before starting paid model requests.' :
     (current && lines[current.start]?.description) ??
       (team ? progress?.message ?? 'Select an item to inspect it.' : actors[owner]?.role ?? 'Choose an actor.');
-  const actions: FooterAction[] = [];
+  const inspected = picking ? undefined : focus?.kind === 'dossier' && (split || detail) ? focus.asset :
+    assetId ? groups.flatMap(g => g.items).find(item => item.id === assetId) : undefined;
+  const versionAction = inspected && inspected.kind !== 'Decision' && history ?
+    {label: 'v Versions', run: () => showVersions({asset: inspected, history})} : undefined;
+  const actions: FooterAction[] = versionAction ? [versionAction] : [];
   if (grid) {
     actions.push({label: tier === 'compact' ? '←↑↓→' : '←↑↓→ Move', run: () => moveCard('down')},
-      {label: tier === 'compact' ? 'Enter' : !panel?.selected ? 'Enter Details' : panel.selected.kind === 'day' ? 'Enter Pin' : 'Enter Locate', run: enter});
+      {label: tier === 'compact' ? 'Enter' : panel?.categoryFocus ? 'Enter Cards' : !panel?.selected ? 'Enter Details' : panel.selected.kind === 'day' ? 'Enter Pin' : 'Enter Locate', run: enter});
     if (scope && scope.categories.length > 1) actions.push({label: tier === 'compact' ? '[ ]' : '[ ] Category', run: () => stepCategory(1)});
   } else actions.push({label: browsingDays ? '↑↓ Day' : detail || !focus || calendar ? '↑↓ Scroll' : '↑↓ Select', run: () => move(1)});
   if (calendar) actions.push({label: '[ ] Window', run: () => stepWindow(1)});
   const previewRow = split && (focus?.kind === 'history' || focus?.kind === 'dossier');
-  if (focus && !detail && (!previewRow || right.max)) {
+  if (focus && !detail && !period && !dayFocus && (!previewRow || right.max)) {
     const label = focus.kind === 'fold' ? (expanded.has(focus.id) ? 'Fold' : 'Expand') :
       focus.kind === 'eval' ? 'Choose' : previewRow ? (right.offset === right.max ? 'Top' : 'More') : 'Open';
     actions.push({label: tier === 'compact' && assetId ? 'Enter' : 'Enter ' + label, run: enter});
   }
   if (canReplay) actions.push({label: 'r Replay', run: replay});
-  if ((!team || library) && !picking && (!assetId || tier !== 'compact')) actions.push({label: 'a Actors', run: toggleMenu});
+  if ((!team || library) && !picking && (!assetId || tier !== 'compact')) actions.push({label: 'm Members', run: toggleMenu});
   if (!library && !team && !picking && actors.length) actions.push({label: '[ ] Actor', run: () => stepActor(1)});
   if (!picking) actions.push({label: 'Tab/Shift+Tab Tabs', run: () => stepTab(1)});
+  const adjacentTab = (delta: number) => {
+    const next = tabs[tabs.findIndex(t => t.id === tab) + delta];
+    if (next) chooseTab(next.id);
+  };
+  if (onTabs) actions.splice(0, actions.length, {label: '←→ Tabs', run: () => adjacentTab(1)},
+    {label: '↓ Enter', run: () => focusTabs(false)});
   const exit = {label: frameOptions.onBack ? 'Esc Back' : 'Esc Close', run: back};
   const labels = () => [...actions, exit].map(a => a.label).join(' · ');
   while (actions.length && displayWidth(labels()) > columns) actions.pop();
   const footer = labels();
   const parts = footerParts(footer, [...actions, exit], width, 0, height, false, frameOptions);
-  useInput((input, key) => {
-    if (key.ctrl || key.eventType === 'release') return;
+  useInput((input, raw) => {
+    const key = {...raw, leftArrow: raw.leftArrow || input === 'a', rightArrow: raw.rightArrow || input === 'd',
+      upArrow: raw.upArrow || input === 'w', downArrow: raw.downArrow || input === 's'};
+    if ((versions && tier !== 'floor') || key.ctrl || key.eventType === 'release') return;
     setKeyboard(true);
     if (tier === 'floor') {if (key.escape) onClose(); return;}
+    if (key.escape) {focusTabs(false); return back();}
+    if (key.tab && !picking) return stepTab(key.shift ? -1 : 1);
+    const atTop = !grid && !picking && !review && !(period && dayHits.length) && !(pos.focus === 'usage' && periodIndex >= 0) &&
+      (!dayFocus || dayFocus.index === dayHits[0]?.index) && (detail ? !right.offset : !offset && (!current || current === targets[0]));
+    const nav = tabNavigation(key, onTabs, atTop);
+    if (nav === 'tabs' || nav === 'body') return focusTabs(nav === 'tabs');
+    if (nav === 'prev' || nav === 'next') return adjacentTab(nav === 'prev' ? -1 : 1);
+    if (onTabs) return;
+    if (calendar && (key.leftArrow || key.rightArrow)) {
+      const by = key.leftArrow ? -1 : 1;
+      if (period) {
+        const next = windows[windows.indexOf(window) + by];
+        if (next) chooseWindow(next);
+      } else if (dayFocus) {
+        const next = dayHits.find(h => h.index === dayFocus.index && h.day === dayFocus.day + by * 7);
+        if (next) pointDay(next);
+      }
+      return;
+    }
     if (grid && (key.leftArrow || key.rightArrow || key.upArrow || key.downArrow || key.pageUp || key.pageDown || key.home || key.end)) {
       moveCard(key.leftArrow ? 'left' : key.rightArrow ? 'right' : key.upArrow ? 'up' : key.downArrow ? 'down' :
         key.pageUp ? 'pageUp' : key.pageDown ? 'pageDown' : key.home ? 'home' : 'end');
-    } else if (key.escape) back();
+    } else if (input === 'v') versionAction?.run();
     else if (key.return) enter();
-    else if (picking && !key.upArrow && !key.downArrow && input !== 'a') return;
-    else if ((!team || library) && input === 'a') toggleMenu();
+    else if (picking && !key.upArrow && !key.downArrow && input !== 'm') return;
+    else if ((!team || library) && input === 'm') toggleMenu();
     else if (input === 'r') replay();
     else if (key.upArrow || key.downArrow) move(key.upArrow ? -1 : 1);
-    else if (key.tab) stepTab(key.shift ? -1 : 1);
     else if (input === '[' || input === ']') {
       const step = input === '[' ? -1 : 1;
       if (calendar) stepWindow(step);
@@ -866,6 +922,7 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
     }
   });
   useMouse(event => {
+    if (versions && tier !== 'floor') return;
     if (tier === 'floor') {
       if (event.action === 'press' && event.button === 0 && event.y === 0) onClose();
       return;
@@ -874,6 +931,7 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
     const hit = hitAt(event.x, event.y);
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
       const step = event.action === 'wheel_up' ? -1 : 1;
+      focusTabs(false);
       if (picking) return move(step);
       if (event.y === frame.bodyY - 2) stepTab(step);
       else if (panel && event.y === top + panel.categoryY) stepCategory(step);
@@ -888,13 +946,15 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
     const part = hitFooter(parts, event);
     if (part?.region) {
       const x = event.x - part.region.x0;
-      if (part.text.startsWith('←↑↓→')) moveCard((['left', 'up', 'down', 'right'] as const)[x] ?? 'down');
+      if (part.text.startsWith('←→')) adjacentTab(x === 0 ? -1 : 1);
+      else if (part.text.startsWith('←↑↓→')) moveCard((['left', 'up', 'down', 'right'] as const)[x] ?? 'down');
       else if (part.text.startsWith('↑↓')) move(x === 0 ? -1 : 1);
       else if (part.text.startsWith('Tab/')) stepTab(x >= 4 && x < 13 ? -1 : 1);
       else if (part.text.startsWith('[ ]')) (calendar ? stepWindow : panel && scope && scope.categories.length > 1 ? stepCategory : stepActor)(x === 0 ? -1 : 1);
       else part.run?.();
       return;
     }
+    focusTabs(false);
     const clicked = !picking && strip.regions.find(t => inRegion(event, t.region));
     if (clicked) {
       if (clicked.id) chooseTab(clicked.id);
@@ -910,12 +970,13 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
     }
     if (hit?.hit) {
       if ('window' in hit.hit) chooseWindow(hit.hit.window);
-      else selectDay(hit.hit.day);
+      else {selectDay(hit.hit.day); go({...pos, focus: undefined});}
     } else if (hit?.line.replay) replay();
     else if (hit?.line.target) activate(hit.line.target);
   });
   if (tier === 'floor') return <Text wrap="truncate" color={palette.muted}>Widen to 38 columns · Esc Close</Text>;
 
+  if (versions) return <WorkbenchHistory source={versions} width={width} height={height} onClose={onClose} onBack={() => showVersions(undefined)}/>;
   const thumb = panel?.thumb;
   function paint(pane: Viewport, i: number) {
     const item = pane.visible[i];
@@ -926,7 +987,7 @@ export function WorkbenchPage({view, telemetry, evals, width, height, motion = t
     return <Box width={pane.width} flexShrink={0}>
       <Box width={pane.width - Number(!!pane.max)} overflow="hidden">
         {item && <Text wrap="truncate" {...(bg && {backgroundColor: bg})}>
-          {item.target && <Text color={look.leadColor}>{item.continuation ? '  ' : look.lead}</Text>}
+          {item.target && <Text color={look.leadColor}>{onTabs || period || dayFocus || item.continuation ? '  ' : look.lead}</Text>}
           <Cells cells={item.cells} accent={accent} hover={over ? hover?.hit : undefined}
             highlight={!!((item.target || item.replay) && (over || (selected && !item.continuation)))}/>
           {item.fold && <Text color={over ? accent : palette.muted}>{foldMarkText(!!item.expanded, over)}</Text>}

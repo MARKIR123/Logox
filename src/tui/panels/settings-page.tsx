@@ -9,14 +9,16 @@ import {TabbedPage} from './tabbed-page.js';
 import {ThemePage} from './theme-page.js';
 
 const TEXT_LIMIT = 64;
-const initialView: SettingsView = {drafts: {}, query: '', searching: false, selected: 0, scroll: 0, editing: undefined, confirming: false, saving: false, error: '', notice: ''};
+export const initialSettingsView: SettingsView = {drafts: {}, query: '', searching: false, selected: 0, scroll: 0, editing: undefined, confirming: false, saving: false, error: '', notice: ''};
 
 /**
  * /settings: data-driven rows grouped on one page, values on the right, a description for the selected row, a search box and sub-pages.
  * Drafts stay in the page until Save; the host receives only the changed values. Keyboard, mouse and the footer buttons all run the same commands.
  */
-export function SettingsPage({items, pages, width, height, y = 0, motion = true, saving = false, error = '', notice = '', sub, theme, onSave, onPreview, onDiscard, onOpenPage, onCloseSub, onSubSave, onSubAction, onPreviewTheme, onToggleThemeBackground, onChooseTheme, onCloseTheme}: {
+export function SettingsPage({items, pages, initial, width, height, y = 0, motion = true, saving = false, error = '', notice = '', sub, theme, onSave, onPreview, onDiscard, onOpenPage, onCloseSub, onSubSave, onSubAction, onPreviewTheme, onToggleThemeBackground, onChooseTheme, onCloseTheme}: {
   items: readonly SettingsItem[]; pages: readonly SettingsPageLink[]; width: number; height: number; /** Screen row of the page's top rule. */ y?: number;
+  /** Optional starting draft. Subsequent changes belong exclusively to this page. */
+  initial?: Pick<SettingsView, 'drafts' | 'confirming'>;
   motion?: boolean; saving?: boolean; error?: string; notice?: string;
   /** The sub-page open over the settings; the settings keep their drafts underneath. */
   sub?: SettingsSubPage | undefined;
@@ -28,13 +30,13 @@ export function SettingsPage({items, pages, width, height, y = 0, motion = true,
   onCloseTheme?(): void;
   onSave(changes: Record<string, DraftValue>): void;
   onPreview?(key: string, value: DraftValue): void;
-  onDiscard(): void;
+  onDiscard(confirmed: boolean): void;
   onOpenPage(id: string): void;
   onCloseSub(): void;
   onSubSave?(tabId: string, items: readonly CommandToggle[], appearance?: StatusbarAppearance): void | Promise<void>;
   onSubAction?(tabId: string, action: string): void;
 }): ReactElement {
-  const view = useRef<SettingsView>(initialView);
+  const view = useRef<SettingsView>(initial ? {...initialSettingsView, ...initial} : initialSettingsView);
   const beforeSearch = useRef({selected: 0, scroll: 0});
   const [, rerender] = useState(0);
   const pointer = usePointer(), hoverColor = useAccent();
@@ -71,7 +73,7 @@ export function SettingsPage({items, pages, width, height, y = 0, motion = true,
     else if (sub) onCloseSub();
     if (view.current.editing !== undefined) commitEdit();
     if (Object.keys(changedDrafts(items, view.current.drafts)).length) update({confirming: true});
-    else onDiscard();
+    else onDiscard(false);
   };
   const run = (command: SettingsCommand): void => {
     if (saving || sub || theme) return;
@@ -132,7 +134,7 @@ export function SettingsPage({items, pages, width, height, y = 0, motion = true,
         if (view.current.query || view.current.searching) {run({kind: 'searchClear'}); return;}
         run({kind: 'close'}); return;
       case 'close': closeSettings(); return;
-      case 'confirm': if (command.yes) onDiscard(); else update({confirming: false}); return;
+      case 'confirm': if (command.yes) onDiscard(true); else update({confirming: false}); return;
     }
   };
 
@@ -178,7 +180,14 @@ export function SettingsPage({items, pages, width, height, y = 0, motion = true,
     if (key.pageUp || key.pageDown) {update({selected: Math.max(0, Math.min(count - 1, state.selected + (key.pageUp ? -1 : 1) * latest.current.listRows))}); return;}
     if (key.home || key.end) {update({selected: key.home ? 0 : Math.max(0, count - 1)}); return;}
     const left = key.leftArrow || letter === 'a';
-    if (left || key.rightArrow || letter === 'd') {run({kind: 'change', index: -1, delta: left ? -1 : 1}); return;}
+    if (left || key.rightArrow || letter === 'd') {
+      const entry = entryAt(-1), item = entry?.item;
+      if (!entry || !item || item.kind === 'text') return;
+      const value = entryValue(entry, state.drafts)!;
+      if (item.kind === 'select' && item.options[item.options.indexOf(String(value)) + (left ? -1 : 1)] === undefined) return;
+      run({kind: 'set', index: state.selected, value: item.kind === 'boolean' ? !left : stepValue(item, value, left ? -1 : 1)});
+      return;
+    }
     if (input === '/') {run({kind: 'search'}); return;}
     const entry = entryAt(-1);
     if (!entry) return;

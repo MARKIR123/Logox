@@ -103,7 +103,7 @@ test('a foreground Shell command reports the files it changed, notes files anoth
     assert.equal(result.isError, false, result.text);
     assert.deepEqual(result.changedFiles, ['art.svg', 'page.html']);
     assert.equal(result.observedOnly, undefined);
-    assert.match(result.text, /^Files changed: art\.svg, page\.html$/m);
+    assert.match(result.text, /^Files changed \(relative to workspace root\): art\.svg, page\.html$/m);
     assert.match(result.text, /Note: art\.svg belongs to Kalon's active assignment "Draw"/);
     assert.deepEqual(tools.shellChangedPaths(['techne-act']), ['art.svg', 'page.html']);
     const quiet = await tools.execute(call('Shell', {command: node("console.log('read only')")}, 'q'), context('techne'));

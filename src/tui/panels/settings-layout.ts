@@ -1,4 +1,4 @@
-import {settingDefinitions} from '../../config/settings-definitions.js';
+import {numberText, settingDefinitions} from '../../config/settings-definitions.js';
 import {uiPreferencesSchema} from '../../config/ui-settings.js';
 import type {SettingsItem, SettingsPageLink} from '../../runtime/command-surface.js';
 import {palette} from '../appearance/theme.js';
@@ -145,7 +145,7 @@ function hintParts(entry: SettingsEntry | undefined, view: SettingsView, dirty: 
   if (entry) {
     parts.push({label: '↑↓ Move', command: {kind: 'move', delta: 1}});
     if (entry.item && entry.item.kind !== 'text') {
-      parts.push({label: entry.item.kind === 'boolean' ? '←→ Toggle' : '←→ Change', command: {kind: 'change', index: -1, delta: 1}});
+      parts.push({label: entry.item.kind === 'boolean' ? '← Off → On' : '←→ Change', command: entry.item.kind === 'boolean' ? {kind: 'toggle', index: -1} : {kind: 'change', index: -1, delta: 1}});
     }
     const action = {open: 'Open', edit: 'Edit', toggle: 'Toggle', change: entry.item?.kind === 'number' ? 'Step' : 'Next'} as const;
     parts.push({label: 'Enter ' + action[enter.kind], command: enter});
@@ -179,7 +179,7 @@ function optionControl(entry: SettingsEntry, view: SettingsView, focused: boolea
     const editing = focused && view.editing !== undefined;
     return {kind: 'text', value: editing ? view.editing! : String(value), editing};
   }
-  return {kind: 'step', value: item.labels?.[String(value)] ?? String(value)};
+  return {kind: 'step', value: typeof value === 'number' ? numberText(value, item) : item.labels?.[String(value)] ?? String(value)};
 }
 
 export function resetValue(entry: SettingsEntry, view: SettingsView): DraftValue | undefined {
@@ -192,7 +192,7 @@ type Inline = Seg & {command?: SettingsCommand};
 function details(entry: SettingsEntry, index: number, view: SettingsView, width: number, accent: string): Inline[][] {
   const item = entry.item, room = Math.min(width - 4, 66);
   const lines: Inline[][] = [];
-  const label = (value: DraftValue) => typeof value === 'boolean' ? (value ? 'On' : 'Off') : item?.labels?.[String(value)] ?? (String(value) || '(none)');
+  const label = (value: DraftValue) => typeof value === 'boolean' ? (value ? 'On' : 'Off') : typeof value === 'number' ? numberText(value, item ?? {}) : item?.labels?.[String(value)] ?? (String(value) || '(none)');
   const paragraph = (text: string) => {
     for (const part of wrapCells(text, room, {trim: true})) lines.push([{text: part, color: palette.muted}]);
   };
@@ -213,7 +213,7 @@ function details(entry: SettingsEntry, index: number, view: SettingsView, width:
     }
     if (used) lines.push(row);
   } else if (item.kind === 'number' && item.min !== undefined && item.max !== undefined) {
-    paragraph('Range ' + item.min + '–' + item.max + ' · step ' + (item.step ?? 1));
+    paragraph('Range ' + item.min + '–' + item.max + (item.unit ? ' ' + item.unit : '') + ' · step ' + (item.step ?? 1));
   } else if (item.kind === 'text' && view.editing === undefined && displayWidth(String(value)) > width - controlColumn(width) - 2) {
     paragraph(String(value));
   }

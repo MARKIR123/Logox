@@ -1,11 +1,15 @@
+import {accentFor} from '../appearance/accent.js';
+import {familyPart} from '../appearance/family.js';
 import {palette} from '../appearance/theme.js';
+import {cabinetTile} from '../retro/cabinet.js';
 import {selectionLook, type RowPointer} from '../appearance/selection.js';
 import {clipEllipsis, clipLine, displayWidth, safeText, wrapCells} from '../terminal/text.js';
 import type {Seg} from './settings-layout.js';
 
 interface GridInput {
   kind: 'skills' | 'tools';
-  items: readonly {title: string; description: string}[];
+  /** `owner`: whose it is, `null` for everyone's; left out where one window owns the whole grid. */
+  items: readonly {title: string; description: string; owner?: string | null | undefined}[];
   width: number;
   height: number;
   selected: number;
@@ -17,7 +21,14 @@ interface GridInput {
 }
 export type GridDirection = 'left' | 'right' | 'up' | 'down' | 'pageUp' | 'pageDown' | 'home' | 'end';
 
-const gap = 2;
+/** One card for a family to draw; `first`: the first one in view of its owner. */
+export interface GridTile {
+  readonly title: string; readonly description: string; readonly owner?: string | null | undefined; readonly first: boolean;
+  readonly selected: boolean; readonly hovered: boolean; readonly windowColor: string; readonly width: number; readonly height: number;
+}
+/** Framed cards stand apart; tiles bring their own gap below, fill the width, and one that is cut off below shows that there is more. */
+const shape = familyPart({gap: 2, between: 1, skills: 5, tools: 4, low: 0, tile: undefined, widest: (columns: number) => columns === 1 ? 76 : 46 * columns + 2 * (columns - 1)},
+  {gap: 1, between: 0, skills: 5, tools: 5, low: 4, tile: cabinetTile, widest: () => Infinity});
 const clamp = (value: number, max: number) => Math.max(0, Math.min(value, max));
 
 function card(input: GridInput, index: number, hovered: boolean, width: number, height: number): Seg[][] {
@@ -45,13 +56,15 @@ function card(input: GridInput, index: number, hovered: boolean, width: number, 
 
 /** Geometry is shared by navigation, painting and hit-testing. Only wrap visible descriptions. */
 export function workbenchGrid(input: GridInput) {
-  const {items, width, height, pointer} = input;
+  const {items, width, height, pointer} = input, {gap, between, low, tile, widest, ...rows} = shape();
   const skills = input.kind === 'skills';
   const columns = Math.max(1, Math.min(5, items.length, Math.floor((width + gap) / ((skills ? 38 : 32) + gap))));
   const totalRows = Math.ceil(items.length / columns);
-  const rowHeight = width < 10 || height < 3 ? 1 : Math.min(height, skills ? 5 : 4);
-  const stride = rowHeight + 1;
-  const visibleRows = Math.min(totalRows, Math.floor((Math.max(0, height) + 1) / stride));
+  // Two low bands show more of the cabinet than one tall one over an empty floor.
+  const usual = totalRows > 1 && low && height < 2 * rows[input.kind] && height >= 2 * low ? low : rows[input.kind];
+  const rowHeight = width < 10 || height < 3 ? 1 : Math.min(height, usual);
+  const stride = rowHeight + between;
+  const visibleRows = Math.min(totalRows, Math.floor((Math.max(0, height) + between) / stride));
   function focus(index: number, start: number) {
     const selected = clamp(index, items.length - 1);
     const row = Math.floor(selected / columns);
@@ -75,24 +88,30 @@ export function workbenchGrid(input: GridInput) {
     }
   }
   // Distribute remainder cells across columns, including when the final row is incomplete.
-  const span = Math.min(width, columns === 1 ? 76 : 46 * columns + gap * (columns - 1));
+  const span = Math.min(width, widest(columns));
   const edge = (column: number) => Math.floor(column * (span + gap) / columns);
+  const spare = tile && offset + visibleRows < totalRows ? height - visibleRows * stride : 0, cut = spare > 1 ? spare : 0;
+  const painted = Math.max(0, visibleRows * stride - between + cut);
   function hit(x: number, y: number) {
-    if (x < 0 || x >= span || y < 0 || y >= visibleRows * stride || y % stride === rowHeight) return undefined;
+    if (x < 0 || x >= span || y < 0 || y >= painted || y % stride === rowHeight) return undefined;
     const col = Math.ceil((x + 1) * columns / (span + gap)) - 1;
     const index = (offset + Math.floor(y / stride)) * columns + col;
     return x < edge(col + 1) - gap && index < items.length ? index : undefined;
   }
   const hovered = pointer && hit(pointer.x, pointer.y);
-  const lines: Seg[][] = Array.from({length: Math.max(0, visibleRows * stride - 1)}, () => []);
-  for (let i = 0; i < visibleRows * columns; i++) {
+  const mixed = items.some(item => item.owner !== items[0]!.owner);
+  const lines: Seg[][] = Array.from({length: painted}, () => []);
+  for (let i = 0; i < (visibleRows + Number(cut > 0)) * columns; i++) {
     const index = offset * columns + i;
     if (index >= items.length) break;
     const col = i % columns;
-    const cells = card({...input, selected}, index, hovered === index, edge(col + 1) - edge(col) - gap, rowHeight);
+    const item = items[index]!, across = edge(col + 1) - edge(col) - gap;
+    const cells = tile ? tile({...item, first: mixed && (!i || items[index - 1]!.owner !== item.owner), selected: !input.dimmed && index === selected, hovered: hovered === index,
+      windowColor: accentFor(input.windowColor), width: across, height: rowHeight}) : card({...input, selected}, index, hovered === index, across, rowHeight);
     cells.forEach((segments, j) => {
-      const line = lines[Math.floor(i / columns) * stride + j]!;
-      if (col) line.push({text: ' '.repeat(gap), color: palette.fg});
+      const line = lines[Math.floor(i / columns) * stride + j];
+      if (!line) return;
+      if (col && gap) line.push({text: ' '.repeat(gap), color: palette.fg});
       line.push(...segments);
     });
   }

@@ -3,7 +3,7 @@ import {readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {loadTerminalExtensions} from './terminal-extensions.js';
 import {enableCompileCache} from 'node:module';
-import {guardTerminalHandoff, readBuild, receiveTarget, replaceTerminal, runTerminal, type ResumeTarget} from './terminal-launch.js';
+import {guardTerminalHandoff, leaveTerminal, readBuild, receiveTarget, replaceTerminal, runTerminal, type ResumeTarget} from './terminal-launch.js';
 import {parseArgs} from 'node:util';
 import {setUiNodeEnv} from './project-env.js';
 import {HEADLESS_HELP, isHeadlessArgv} from './headless-cli.js';
@@ -167,11 +167,12 @@ async function main(): Promise<void> {
   const {createElement} = React; // the CommonJS default export: a bundled dynamic import exposes no named exports
   // A further interrupt during shutdown cannot await the same stuck runtime.close().
   const onForceExit = () => {
-    try {instance.unmount();} finally {process.exit(130);}
+    try {instance.unmount();} finally {leaveTerminal(); process.exit(130);}
   };
   const instance = renderTerminal(demo ? createElement(App, {projectRoot: process.cwd(), store: demo.store, sessionId: values.session ?? 'demo', demoScene: true, scenario: demo.scenario,
     onSubmit: demo.submit, onDraft: demo.noteDraft, onCancel: demo.cancel, onClose: demo.close, registerInterrupt, onForceExit}) : createElement(ApplicationStage, {application: terminal!, registerInterrupt, onForceExit}), {
     ...(interactive && process.platform === 'win32' ? {handoff: {incoming: !!prior, outgoing: () => !!next}} : {}),
+    motion: () => application?.statusbar.getSnapshot().motion !== false,
     alternateScreen: true, incrementalRendering: true, maxFps: 60, exitOnCtrlC: false,
     // Shift+Enter needs a terminal that reports modifiers on Enter: the kitty protocol where the terminal answers its query, win32 input records on Windows (`useTerminalInput`).
     ...(win32InputModeWanted() ? {} : {kittyKeyboard: {mode: 'auto' as const, flags: ['disambiguateEscapeCodes' as const]}}),
@@ -182,13 +183,14 @@ async function main(): Promise<void> {
   process.on('SIGINT', interrupt);
   // Leaves the alternate screen before reporting, so a fatal error or a silently drained event loop is visible instead of vanishing with the UI.
   let finished = false;
-  const fatal = (reason: string) => () => {
+  const fatal = (reason: string, leaving = false) => () => {
     try {instance.unmount();} catch {/* the screen is being torn down anyway */}
+    if (leaving) leaveTerminal();
     process.stderr.write(`[Logox] ${reason}
 `); process.exitCode = 1;
   };
   const onBeforeExit = () => {if (!finished) fatal('Terminal input ended unexpectedly; exiting.')();};
-  const onUncaught = (error: unknown) => {fatal(`Fatal error: ${error instanceof Error ? error.stack ?? error.message : String(error)}`)(); process.exit(1);};
+  const onUncaught = (error: unknown) => {fatal(`Fatal error: ${error instanceof Error ? error.stack ?? error.message : String(error)}`, true)(); process.exit(1);};
   process.once('beforeExit', onBeforeExit);
   process.on('uncaughtException', onUncaught);
   process.on('unhandledRejection', onUncaught);

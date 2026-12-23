@@ -6,6 +6,8 @@ import type {ScriptData} from './ScriptTool/contracts.js';
 export const pathArg = z.string().trim().min(1);
 
 export interface ToolResult {
+  /** Local edition only. Does not enter model messages or the JS guest. */
+  toolRevision?: string;
   /** The whole invocation was withheld before dispatch, not just its follow-up. */
   unexecuted?: true;
   facts?: import('./facts.js').ToolFacts;

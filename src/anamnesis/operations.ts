@@ -3,6 +3,7 @@
  * The answer is data, not authority: invalid operations, secrets and deletions of records that do not exist are dropped.
  */
 import {z} from 'zod';
+import type {LearningSource} from '../store/asset-history.js';
 import {normalizeForHash} from '../config/project-data.js';
 import {MemoryConflictError, fileRevision, memoryNameSchema, memoryRecordSchema, memoryScopeSchema, memoryTypeSchema, type MemoryScope, type MemorySnapshot, type MemoryStore, type MemoryType} from './memory.js';
 
@@ -79,10 +80,10 @@ export function validOperations(raw: readonly unknown[]): DreamOperation[] {
  * answer names `user`; updating or deleting an existing record keeps working in whichever scope it already lives.
  */
 export async function applyOperations(store: MemoryStore, raw: readonly unknown[], signal: AbortSignal | undefined, meta: {
-  readonly learnedBy?: string; readonly today?: string; readonly snapshot: MemorySnapshot; readonly writtenPaths?: Iterable<string>;
+  readonly source?: LearningSource; readonly learnedBy?: string; readonly today?: string; readonly snapshot: MemorySnapshot; readonly writtenPaths?: Iterable<string>;
   readonly retry?: ReadonlyMap<string, string | null> | undefined;
 }): Promise<DreamResult> {
-  const guard = {snapshot: meta.snapshot, written: new Set(Array.from(meta.writtenPaths ?? [], normalizeForHash))};
+  const guard = {source: meta.source, snapshot: meta.snapshot, written: new Set(Array.from(meta.writtenPaths ?? [], normalizeForHash))};
   const find = (name: string, scope: MemoryScope) => meta.snapshot.records.find(r => r.name === name && r.scope === scope);
   const exists = (name: string, scope: MemoryScope) => Boolean(find(name, scope));
   const operations = validOperations(raw);
@@ -107,6 +108,8 @@ export async function applyOperations(store: MemoryStore, raw: readonly unknown[
         scope = inUser && (operation.scope === 'user' || (!operation.scope && !inProject)) ? 'user' : 'project';
       }
       if (!allowed(scope, operation)) continue;
+      if (meta.source && [meta.source.sessionId, meta.source.activityId].some(id => id && id.length >= 8 &&
+          [operation.name, operation.description, operation.content].some(value => value.includes(id)))) continue;
       const was = find(operation.name, scope);
       if (was && was.type === operation.type && was.description === operation.description.trim() && was.content === operation.content.trim()) continue;
       const draft = {name: operation.name, description: operation.description, type: operation.type, content: operation.content,

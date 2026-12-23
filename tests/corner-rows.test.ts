@@ -161,7 +161,7 @@ test('SendMessage: inside the sender\'s card in the Director timeline the same r
   director.start(id); director.finish(id, 'completed', 'SendMessage\nok');
   f.call('techne', 'SendMessage', {to: 'logox', type: 'reply', message: 'All green.'});
   const lines = texts(f.view('logox', {[id]: true}));
-  assert.ok(lines.some(text => /⎿ ⊞ Techne · reply/.test(text)));
+  assert.ok(lines.some(text => /⎿ ⬡ Techne · reply/.test(text)));
 });
 
 test('SendMessage: in the Director timeline an actor-to-actor ask keeps its reply underneath, never repeated as a chat block', () => {

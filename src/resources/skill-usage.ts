@@ -1,10 +1,11 @@
-import {mkdir, readFile, realpath} from 'node:fs/promises';
+import {mkdir, realpath} from 'node:fs/promises';
 import {basename, dirname, join, resolve, relative, isAbsolute} from 'node:path';
 import {z} from 'zod';
 import {StateFile} from '../config/model-preferences.js';
 import {skillRevision} from './skill-provenance.js';
 import type {SkillResource} from './manager.js';
-import {forbiddenPath, metadata} from './skill-archive.js';
+import {describeSkill, forbiddenPath} from './skill-archive.js';
+import {insideSkillPackage, isSkillEntry, readSkillPackage, type SkillPackage} from './skill-package.js';
 
 const entrySchema = z.strictObject({count: z.number().int().nonnegative(), lastUsedAt: z.number().nonnegative(), lastUsedDay: z.string()});
 /**
@@ -33,7 +34,7 @@ export interface SkillUsageOptions {
   readonly cwd: string;
   /** The project data folder (`projectDataDir()`): project skill counts live here, never in the project. */
   readonly dataDir: string;
-  readonly resources: {skillAt(path: string): SkillResource | undefined};
+  readonly resources: {skillAt(path: string): SkillResource | undefined; onSkillScanned?: (skill: SkillResource, pkg: SkillPackage) => Promise<void>};
   readonly now?: () => number;
   /** Receives a failed write; the tool call never sees it. */
   readonly onError?: (error: unknown) => void;
@@ -103,31 +104,45 @@ export class SkillUsage {
   read(path: string, context: SkillReadContext, evidence: string | Buffer = 'unknown', loaded?: SkillResource,
     complete = loaded !== undefined && typeof evidence === 'string'): void {
     // Skill and method loads supply the resolved resource and digest. Read supplies bytes and the actual page extent.
-    const task: Promise<void> = this.count(path, context, evidence, complete, loaded ?? this.options.resources.skillAt(path)).catch(error => this.fail(error)).then(() => {this.counting.delete(task);});
+    const task: Promise<void> = this.count(path, context, evidence, complete, loaded).catch(error => this.fail(error)).then(() => {this.counting.delete(task);});
     this.counting.add(task);
   }
-  private async resolveSkill(path: string, dirs: {user: string; project: string}, evidence: string | Buffer, loaded?: SkillResource): Promise<{name: string; source: Source} | undefined> {
-    if (loaded) return {name: loaded.name, source: sourceOf(loaded, dirs)};
-    // Tools pass the canonical path and actual bytes; never reopen a changed file for those reads.
+  private async resolveSkill(path: string, dirs: {user: string; project: string}, evidence: string | Buffer, loaded?: SkillResource) {
+    if (loaded && typeof evidence === 'string') return {name: loaded.name, source: sourceOf(loaded, dirs), revision: evidence};
     const at = Buffer.isBuffer(evidence) ? path : await realpath(path).catch(() => resolve(path));
-    const scope: SkillScope | undefined = !inside(dirs.user, at) && inside(dirs.project, at) ? 'project' : inside(dirs.user, at) ? 'user' : undefined;
-    if (!scope) return undefined;
-    const segments = relative(dirs[scope], at).split(/[\\/]/);
-    if (segments.some(part => part.startsWith('.') || forbiddenPath(part))) return undefined;
     const file = basename(at);
-    if (!file.toLowerCase().endsWith('.md') || file.toLowerCase() === 'agent.md') return undefined;
-    let raw: string;
-    try {raw = Buffer.isBuffer(evidence) ? evidence.toString('utf8') : await readFile(at, 'utf8');} catch {return undefined;}
-    const meta = metadata(raw);
-    const rawName = meta.fields.name || (file.toLowerCase() === 'skill.md' ? basename(dirname(at)) : file.slice(0, -3));
-    const name = rawName.toLowerCase();
-    return /^[a-z0-9][a-z0-9_-]{0,63}$/.test(name) ? {name, source: scope} : undefined;
+    if (!file.toLowerCase().endsWith('.md') || file.toLowerCase() === 'agent.md') return;
+    const known = loaded ?? this.options.resources.skillAt(at);
+    const source = known ? sourceOf(known, dirs) : inside(dirs.user, at) ? 'user' : inside(dirs.project, at) ? 'project' : undefined;
+    const root = known?.root ?? (source && source !== 'built-in' ? dirs[source] : undefined);
+    if (!source || !root || !inside(root, at)) return;
+    const segments = relative(root, at).split(/[\\/]/);
+    if (segments.some(part => part.startsWith('.') || forbiddenPath(part)) || await insideSkillPackage(at, root)) return;
+    if (known && typeof evidence === 'string') return {name: known.name, source, revision: evidence};
+    let pkg: SkillPackage;
+    if (Buffer.isBuffer(evidence) && !isSkillEntry(at)) {
+      if (evidence.length > 65536) return;
+      const revision = skillRevision(evidence);
+      pkg = {entry: evidence, files: [{path: file, bytes: evidence}], revision, entryRevision: revision};
+    } else {
+      pkg = await readSkillPackage(at, root);
+      // The observer is asynchronous. Never pair a later entry with a Read of earlier bytes.
+      if (Buffer.isBuffer(evidence) && !pkg.entry.equals(evidence)) return;
+    }
+    const text = new TextDecoder('utf8', {fatal: true}).decode(pkg.entry).trim();
+    if (!text) return;
+    const item = describeSkill(root, at, {path: at, text});
+    const revision = typeof evidence === 'string' ? evidence : pkg.revision;
+    if (Buffer.isBuffer(evidence) && this.options.resources.onSkillScanned) {
+      try {await this.options.resources.onSkillScanned({...item, root, source, revision, entryRevision: pkg.entryRevision}, pkg);}
+      catch (error) {this.fail(error);}
+    }
+    return {name: item.name, source, revision};
   }
   private async count(path: string, context: SkillReadContext, evidence: string | Buffer, complete: boolean, loaded?: SkillResource): Promise<void> {
     const skill = await this.resolveSkill(path, await this.scopes(), evidence, loaded);
     if (!skill) return;
-    const {name, source} = skill;
-    const revision = typeof evidence === 'string' ? evidence : skillRevision(evidence);
+    const {name, source, revision} = skill;
     const id = JSON.stringify([context.sessionId, context.activityId, context.actorId, source, name]);
     const delivered = complete && source === 'project' && revision !== 'unknown';
     const key = id + revision + (delivered ? ':complete' : '');

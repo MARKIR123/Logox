@@ -44,7 +44,7 @@ test('tool-owned titles retain intention and relevant arguments', async () => {
   const title = (name: string, args: unknown) => getToolUI(name).title({id: 'x', name, arguments: JSON.stringify(args)});
   assert.equal(title('Read', {path: 'src/app.ts', description: 'Inspect source'}), 'Read · Inspect source (src/app.ts)');
   assert.equal(title('Shell', {command: 'npm test'}), 'Shell npm test');
-  assert.equal(title('SendMessage', {to: 'techne', summary: 'Check cancellation'}), 'Inform → ⊞ Techne · Check cancellation');
+  assert.equal(title('SendMessage', {to: 'techne', summary: 'Check cancellation'}), 'Inform → ⬡ Techne · Check cancellation');
   assert.equal(title('Actor', {actor: 'techne', description: 'Fix cleanup'}), 'Actor · Fix cleanup (techne)');
   assert.equal(title('Actor', {tasks: [{ownerId: 'kalon', goal: 'Polish skyline'}]}), 'Actor · kalon (Polish skyline)');
   assert.equal(title('Grep', {pattern: 'needle', path: 'src'}), 'Grep needle');

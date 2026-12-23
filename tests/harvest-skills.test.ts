@@ -24,6 +24,10 @@ const create = (extra: Record<string, unknown> = {}) => ({op: 'create', actor: '
   body: '1. Run `npx vitest run <file>`.\n2. Read the first failure only.', category_description: 'How to run and read test suites', ...extra});
 
 interface Env {root: string; home: string; cwd: string; user: string; project: string; builtin: string; store: SkillStore; close(): Promise<void>}
+async function reviewed(store: SkillStore, raw: unknown[], actor: string, sessionId?: string) {
+  return store.apply(raw, actor, sessionId, await store.reviewFor(actor));
+}
+
 async function env(): Promise<Env> {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'logox-skills-')));
   const home = join(root, 'home'), cwd = join(root, 'project');
@@ -44,15 +48,15 @@ test('a created skill always lands in the project root (even if an older answer 
     const change = result.changes[0]!;
     assert.equal(change.kind, 'created');
     assert.equal(change.scope, 'project');
-    const path = join(e.project, 'techne', 'test-running', 'run-vitest-fast.md');
+    const path = join(e.project, 'techne', 'test-running', 'run-vitest-fast', 'SKILL.md');
     assert.equal(change.path, path);
-    await assert.rejects(stat(join(e.user, 'techne', 'test-running', 'run-vitest-fast.md')), 'never written directly to user root');
+    await assert.rejects(stat(join(e.user, 'techne', 'test-running', 'run-vitest-fast', 'SKILL.md')), 'never written directly to user root');
     const text = await readFile(path, 'utf8');
-    assert.deepEqual(frontmatter(text), {name: 'run-vitest-fast', description: 'Run one vitest file quickly', origin: 'learned', learned_at: '2026-11-27', learned_by: 'techne', learned_session: 'sess-1'});
+    assert.deepEqual(frontmatter(text), {name: 'run-vitest-fast', description: 'Run one vitest file quickly', metadata: {'logox-origin': 'learned', 'logox-learned-at': '2026-11-27', 'logox-learned-by': 'techne'}});
     assert.ok(text.endsWith('---\n\nStep one.\nStep two.\n'), text);
     assert.ok(!text.includes('evil') && !text.includes('actors'), 'the body\'s own frontmatter never survives');
     assert.match(skillsDetail(result), /Learned skills\n• run-vitest-fast \(created, project techne\/test-running\)\nThey appear in prompts after \/reload or the next start\./);
-    assert.match(skillsPage(result.changes), /## Created · techne\/test-running\/run-vitest-fast \(project, new category\)\n\n.*run-vitest-fast\.md\n\n> ---\n> name: run-vitest-fast/);
+    assert.match(skillsPage(result.changes), /## Created · techne\/test-running\/run-vitest-fast \(project, new category\)\n\n.*run-vitest-fast[\\/]SKILL\.md\n\n> ---\n> name: run-vitest-fast/);
   } finally {await e.close();}
 });
 
@@ -62,8 +66,8 @@ test('public and every built-in actor id are accepted in project root; any other
     const result = await e.store.apply([create({actor: 'public', category: 'git-hygiene', category_description: 'Commit and branch habits', name: 'tidy-commits'}),
       create({actor: 'someone-else', name: 'x-skill'})], 'logox');
     assert.equal(result.changes.length, 1);
-    assert.equal(result.changes[0]!.path, join(e.project, 'public', 'git-hygiene', 'tidy-commits.md'));
-    assert.equal(frontmatter(await readFile(result.changes[0]!.path, 'utf8'))['learned_by'], 'logox');
+    assert.equal(result.changes[0]!.path, join(e.project, 'public', 'git-hygiene', 'tidy-commits', 'SKILL.md'));
+    assert.equal((frontmatter(await readFile(result.changes[0]!.path, 'utf8')).metadata as Record<string, string>)['logox-learned-by'], 'logox');
     assert.equal(result.refused.length, 1, 'an unknown actor is invalid');
   } finally {await e.close();}
 });
@@ -115,11 +119,12 @@ test('patch applies only to learned skills across both project and user scopes, 
     await mkdir(join(e.user, 'techne', 'handmade'), {recursive: true});
     await writeFile(join(e.user, 'techne', 'handmade', 'by-hand.md'), '---\nname: by-hand\ndescription: Written by a person\n---\n\nPlain text.\n');
     await mkdir(join(e.user, 'techne', 'test-running'), {recursive: true});
-    const userLearned = join(e.user, 'techne', 'test-running', 'user-learned.md');
-    await writeFile(userLearned, '---\nname: user-learned\ndescription: Already promoted\norigin: learned\nlearned_at: 2026-11-20\nlearned_by: techne\n---\n\nOld user step.\n');
-    const path = join(e.project, 'techne', 'test-running', 'run-vitest-fast.md');
+    const userLearned = join(e.user, 'techne', 'test-running', 'user-learned', 'SKILL.md');
+    await mkdir(join(userLearned, '..'), {recursive: true});
+    await writeFile(userLearned, '---\nname: user-learned\ndescription: Already promoted\nmetadata: {logox-origin: learned}\n---\n\nOld user step.\n');
+    const path = join(e.project, 'techne', 'test-running', 'run-vitest-fast', 'SKILL.md');
     const before = frontmatter(await readFile(path, 'utf8'));
-    const ok = await e.store.apply([{op: 'patch', name: 'run-vitest-fast', old: 'Finish with the report.', new: 'Finish with a one-line report.'}], 'techne', 'sess-1');
+    const ok = await reviewed(e.store, [{op: 'patch', name: 'run-vitest-fast', old: 'Finish with the report.', new: 'Finish with a one-line report.'}], 'techne', 'sess-1');
     assert.deepEqual(ok.refused, []);
     const patched = ok.changes[0]!;
     assert.equal(patched.kind, 'patched');
@@ -128,20 +133,20 @@ test('patch applies only to learned skills across both project and user scopes, 
     assert.ok(text.includes('Finish with a one-line report.') && !text.includes('Finish with the report.'));
     assert.deepEqual(frontmatter(text), before, 'the frontmatter is untouched');
     // User-scoped learned skills remain patchable.
-    const userOk = await e.store.apply([{op: 'patch', name: 'user-learned', old: 'Old user step.', new: 'New user step.'}], 'techne', 'sess-1');
+    const userOk = await reviewed(e.store, [{op: 'patch', name: 'user-learned', old: 'Old user step.', new: 'New user step.'}], 'techne', 'sess-1');
     assert.deepEqual(userOk.refused, []);
     assert.equal(userOk.changes[0]!.scope, 'user');
     assert.ok((await readFile(userLearned, 'utf8')).includes('New user step.'));
-    const twice = await e.store.apply([{op: 'patch', name: 'run-vitest-fast', old: 'Run it', new: 'Go'}], 'techne');
+    const twice = await reviewed(e.store, [{op: 'patch', name: 'run-vitest-fast', old: 'Run it', new: 'Go'}], 'techne');
     assert.match(twice.refused[0]!, /occurs 2 times; it must occur exactly once/);
-    const none = await e.store.apply([{op: 'patch', name: 'run-vitest-fast', old: 'absent text', new: 'x'}], 'techne');
+    const none = await reviewed(e.store, [{op: 'patch', name: 'run-vitest-fast', old: 'absent text', new: 'x'}], 'techne');
     assert.match(none.refused[0]!, /occurs 0 times/);
-    const manual = await e.store.apply([{op: 'patch', name: 'by-hand', old: 'Plain', new: 'Fancy'}], 'techne');
-    assert.match(manual.refused[0]!, /only skills that were learned can be patched/);
+    const manual = await reviewed(e.store, [{op: 'patch', name: 'by-hand', old: 'Plain', new: 'Fancy'}], 'techne');
+    assert.match(manual.refused[0]!, /not listed/);
     assert.ok((await readFile(join(e.user, 'techne', 'handmade', 'by-hand.md'), 'utf8')).includes('Plain text.'));
-    const builtin = await e.store.apply([{op: 'patch', name: 'tdd', old: 'Steps', new: 'Other'}], 'techne');
-    assert.match(builtin.refused[0]!, /no such skill to patch/);
-    const huge = await e.store.apply([{op: 'patch', name: 'run-vitest-fast', old: 'Go on', new: 'x'.repeat(100)}], 'techne');
+    const builtin = await reviewed(e.store, [{op: 'patch', name: 'tdd', old: 'Steps', new: 'Other'}], 'techne');
+    assert.match(builtin.refused[0]!, /not listed/);
+    const huge = await reviewed(e.store, [{op: 'patch', name: 'run-vitest-fast', old: 'Go on', new: 'x'.repeat(100)}], 'techne');
     assert.equal(huge.changes.length, 0);
   } finally {await e.close();}
 });
@@ -188,7 +193,7 @@ test('promotion requires a complete read of this project revision in a different
     tools.onSkillRead = (path, context, evidence, skill, complete) => usage.read(path, context, evidence, skill, complete);
     tools.skills = {visible: actorId => resources.skillsFor({actorId}), uses: skills => usage.entriesFor(skills)};
     const store = new SkillStore(
-      {user: e.user, project: e.project, builtin: e.builtin, cwd: e.cwd},
+      {user: e.user, project: e.project, builtin: e.builtin, cwd: e.cwd, dataDir: join(e.root, 'state')},
       () => '2026-11-27',
       {projectDeliveries: (name, revision) => usage.projectDeliveries(name, revision), recordSession: (name, sessionId) => usage.recordSession('project', name, sessionId)},
     );
@@ -199,7 +204,7 @@ test('promotion requires a complete read of this project revision in a different
     // 1. Created in sess-1: refused to promote with no reuse evidence.
     const created = await store.apply([create()], 'techne', 'sess-1');
     assert.equal(created.changes.length, 1);
-    const noEvidence = await store.apply([{op: 'promote', name: 'run-vitest-fast'}], 'techne', 'sess-1');
+    const noEvidence = await reviewed(store, [{op: 'promote', name: 'run-vitest-fast'}], 'techne', 'sess-1');
     assert.deepEqual(noEvidence.changes, []);
     assert.match(noEvidence.refused[0]!, /not eligible to promote yet/);
     assert.match(skillsDetail(noEvidence), /Skill changes refused\n• run-vitest-fast: not eligible to promote yet/);
@@ -210,7 +215,7 @@ test('promotion requires a complete read of this project revision in a different
     assert.equal(sameSessionLoad.isError, false);
     await usage.idle();
     assert.ok(!(await store.describeFor('techne')).includes('eligible to promote'));
-    const sameSessionPromote = await store.apply([{op: 'promote', name: 'run-vitest-fast'}], 'techne', 'sess-1');
+    const sameSessionPromote = await reviewed(store, [{op: 'promote', name: 'run-vitest-fast'}], 'techne', 'sess-1');
     assert.deepEqual(sameSessionPromote.changes, []);
     assert.match(sameSessionPromote.refused[0]!, /not eligible to promote yet/);
 
@@ -219,14 +224,14 @@ test('promotion requires a complete read of this project revision in a different
     assert.equal(laterLoad.isError, false);
     await usage.idle();
     assert.match(await store.describeFor('techne'), /- run-vitest-fast \(project, techne\/test-running, eligible to promote\):/);
-    const promoted = await store.apply([{op: 'promote', name: 'run-vitest-fast'}], 'techne', 'sess-2');
+    const promoted = await reviewed(store, [{op: 'promote', name: 'run-vitest-fast'}], 'techne', 'sess-2');
     assert.deepEqual(promoted.refused, []);
     assert.equal(promoted.changes.length, 1);
     const change = promoted.changes[0]!;
     assert.equal(change.kind, 'promoted');
     assert.equal(change.scope, 'user');
-    assert.equal(change.path, join(e.user, 'techne', 'test-running', 'run-vitest-fast.md'));
-    await assert.rejects(stat(join(e.project, 'techne', 'test-running', 'run-vitest-fast.md')), 'project copy removed after promotion');
+    assert.equal(change.path, join(e.user, 'techne', 'test-running', 'run-vitest-fast', 'SKILL.md'));
+    await assert.rejects(stat(join(e.project, 'techne', 'test-running', 'run-vitest-fast', 'SKILL.md')), 'project copy removed after promotion');
     assert.ok((await readFile(change.path, 'utf8')).includes('npx vitest run <file>'));
     assert.deepEqual(frontmatter(await readFile(join(e.user, 'techne', 'agent.md'), 'utf8'))['categories'], {'test-running': 'How to run and read test suites'});
     assert.match(skillsDetail(promoted), /• run-vitest-fast \(promoted, user techne\/test-running\)/);
@@ -234,13 +239,13 @@ test('promotion requires a complete read of this project revision in a different
 
     // 4. A patch remains a recorded session, but cannot qualify its own new output.
     await store.apply([create({name: 'triage-flakes', category: 'engineering', category_description: undefined, body: 'Re-run one test in isolation first.'})], 'techne', 'sess-1');
-    await store.apply([{op: 'patch', name: 'triage-flakes', old: 'Re-run one test', new: 'Re-run the failing test'}], 'techne', 'sess-1');
-    assert.equal((await store.apply([{op: 'promote', name: 'triage-flakes'}], 'techne', 'sess-1')).changes.length, 0, 'same-session patch is not reuse');
-    const patchAndPromote = await store.apply([
+    await reviewed(store, [{op: 'patch', name: 'triage-flakes', old: 'Re-run one test', new: 'Re-run the failing test'}], 'techne', 'sess-1');
+    assert.equal((await reviewed(store, [{op: 'promote', name: 'triage-flakes'}], 'techne', 'sess-1')).changes.length, 0, 'same-session patch is not reuse');
+    const patchAndPromote = await reviewed(store, [
       {op: 'patch', name: 'triage-flakes', old: 'in isolation first.', new: 'alone before blaming concurrency.'},
       {op: 'promote', name: 'triage-flakes'},
     ], 'techne', 'sess-2');
-    assert.match(patchAndPromote.refused[0]!, /not eligible/);
+    assert.match(patchAndPromote.refused[0]!, /not eligible|changed since review/);
     assert.deepEqual(patchAndPromote.changes.map(item => item.kind), ['patched']);
     assert.deepEqual(await usage.sessionsFor('project', 'triage-flakes'), ['sess-1', 'sess-2']);
 
@@ -249,7 +254,7 @@ test('promotion requires a complete read of this project revision in a different
     const readTools = new Tools(e.cwd, undefined, new PermissionEngine(e.cwd, 'creative'), {home: e.home, dataDir});
     readTools.onSkillRead = tools.onSkillRead;
     const read = async (name: string, limit?: number) => {
-      const file_path = join(e.project, 'techne', 'engineering', name + '.md');
+      const file_path = join(e.project, 'techne', 'engineering', name, 'SKILL.md');
       const result = await readTools.execute({id: 'r1', name: 'Read', arguments: JSON.stringify({file_path, limit})}, ctx('sess-2', 'act-r1'));
       assert.equal(result.isError, false);
       return result.text;
@@ -257,18 +262,18 @@ test('promotion requires a complete read of this project revision in a different
     const eligible = async () => (await store.describeFor('techne')).includes('read-reused (project, techne/engineering, eligible to promote)');
     assert.match(await read('read-reused', 1), /^1: ---/);
     assert.equal(await eligible(), false, 'only saw the header');
-    assert.equal((await store.apply([{op: 'promote', name: 'read-reused'}], 'techne', 'sess-2')).changes.length, 0);
+    assert.equal((await reviewed(store, [{op: 'promote', name: 'read-reused'}], 'techne', 'sess-2')).changes.length, 0);
     await read('read-reused');
     assert.equal(await eligible(), true, 'a complete read upgrades the same activation');
-    await store.apply([{op: 'patch', name: 'read-reused', old: 'Check the diff', new: 'Review the diff'}], 'techne', 'sess-1');
+    await reviewed(store, [{op: 'patch', name: 'read-reused', old: 'Check the diff', new: 'Review the diff'}], 'techne', 'sess-1');
     await read('read-reused', 1);
     assert.equal(await eligible(), false, 'a complete older read and a newer header are not a complete current read');
-    assert.equal((await store.apply([{op: 'promote', name: 'read-reused'}], 'techne', 'sess-2')).changes.length, 0);
+    assert.equal((await reviewed(store, [{op: 'promote', name: 'read-reused'}], 'techne', 'sess-2')).changes.length, 0);
     assert.match(await read('read-reused'), /Review the diff/);
     await usage.idle();
     assert.equal((await usage.usage()).project['read-reused']?.count, 1);
     assert.deepEqual(await usage.sessionsFor('project', 'read-reused'), ['sess-2', 'sess-1']);
-    const promotedByRead = await store.apply([{op: 'promote', name: 'read-reused'}], 'techne', 'sess-2');
+    const promotedByRead = await reviewed(store, [{op: 'promote', name: 'read-reused'}], 'techne', 'sess-2');
     assert.deepEqual(promotedByRead.refused, []);
     assert.equal(promotedByRead.changes[0]?.kind, 'promoted');
 
@@ -279,27 +284,27 @@ test('promotion requires a complete read of this project revision in a different
     await read('repo-coupled');
     await read('cwd-file-coupled');
     assert.ok(!(await store.describeFor('techne')).includes('repo-coupled (project, techne/engineering, eligible to promote)'));
-    const blocked1 = await store.apply([{op: 'promote', name: 'repo-coupled'}], 'techne', 'sess-2');
+    const blocked1 = await reviewed(store, [{op: 'promote', name: 'repo-coupled'}], 'techne', 'sess-2');
     assert.deepEqual(blocked1.changes, []);
     assert.match(blocked1.refused[0]!, /cannot promote because the body names a project path \(src\/anamnesis\/skills\.ts\)/);
-    const blocked2 = await store.apply([{op: 'promote', name: 'cwd-file-coupled'}], 'techne', 'sess-2');
+    const blocked2 = await reviewed(store, [{op: 'promote', name: 'cwd-file-coupled'}], 'techne', 'sess-2');
     assert.deepEqual(blocked2.changes, []);
     assert.match(blocked2.refused[0]!, /cannot promote because the body names a project path \(pelican-bike\.html\)/);
   } finally {await e.close();}
 });
 
-test('a new date alone cannot turn one full delivery into a second session', async () => {
+test('missing creation evidence blocks promotion even after multiple deliveries', async () => {
   const e = await env();
   try {
     const deliveries = ['only'];
     const store = new SkillStore(e, () => '2026-11-28', {projectDeliveries: async () => deliveries});
     const created = await e.store.apply([create()], 'techne', '');
     assert.equal(created.changes.length, 1);
-    const promote = () => store.apply([{op: 'promote', name: 'run-vitest-fast'}], 'techne', 'only');
+    const promote = () => reviewed(store, [{op: 'promote', name: 'run-vitest-fast'}], 'techne', 'only');
     assert.doesNotMatch(await store.describeFor('techne'), /eligible to promote/);
     assert.equal((await promote()).changes.length, 0);
     deliveries.push('another');
-    assert.equal((await promote()).changes[0]?.kind, 'promoted');
+    assert.equal((await promote()).changes.length, 0);
   } finally {await e.close();}
 });
 
@@ -431,6 +436,30 @@ test('a companion harvest has no recap, moves only its own dream mark, charges i
     assert.deepEqual(await r.runner.harvestParts({recap: true, memory: true}, 'techne'), {recap: false, memory: false, skills: false});
   } finally {await r.close();}
 });
+
+for (const trial of ['unchanged', 'changed', 'unlisted'] as const) {
+  test('the harvest runner applies patches only to the listed revision: ' + trial, async () => {
+    const r = await runnerRig();
+    try {
+      const actor = trial === 'unlisted' ? 'kalon' : 'techne';
+      const created = await r.skills.apply([create({actor, body: 'Local runs only.\nRead one failure.'})], actor, 'first');
+      const path = created.changes[0]!.path;
+      await r.journal.append(human('techne', 'Check failures'));
+      r.answers.set('techne', '<memory>[]</memory><skills>' + JSON.stringify([{op: 'patch', name: 'run-vitest-fast', old: 'Read one failure.', new: 'Read every failure.'}]) + '</skills>');
+      const run = r.runner.run(r.context(r.source('techne', {recap: false, memory: true, skills: true})));
+      await waitGate(r, 'techne');
+      const listed = r.requests[0]!.messages.at(-1)!.text.includes('- run-vitest-fast (');
+      if (trial === 'changed') await writeFile(path, (await readFile(path, 'utf8')).replace('Local runs only.', 'Remote runs only.'));
+      const current = await readFile(path, 'utf8');
+      r.gates.get('techne')!();
+      const result = await run;
+      assert.equal(listed, trial !== 'unlisted');
+      assert.equal(await readFile(path, 'utf8'), trial === 'unchanged' ? current.replace('one failure', 'every failure') : current);
+      assert.equal(result.harvest?.skills.length, Number(trial === 'unchanged'));
+      if (trial !== 'unchanged') assert.match(result.detail!, /Skill changes refused/);
+    } finally {await r.close();}
+  });
+}
 
 async function waitGate(r: Awaited<ReturnType<typeof runnerRig>>, owner: string) {
   for (let i = 0; i < 400 && !r.gates.has(owner); i++) await new Promise(resolve => setTimeout(resolve, 5));

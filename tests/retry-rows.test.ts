@@ -94,7 +94,7 @@ for (const where of ['actor', 'director'] as const) {
       const text = lines(f.rows(view));
       assert.equal(text.filter(line => line.includes('[Network]')).length, 0, view + ': no retry row at all: ' + text.join('\n'));
       assert.ok(text.some(line => /Reconnecting/.test(line)), view + ': the header or card carries the state: ' + text.join('\n'));
-      assert.ok(!text.some(line => /^[▸▾⊞ ]*Thinking$/.test(line)), view + ': no live Thinking row while waiting');
+      assert.ok(!text.some(line => /^[▸▾⬡ ]*Thinking$/.test(line)), view + ': no live Thinking row while waiting');
     }
     // (b) attempt 2 live after the reconnect: retry row disappears cleanly, live clock counts attempt 2 only.
     resume();

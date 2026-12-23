@@ -86,6 +86,7 @@ export interface AgentOptions {
   extraTools?: readonly ToolDefinition[];
   /** Trusted assembly config only: these extensions call authorizeExtension themselves after the executor fully validates arguments. */
   extraApprovalHandled?: readonly string[];
+  previewExtra?(call: ToolCall): ToolResult['facts'];
   executeExtra?(call: ToolCall, context: Parameters<ActorExecutor<string>>[1]): Promise<ToolResult>;
 }
 export async function agentRequestBase(cwd: string, ownerId: string, extraTools: readonly (ToolDefinition | ToolRegistration)[] = [], resources?: Resources,

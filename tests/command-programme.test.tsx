@@ -58,7 +58,7 @@ test('the catalog, /help and completion know /team and no longer /tasks; /tasks 
   const entry = commandCatalog.find(command => command.name === 'team')!;
   assert.equal(entry.usage, '/team [show|hide|toggle]');
   assert.ok(!commandCatalog.some(command => command.name === 'tasks' || command.name === 'plan'));
-  assert.ok(commandHelp().includes('/team [show|hide|toggle]: Team stage sidebar'));
+  assert.ok(commandHelp().includes('/team [show|hide|toggle]: The team at work'));
   assert.ok(!commandHelp().includes('/tasks'));
   const none = {providers: [], loginProviders: [], models: []};
   assert.ok(commandSuggestions({text: '/te', cursor: 3}, none).some(item => item.label === '/team'));

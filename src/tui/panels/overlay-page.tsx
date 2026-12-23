@@ -10,6 +10,7 @@ import {CommandResultPanel} from './command-result.js';
 import {AnamnesisPage} from './anamnesis-page.js';
 import {EnsemblePage} from './ensemble-page.js';
 import {ImageLightbox} from './image-lightbox.js';
+import {Gallery} from '../gallery/gallery.js';
 import {NoticesPage} from './notices-page.js';
 import {runNoticeAction} from '../input/notice-actions.js';
 import {PlanOverlay} from './plan-sidebar-view.js';
@@ -20,15 +21,16 @@ import {ThemePage} from './theme-page.js';
 
 export function overlayPage(ctx: ShellContext): ReactElement | null {
   const {close, closing, composerExpanded, composerMode, currentView, draft, exitDeadline, flash, interrupt, motion = true, notice, onDraft, roles, screenRows,
-      sendSceneInput, setComposerMode, setCursorPosition, setDraft, setNotice, steerInput, subscribeMouse, surface, surfaces,
+      sendSceneInput, setComposerMode, setDraft, setNotice, steerInput, subscribeMouse, surface, surfaces,
       width, windowColor, planSidebar, notices, noticeBoard} = ctx;
   if (composerExpanded) return <MouseHost subscribe={subscribeMouse} color={windowColor}>
-    <FullscreenEditor imageDir={ctx.imageDir} openImage={path => surfaces?.openImage(path)} flash={flash} draft={draft} width={width} height={screenRows} disabled={closing} title={'Compose · ' + (roles[currentView]?.name ?? currentView)} notice={notice}
+    <FullscreenEditor imageDir={ctx.imageDir} openImage={path => surfaces?.openImage(path)} flash={flash} draft={draft} width={width} height={screenRows} disabled={closing} title={'Compose · ' + (roles[currentView]?.name ?? currentView)}
+      to={{name: roles[currentView]?.name ?? currentView, symbol: roles[currentView]?.symbol}} motion={motion} notice={notice}
       onEdit={update => {setDraft(update); onDraft?.(); exitDeadline.current = 0; if (notice) setNotice('');}}
       onCollapse={() => {setComposerMode(null); exitDeadline.current = 0;}}
       onSubmit={() => sendSceneInput()} onSteer={steerInput}
       onCopy={text => {exitDeadline.current = 0; return copyToClipboard(ctx, text);}}
-      onInterrupt={interrupt} onClose={close} onCursor={setCursorPosition}
+      onInterrupt={interrupt} onClose={close}
       scrollOffset={composerMode?.scrollOffset ?? null}
       onScroll={scrollOffset => setComposerMode(previous => previous && previous.scrollOffset !== scrollOffset ? {...previous, scrollOffset} : previous)}/>
   </MouseHost>;
@@ -38,6 +40,11 @@ export function overlayPage(ctx: ShellContext): ReactElement | null {
   </MouseHost>;
   if (surface?.kind === 'image' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}>
     <ImageLightbox key={surface.id} path={surface.path} width={width} height={screenRows} onClose={() => surfaces.cancel()}/>
+  </MouseHost>;
+  if (surface?.kind === 'gallery' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}>
+    <Gallery key={surface.id} width={width} height={screenRows} roles={roles} motion={motion && !surface.staticMode}
+      address={surface.address} onCopy={text => copyToClipboard(ctx, text)}
+      onCompare={axis => surfaces.compareTheme(surface.id, axis)} onClose={() => surfaces.cancel()}/>
   </MouseHost>;
   if (surface?.kind === 'notices' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}>
     <NoticesPage key={surface.id} notices={notices} width={width} height={screenRows} onClose={() => surfaces.cancel()}
@@ -62,13 +69,15 @@ export function overlayPage(ctx: ShellContext): ReactElement | null {
     onEdit={path => {void surfaces.ensembleEdit(surface.id, path).then(result => flash(result.message, 5000, result.ok ? 'success' : 'error'));}}/></MouseHost>;
   if (surface?.kind === 'anamnesis' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}><AnamnesisPage key={surface.id} data={surface.data} width={width} height={screenRows} motion={motion} error={surface.error ?? ''} notice={notice}
     onClose={() => surfaces.cancel()}
+    onRevision={target => surfaces.anamnesisRevision(surface.id, target)}
+    onRestore={(target, token) => surfaces.anamnesisRestoreRevision(surface.id, target, token)}
     onMarkRead={(kind, id) => {void surfaces.anamnesisMarkRead(surface.id, kind, id);}}
     onEdit={(kind, id) => {void surfaces.anamnesisEdit(surface.id, kind, id).then(result => {if (result.message) flash(result.message, 5000, result.ok ? 'success' : 'error');});}}
     onRemove={(kind, id) => {void surfaces.anamnesisRemove(surface.id, kind, id).then(result => {if (result.message) flash(result.message, 3500, result.ok ? 'success' : 'error');});}}
     onPromote={(kind, id) => {void surfaces.anamnesisPromote(surface.id, kind, id).then(result => {if (result.message) flash(result.message, 4000, result.ok ? 'success' : 'error');});}}
     onControl={id => {void surfaces.anamnesisControl(surface.id, id).then(result => {if (!result.close && result.message) flash(result.message, 3500, result.ok ? 'success' : 'error');});}}/></MouseHost>;
   if (surface?.kind === 'page' && surface.workbench && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}>
-    <WorkbenchPage key={surface.id} view={surface.workbench} telemetry={surfaces.workbenchTelemetry} evals={surfaces.workbenchEvals}
+    <WorkbenchPage key={surface.id} view={surface.workbench} telemetry={surfaces.workbenchTelemetry} history={surfaces.workbenchHistory} evals={surfaces.workbenchEvals}
       width={width} height={screenRows} motion={motion} onClose={() => surfaces.cancel()}/>
   </MouseHost>;
   if (surface?.kind === 'page' && surfaces) return <MouseHost subscribe={subscribeMouse} color={windowColor}><TabbedPage key={surface.id} title={surface.title} tabs={surface.tabs}

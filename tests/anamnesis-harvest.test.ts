@@ -995,7 +995,9 @@ test('companion and Director harvests that finish together share one quiet recei
     assert.deepEqual(skillAction, {kind: 'open-anamnesis', tab: 'skills', items: ['run-fast'], counts: {created: 1, patched: 0, promoted: 0}});
     const fork = harvests(f.seen).find(req => !req.messages.at(-1)!.text.includes('<recap>'))!;
     assert.ok(fork.messages.at(-1)!.text.startsWith(HARVEST_INSTRUCTIONS['memory+skills']!), 'a companion never gets the recap part');
-    assert.ok(await readFile(await findFile(join(f.cwd, '.logox', 'skills'), 'run-fast.md'), 'utf8').then(text => text.includes('learned_by: techne') && text.includes('learned_session: ' + app.sessionId)));
+    const learned = await readFile(join(f.cwd, '.logox', 'skills', 'techne', 'test-running', 'run-fast', 'SKILL.md'), 'utf8');
+    assert.match(learned, /logox-learned-by: techne/);
+    assert.ok(!learned.includes(app.sessionId));
     const techne = app.contexts.sessionMeters(app.sessionId).get('techne')!;
     assert.equal(techne.usageRecords().filter(record => record.category === 'harvest').length, 1, 'charged to the companion\'s own meter');
     const marks = JSON.parse(await readFile(await findFile(f.root, 'anamnesis.json'), 'utf8')) as {dream: Record<string, number>};

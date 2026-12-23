@@ -8,7 +8,7 @@ import {palette} from '../appearance/theme.js';
 import {clipLine, wrapCells} from '../terminal/text.js';
 import {PanelFrame as CommandPane, footerParts, hitFooter, panePadding, panelRows, type FooterAction} from '../components/panel-frame.js';
 import {overflows, SCROLL_BAR_COLS, scrollThumb} from '../components/scroll-thumb.js';
-import {compactTabStep, tabRow, tabRowLights} from '../components/tab-row.js';
+import {compactTabStep, tabNavigation, tabRow, tabRowLights} from '../components/tab-row.js';
 import {planSplitPane} from '../components/split-pane.js';
 import {ruleRow} from '../components/rule-row.js';
 import {ToggleList, planToggleList, moveToggle, cycleToggleOption, toggleZone} from './toggle-list.js';
@@ -162,6 +162,7 @@ function CommandPage({title, tabs, initialTab, width, height, y = 0, motion = tr
   const [permissionsUi, setPermissionsUi] = useState<PermissionsUi>(initialPermissionsUi);
   const hasTabBar = tabs.length > 1;
   const [focusArea, setFocusArea] = useState<'tabs' | 'content'>(hasTabBar && !tabs.find(tab => tab.id === initialTab)?.toggles ? 'tabs' : 'content');
+  const onTabs = hasTabBar && focusArea === 'tabs' && !confirm && !permissionsUi.form && !permissionsUi.confirmDelete;
   const [appearances, setAppearances] = useState<Record<string, StatusbarAppearance>>({});
   const appearanceDrafts = useRef<Record<string, StatusbarAppearance>>({});
   const itemDrafts = useRef<Record<string, readonly CommandToggle[]>>({});
@@ -183,7 +184,7 @@ function CommandPage({title, tabs, initialTab, width, height, y = 0, motion = tr
   const windowColor = useAccent();
   // The page's text is laid out to `cols`; a page that scrolls (not a toggle list) gives its last column to the scroll thumb and is laid out again one column narrower.
   const build = (cols: number) => {
-  const permissionsView_ = tab?.permissions ? permissionsView(tab.permissions, permissionsUi, cols, undefined, windowColor) : undefined;
+  const permissionsView_ = tab?.permissions ? permissionsView(tab.permissions, permissionsUi, cols, undefined, windowColor, !onTabs) : undefined;
   const lines: DisplayRow[] = permissionsView_ ? [...permissionsView_.rows] : [
     ...(confirm && confirm.tabId === tab?.id ? [[{text: '▲ ' + confirm.prompt, color: palette.warning, bold: true}] as DisplayRow,
       [{text: '  [y] / Enter Confirm', color: palette.muted, hit: {kind: 'confirm', yes: true}}, {text: ' · ', color: palette.muted}, {text: 'any other key Cancel', color: palette.muted, hit: {kind: 'confirm', yes: false}}] as DisplayRow, blankRow] : []),
@@ -275,65 +276,48 @@ function CommandPage({title, tabs, initialTab, width, height, y = 0, motion = tr
     }
     if (key.ctrl || key.meta || saving || pendingSave.current) return;
     const letter = input.toLowerCase();
-    const tabAction = tab?.actions?.find(item => item.key === letter);
-    if (tab && tabAction) {onAction?.(tab.id, tabAction.id); return;}
-    if (!tab?.permissions && !tab?.statusbar) key = {...key, upArrow: key.upArrow || letter === 'w', downArrow: key.downArrow || letter === 's',
+    key = {...key, upArrow: key.upArrow || letter === 'w', downArrow: key.downArrow || letter === 's',
       leftArrow: key.leftArrow || letter === 'a', rightArrow: key.rightArrow || letter === 'd'};
-
     if (key.tab && hasTabBar) {
       const step = key.shift ? -1 : 1;
       setActive(tabs[(index + tabs.length + step) % tabs.length]!.id);
       setFocusArea('tabs');
       return;
     }
-    if (focusArea === 'tabs' && (key.leftArrow || key.rightArrow) && hasTabBar) {
-      const target = tabs[index + (key.leftArrow ? -1 : 1)];
-      if (target) setActive(target.id);
-      return;
-    }
-
     if (!tab) return;
-    if (tab.statusbar && items) {
-      if (key.return) saveCurrent();
-      else if (focusArea === 'tabs' && (key.downArrow || input === ' ')) setFocusArea('content');
+    // StatusbarEditor owns its top boundary. The other pages use the first visible item or scroll origin.
+    const atTop = items ? !tab.statusbar && !selected : tab.permissions ? !selectedRule(tab.permissions, permissionsUi) : !offset;
+    const nav = hasTabBar && tabNavigation(key, onTabs, atTop);
+    if (nav === 'tabs') return setFocusArea('tabs');
+    if (onTabs) {
+      if (nav === 'body' || input === ' ') setFocusArea('content');
+      if (nav === 'prev' || nav === 'next') {
+        const target = tabs[index + (nav === 'prev' ? -1 : 1)];
+        if (target) setActive(target.id);
+      }
       return;
     }
-
+    const tabAction = tab.actions?.find(item => item.key === letter);
+    if (tabAction && !key.leftArrow && !key.rightArrow && !key.upArrow && !key.downArrow) {onAction?.(tab.id, tabAction.id); return;}
     if (items) {
-      if (focusArea === 'tabs' && hasTabBar) {
-        if (key.downArrow) {setFocusArea('content'); return;}
-        if (input === ' ') {
-          setFocusArea('content');
-          if (items[selected]?.options?.length) adjustItem(selected, 1);
-          else toggle(selected);
+      if (key.return) return saveCurrent();
+      if (tab.statusbar) return;
+      if (key.upArrow || key.downArrow) return moveFocus(key.upArrow ? -1 : 1);
+      const item = items[selected];
+      if (!item) return;
+      if (key.leftArrow || key.rightArrow) {
+        const step = key.leftArrow ? -1 : 1;
+        if (!reorderable && !item.options?.length) {
+          if (item.enabled !== (step > 0)) toggle(selected);
           return;
         }
-        if (input === '[' || input === ']' || input === '<' || input === '>') {
-          setFocusArea('content');
-          adjustItem(selected, (input === '[' || input === '<') ? -1 : 1);
-          return;
-        }
-        if (key.return) {saveCurrent(); return;}
-      } else {
-        if (key.upArrow) {
-          if (selected === 0 && hasTabBar) setFocusArea('tabs');
-          else setFocused(previous => ({...previous, [tab.id]: Math.max(0, (previous[tab.id] ?? 0) - 1)}));
-          return;
-        }
-        if (key.downArrow) {
-          setFocused(previous => ({...previous, [tab.id]: Math.min(items.length - 1, (previous[tab.id] ?? 0) + 1)}));
-          return;
-        }
-        if (key.leftArrow || key.rightArrow || input === '[' || input === ']' || input === '<' || input === '>') {
-          adjustItem(selected, (key.leftArrow || input === '[' || input === '<') ? -1 : 1);
-          return;
-        }
-        if (input === ' ') {
-          if (items[selected]?.options?.length) adjustItem(selected, 1);
-          else toggle(selected);
-          return;
-        }
-        if (key.return) {saveCurrent(); return;}
+        if (item.options && item.options[item.options.indexOf(item.value ?? '') + step] === undefined) return;
+        adjustItem(selected, step);
+      } else if (input === '[' || input === ']' || input === '<' || input === '>') {
+        adjustItem(selected, input === '[' || input === '<' ? -1 : 1);
+      } else if (input === ' ') {
+        if (item.options?.length) adjustItem(selected, 1);
+        else toggle(selected);
       }
       return;
     }
@@ -347,7 +331,11 @@ function CommandPage({title, tabs, initialTab, width, height, y = 0, motion = tr
     if (modeTab) {
       const ids = modeTab.options.map(option => option.id), at = Math.max(0, ids.indexOf(shownMode ?? modeTab.current));
       const step = key.leftArrow ? -1 : (input === ' ' || input === 'm' || input === 'M' || key.rightArrow) ? 1 : 0;
-      if (step && ids.length) {setModeDraft(ids[(at + step + ids.length) % ids.length]); return;}
+      if (step && ids.length) {
+        const target = key.leftArrow || key.rightArrow ? at + step : (at + step + ids.length) % ids.length;
+        if (ids[target]) setModeDraft(ids[target]);
+        return;
+      }
       if (key.return) {
         if (draftMode) onAction?.(tab.id, 'set_mode:' + draftMode);
         return;
@@ -366,18 +354,19 @@ function CommandPage({title, tabs, initialTab, width, height, y = 0, motion = tr
     : '← Off · → On · Space Toggle';
   const footer = saving ? 'Saving...'
     : confirm ? 'y Confirm · any other key Cancel'
+    : onTabs ? (columns < 46 ? '←→ Tabs · ↓ Enter · Esc Back' : '←→ / Tab Switch · ↓ / Enter Content · Esc Back')
     : permissionsView_ ? permissionsView_.footer
     : modeTab ? (draftMode ? 'Enter Apply and save · Space / ←→ Change · Esc Discard' : 'Space / m / ←→ Change mode · ↑↓ Scroll · Esc Back')
     : tab?.actions?.length ? tab.actions.map(item => item.key + ' ' + item.label).join(' · ') + ' · ↑↓ Scroll · Esc Back'
 
     : columns < 52 && items ? '↑↓ Move · Enter Save · Esc Discard'
-    : items ? `${hasTabBar ? focusArea === 'tabs' ? '←→ / Tab Switch · ↓ Edit · ' : 'Tab Switch · ' : ''}↑↓ Select · Enter ${hasTabBar ? 'Apply tab' : 'Save'} · Esc ${hasTabBar ? 'Close / discard unsaved' : 'Discard'}`
+    : items ? `${hasTabBar ? 'Tab Switch · ' : ''}↑↓ Select · Enter ${hasTabBar ? 'Apply tab' : 'Save'} · Esc ${hasTabBar ? 'Close / discard unsaved' : 'Discard'}`
     : columns < 55 ? (hasTabBar ? 'Tab Switch · ↑↓ Scroll · Esc Back' : '↑↓ Scroll · Esc Back')
-    : `${hasTabBar ? '←→ / Tab Switch · ' : ''}↑↓ / PgUp PgDn Scroll · Esc Back`;
+    : `${hasTabBar ? 'Tab Switch · ' : ''}↑↓ / PgUp PgDn Scroll · Esc Back`;
 
   const padding = panePadding(width), contentTop = y + frame.bodyY, tabBarY = contentTop - 2;
   const pointer = usePointer(), hoverColor = useAccent();
-  const tabStrip = hasTabBar ? tabRow({tabs: tabs.map(item => ({id: item.id, label: item.title})), active: tab?.id ?? '', windowColor: hoverColor, width: columns, y: tabBarY, x0: padding, pointer}) : undefined;
+  const tabStrip = hasTabBar ? tabRow({focused: onTabs, tabs: tabs.map(item => ({id: item.id, label: item.title})), active: tab?.id ?? '', windowColor: hoverColor, width: columns, y: tabBarY, x0: padding, pointer}) : undefined;
   const tabCells = tabStrip?.regions ?? [];
   const activate = (click: EditorClick) => {
     if (confirm && click.kind === 'confirm') {onAction?.(confirm.tabId, click.yes ? confirm.action : 'cancel_confirm'); return;}
@@ -398,9 +387,10 @@ function CommandPage({title, tabs, initialTab, width, height, y = 0, motion = tr
   const saveMode = () => {if (tab && draftMode) onAction?.(tab.id, 'set_mode:' + draftMode);};
   const footerActions: readonly FooterAction[] = confirm ? [
     {label: 'y Confirm', run: () => activate({kind: 'confirm', yes: true})}, {label: 'any other key Cancel', run: () => activate({kind: 'confirm', yes: false})}]
+    : onTabs ? [{label: 'Esc Back', run: onClose}]
     : permissionsView_ ? (ui.form ? [{label: 'Enter Add', run: () => activate({kind: 'submit'})}, {label: 'Esc Cancel', run: () => activate({kind: 'cancel'})}]
       : ui.confirmDelete ? [{label: 'y Delete', run: () => activate({kind: 'confirm', yes: true})}, {label: 'any other key Cancel', run: () => activate({kind: 'confirm', yes: false})}]
-      : permDirty ? [{label: 'Enter Save mode', run: () => activate({kind: 'save-mode'})}, {label: 'Esc Discard', run: onClose}]
+      : permDirty && ruleIndex < 0 ? [{label: 'Enter Save mode', run: () => activate({kind: 'save-mode'})}, {label: 'Esc Discard', run: onClose}]
       : [{label: 'n Add', run: () => activate({kind: 'add'})}, ...(ruleIndex >= 0 ? [{label: 'x / Del Delete', run: () => activate({kind: 'delete', index: ruleIndex})}] : []), {label: 'Esc Back', run: onClose}])
     : modeTab ? (draftMode ? [{label: 'Enter Apply and save', run: saveMode}, {label: 'Esc Discard', run: onClose}] : [{label: 'Esc Back', run: onClose}])
     : tab?.actions?.length ? [...tab.actions.map(item => ({label: item.key + ' ' + item.label, run: () => onAction?.(tab.id, item.id)})), {label: 'Esc Back', run: onClose}]
@@ -411,13 +401,15 @@ function CommandPage({title, tabs, initialTab, width, height, y = 0, motion = tr
   const footerView = footerParts(footerText, error || notice || saving ? [] : footerActions, width, y, height, false, frameOptions);
   const hoveredFooter = hitFooter(footerView, pointer);
 
-  const toggleRows = items && !tab?.statusbar ? planToggleList({items, saved: tab?.toggles, selected, start,
+  const toggleRows = items && !tab?.statusbar ? planToggleList({items, saved: tab?.toggles, selected: onTabs ? -1 : selected, start,
     count: visibleToggleCount, reorderable, width: columns, x: padding, y: contentTop, pointer, disabled: saving, hoverColor}) : [];
   useMouse(event => {
     if (saving || pendingSave.current || event.x < 0 || event.x >= width || event.y < y || event.y >= y + height) return;
     const wheel = event.action === 'wheel_up' ? -1 : event.action === 'wheel_down' ? 1 : 0;
     if (wheel) {
-      if (tab?.statusbar) {setFocusArea('content'); return;}
+      if (confirm || permissionsUi.form || permissionsUi.confirmDelete) return;
+      setFocusArea('content');
+      if (tab?.statusbar) return;
       if (items) moveFocus(wheel);
       else if (tab?.permissions && !permissionsUi.form && !permissionsUi.confirmDelete) {
         setPermissionsUi(reducePermissions(tab.permissions, permissionsUi, '', wheel < 0 ? {upArrow: true} : {downArrow: true}).ui);
@@ -429,6 +421,7 @@ function CommandPage({title, tabs, initialTab, width, height, y = 0, motion = tr
     if (clickedFooter?.run) {clickedFooter.run(); return;}
     const clickedTab = tabCells.find(cell => inRegion(event, cell.region));
     if (clickedTab) {
+      if (confirm || permissionsUi.form || permissionsUi.confirmDelete) return;
       const target = clickedTab.id === '' ? tabs[(index + tabs.length + compactTabStep(clickedTab, event.x)) % tabs.length] : tabs.find(item => item.id === clickedTab.id);
       if (target) {setActive(target.id); setFocusArea('tabs');}
       return;
@@ -451,6 +444,8 @@ function CommandPage({title, tabs, initialTab, width, height, y = 0, motion = tr
     }
     if (tab && !items && event.y >= contentTop && event.y < contentTop + contentHeight) {
       const line = lines[offset + event.y - contentTop], hit = line ? hitAt(line, event.x - padding) : undefined;
+      if (confirm && hit?.kind !== 'confirm') return;
+      setFocusArea('content');
       if (hit) activate(hit);
     }
   });
@@ -467,13 +462,13 @@ function CommandPage({title, tabs, initialTab, width, height, y = 0, motion = tr
       <Box height={contentHeight} flexShrink={0} overflow="hidden" flexDirection="column">
         {tab?.statusbar && items ? <StatusbarEditor key={tab.id} items={items} appearance={appearances[tab.id] ?? tab.statusbar.appearance}
           status={tab.statusbar.status} width={columns} height={contentHeight} x={padding} y={contentTop}
-          active={focusArea === 'content'} disabled={saving} isLocked={() => saving || pendingSave.current} error={error}
+          active={!onTabs} disabled={saving} isLocked={() => saving || pendingSave.current} error={error}
           onItems={changeItems} onAppearance={changeAppearance}
           onFocusTabs={() => {if (hasTabBar) setFocusArea('tabs');}}/> : items ? (
           <>
             <ToggleList plan={toggleRows} count={visibleToggleCount}/>
             <Text color={error ? palette.error : palette.muted} wrap="truncate">
-              {clipLine(error || (reorderable ? itemHelp + ' · Order sets narrow-screen priority' : itemHelp), columns)}
+              {clipLine(error || (onTabs ? '' : reorderable ? itemHelp + ' · Order sets narrow-screen priority' : itemHelp), columns)}
             </Text>
             {hasLinesWithItems && (
               <Box flexDirection="column" marginTop={1} overflow="hidden">

@@ -168,6 +168,40 @@ test('Parking: by size at once, by idle time with the injected clock; continue r
   } finally {await done();}
 });
 
+test('session registrations park independently, resume the original task and clean only its own directory', async () => {
+  const {tools, cwd, done} = await project();
+  const requests: ModelMessage[][] = [];
+  const provider: AutomaProvider = {async respond(request) {
+    requests.push([...request.messages]);
+    return finished({input: AUTOMA_RETAINED_INPUT_LIMIT, output: 1});
+  }};
+  const config = (root: string) => environment(provider, {
+    workerDir: id => join(root, id, 'subagents', 'automa'),
+    journalPath: id => join(root, id, 'subagents', 'automa.jsonl'),
+  });
+  const a = config(join(cwd, 'one')), b = config(join(cwd, 'two'));
+  const file = (env: AutomaEnvironment, id: string) => join(env.workerDir!(id), 'act', 'T1.json');
+  try {
+    tools.setAutomaEnvironment(a, 's');
+    tools.setAutomaEnvironment(b, 'b');
+    await Promise.all(['s', 'b'].map(sessionId => tools.execute(dispatch({jobs: [job('inspect ' + sessionId)]}), principal({sessionId}))));
+    assert.deepEqual([await exists(file(a, 's')), await exists(file(b, 'b'))], [true, true]);
+    const restarted = new Tools(cwd, undefined, new PermissionEngine(cwd, 'creative'), {home: cwd});
+    restarted.setAutomaEnvironment(a, 's');
+    const follow = (brief: string) => dispatch({jobs: [job(brief, {continue: 'T1'})]});
+    assert.match((await restarted.execute(follow('foreign owner'), principal({ownerId: 'kalon'}))).text, /closed or unknown/);
+    assert.match((await restarted.execute(follow('foreign task'), principal({activityId: 'other'}))).text, /closed or unknown/);
+    assert.match((await restarted.execute(follow('more'), principal())).text, /id="T1".*status="done"/);
+    assert.match(requests.at(-1)![0]!.text, /^inspect s/);
+    const journal = await readFile(a.journalPath!('s'), 'utf8');
+    await tools.releaseSession('s');
+    assert.equal(await exists(a.workerDir!('s')), false);
+    assert.equal(await readFile(a.journalPath!('s'), 'utf8'), journal);
+    assert.equal(await exists(file(b, 'b')), true);
+    await tools.releaseSession('b');
+  } finally {await rm(getScratchpadDir(cwd, 'b'), {recursive: true, force: true}); await done();}
+});
+
 test('Closing: a settled task ends its idle and parked workers and deletes their files; release does it now', async () => {
   const {tools, done} = await project();
   try {

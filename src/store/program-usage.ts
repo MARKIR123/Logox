@@ -82,7 +82,7 @@ function enqueue(file: StateFile<ProgramUsage[]>, apply: Change): Promise<void> 
  * One observation per Script and revision, including nested and concurrent use(). */
 export class ProgramHistory {
   private readonly file;
-  constructor(dataDir: string) {
+  constructor(dataDir: string, readonly versions?: import('./asset-history.js').AssetHistory) {
     this.file = new StateFile(resolve(dataDir, 'state', 'program-usage.json'), z.array(entry).max(limit));
   }
   async list(): Promise<ProgramUsage[]> {return await this.file.read() ?? [];}

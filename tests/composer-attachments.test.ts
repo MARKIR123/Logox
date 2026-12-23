@@ -28,10 +28,11 @@ test('a staged image moves in UTF-16, wraps in cells and survives identical-look
   assert.equal(imageTagAt(draft, 2), 12);
   const layout = layoutInput(draft, 6);
   assert.equal(imageLinkAt(layout, 0, 3), undefined);
-  assert.equal(imageLinkAt(layout, 0, 4), 12);
+  assert.equal(imageLinkAt(layout, 0, 4), undefined, 'the tag goes to the next row whole');
   assert.equal(imageLinkAt(layout, 1, 0), 12);
   assert.equal(imageLinkAt(layout, 1, 6), undefined);
-  assert.equal(imageLinkAt(layout, 2, 3), undefined);
+  assert.equal(imageLinkAt(layout, 2, 3), 12);
+  assert.equal(imageLinkAt(layout, 2, 4), undefined);
   assert.deepEqual(erase(move(draft, 0), true).attachments, [{number: 12, start: 2}]);
   const history = new InputHistory();
   history.record(text, refs); history.record(text);

@@ -12,7 +12,7 @@ import stringWidth from 'string-width';
 
 const status: StageStatus = {ownerId: 'logox', name: 'Logox', state: 'running', model: {provider: 'demo', model: 'flash'}, effort: 'high', permission: 'auto', context: {tokens: 20, window: 100}};
 
-test('legacy layouts retain order, enabled flags and motion while missing modules append disabled', async () => {
+test('legacy layouts retain order, enabled flags and motion and enable only the critter switch among missing modules', async () => {
   const home = await mkdtemp(join(tmpdir(), 'logox-test-'));
   try {
     const path = join(home, 'statusbar.json');
@@ -22,7 +22,7 @@ test('legacy layouts retain order, enabled flags and motion while missing module
     const snapshot = prefs.getSnapshot();
     assert.deepEqual(snapshot.modules.slice(0, 2), [{id: 'context', enabled: true}, {id: 'role', enabled: false}]);
     assert.equal(snapshot.modules.length, statusbarIds.length);
-    assert.ok(snapshot.modules.slice(2).every(module => !module.enabled));
+    assert.deepEqual(snapshot.modules.slice(2).filter(module => module.enabled).map(module => module.id), ['critters']);
     assert.deepEqual(new Set(snapshot.modules.map(module => module.id)), new Set(statusbarIds));
     assert.equal(snapshot.motion, false);
     assert.equal(Reflect.get(snapshot, 'style'), 'pipes');
@@ -65,7 +65,7 @@ test('appearance and reordered modules publish together only after persistence, 
     const before = prefs.getSnapshot(), observed: ReturnType<typeof prefs.getSnapshot>[] = [];
     const unsubscribe = prefs.subscribe(() => observed.push(prefs.getSnapshot()));
     const modules = [{id: 'project', enabled: true}, {id: 'model', enabled: false}];
-    const saving = prefs.save(modules, {style: 'starship', colorScheme: 'gruvbox'});
+    const saving = prefs.save(modules, {style: 'starship', colorScheme: 'gruvbox', modelMarks: 'brand'});
     assert.strictEqual(prefs.getSnapshot(), before);
     await saving;
     assert.equal(observed.length, 1);
@@ -80,6 +80,7 @@ test('appearance and reordered modules publish together only after persistence, 
     assert.deepEqual(restored.getSnapshot().modules, layout);
     assert.equal(restored.getSnapshot().style, 'pipes');
     assert.equal(restored.getSnapshot().colorScheme, 'dracula');
+    assert.equal(restored.getSnapshot().modelMarks, 'brand');
     assert.equal(restored.getSnapshot().motion, true);
     const saved = JSON.parse(await readFile(path, 'utf8'));
     assert.equal(saved.version, 2);
@@ -132,7 +133,7 @@ test('untrusted status values cannot inject ANSI, terminal controls or hidden di
   }
 });
 
-test('every tiny width fits complete modules, Nerd icons and complete Starship framing', () => {
+test('every tiny width fits complete modules, profile marks and complete Starship framing', () => {
   const wide: StageStatus = {...status, name: '舞台👩‍💻', model: {provider: 'very-long-provider', model: 'extremely-long-model-name'}, session: '会话'};
   const modules = statusbarIds.map(id => ({id, enabled: true}));
   for (const style of ['pipes', 'starship'] as const) {
@@ -141,7 +142,8 @@ test('every tiny width fits complete modules, Nerd icons and complete Starship f
       assert.ok(stringWidth(text) <= width, `${style}: ${width}: ${text}`);
       assert.equal(text, statusbarText(wide, width, modules, {style}));
       if (!text) continue;
-      assert.match(text, /[\uE000-\uF8FF\u{F0000}-\u{FFFFD}]/u);
+      assert.ok(text.includes('◈ ' + wide.name), text);
+      if (parts.some(part => part.widget === 'model')) assert.ok(text.includes('\uf4b8 extremely-long-model-name'));
       if (style === 'starship') {
         assert.equal(parts[0]?.text, '\ue0b6');
         assert.equal(parts.at(-1)?.text, '\ue0b4');
@@ -188,10 +190,10 @@ test('live themes recolor segments while decorative palettes preserve role and p
         const blocks = statusbarParts({...status, permission}, 240, modules, {...appearance, style: 'starship'});
         if (colorScheme === 'theme') {
           assert.equal(blocks[0]?.color, mixHex(palette.accent, palette.bg, 0.3));
-          assert.ok(blocks.some(part => part.text.includes('Permission') && part.color === expected));
+          assert.ok(blocks.some(part => /: \w+ (first|asks)/.test(part.text) && part.color === expected));
         } else {
           assert.equal(blocks[0]?.color, palette.accent);
-          assert.ok(blocks.some(part => part.text.includes('Permission') && part.backgroundColor === expected));
+          assert.ok(blocks.some(part => /: \w+ (first|asks)/.test(part.text) && part.backgroundColor === expected));
         }
       }
     }
@@ -240,7 +242,7 @@ test('default scheme follows the companion color in a companion window', () => {
   const modules = [{id: 'role', enabled: true}, {id: 'model', enabled: true}, {id: 'effort', enabled: true}, {id: 'context', enabled: true}] as const;
   const actor = '#b3a0d4', quiet = {...status, ownerId: 'kalon', name: 'Kalon', color: actor};
   const pipes = statusbarParts(quiet, 240, modules, {style: 'pipes', colorScheme: 'theme'});
-  assert.deepEqual({...pipes[0]}, {text: pipes[0]!.text, color: actor, bold: true, widget: 'role'});
+  assert.deepEqual({...pipes[0]}, {text: '✧ Kalon', color: actor, widget: 'role'});
   assert.ok(pipes.filter(part => part.text === ' │ ').every(part => part.color === mixHex(palette.muted, palette.bg, 0.55)));
   assert.equal(pipes.find(part => part.text.includes('flash'))?.color, palette.muted);
   assert.ok(pipes.some(part => part.gauge === 'used' && /^█+$/u.test(part.text)), 'used gauge cells are drawn from the Actor colour ramp');

@@ -44,7 +44,9 @@ const actorStats = z.object({
   prosocheInterventions: count.optional(), reworkCount: count.optional(),
 });
 const recentLimit = 6;
+const revision = z.string().regex(/^[0-9a-f]{64}$/).optional();
 const trace = z.object({
+  revision,
   time: count, outcome: outcomes.keyof(), child: z.boolean(), worker: z.boolean().optional(),
   elapsedMs: count.optional(), resultTokens: count.optional(), callId: z.string().max(256).optional(), activityId: z.string().max(256).optional(),
 });
@@ -169,7 +171,7 @@ export function usageShard(owner: string, records: readonly UsageRecord[], price
   return shard;
 }
 
-type Result = Pick<Step, 'state' | 'disposition'> & {elapsedMs?: number | undefined; unexecuted?: boolean | undefined};
+type Result = Pick<Step, 'state' | 'disposition' | 'toolRevision'> & {elapsedMs?: number | undefined; unexecuted?: boolean | undefined};
 export function toolCallAssetId(call: ToolCall, child = false): string | undefined {
   const canonical = canonicalToolName(call.name) ?? call.name;
   if (canonical === 'Script') return;
@@ -211,7 +213,7 @@ function recordCall(day: Day, owner: string, call: ToolCall, result: Result, chi
     ? estimateText(entry.text) : undefined;
   if (tokens !== undefined) {t.samples++; t.total += tokens;}
   if (entry.time === undefined) return;
-  t.recent.unshift({time: entry.time, child, outcome: key,
+  t.recent.unshift({time: entry.time, child, outcome: key, ...(result.toolRevision ? {revision: result.toolRevision} : {}),
     ...(result.elapsedMs !== undefined ? {elapsedMs: result.elapsedMs} : {}), ...(tokens !== undefined ? {resultTokens: tokens} : {}),
     ...(callId === undefined ? {worker: true} : callId.length <= 256 ? {callId} : {}),
     ...(entry.activityId && entry.activityId.length <= 256 ? {activityId: entry.activityId} : {})});
@@ -245,7 +247,7 @@ function observe(shard: TelemetryShard, entry: HistoryEntry) {
   if (message?.role !== 'tool') return;
   const call = step?.call ?? {id: message.callId, name: message.name, arguments: ''};
   recordCall(day, ownerId, call, {state: step?.state ?? (message.isError ? 'failed' : 'completed'),
-    disposition: step?.disposition, elapsedMs: step?.elapsedMs, unexecuted: message.unexecuted}, false, entry, message.callId);
+    toolRevision: step?.toolRevision, disposition: step?.disposition, elapsedMs: step?.elapsedMs, unexecuted: message.unexecuted}, false, entry, message.callId);
   if (!step) return;
   a.toolMs = (a.toolMs ?? 0) + step.elapsedMs;
   for (const sub of step.script ?? []) recordCall(day, ownerId, sub.call, sub, true, entry, message.callId);
@@ -268,6 +270,7 @@ export function journalShard(entries: Iterable<HistoryEntry>, previous?: Telemet
   return shard;
 }
 export const workerFactSchema = z.object({
+  toolRevision: revision,
   principal: z.string(), time: count, event: z.string(), text: z.string().optional(), state: z.string().optional(), call: toolCallSchema.optional(),
   isError: z.boolean().optional(), unexecuted: z.boolean().optional(), disposition: z.enum(['denied', 'error', 'skipped', 'timeout']).optional(),
   elapsedMs: count.optional(), programRuns: z.array(programRunSchema).optional(),
@@ -279,7 +282,7 @@ export function workerShard(entries: Iterable<z.infer<typeof workerFactSchema>>,
     if (!row.call || row.event !== 'tool' && row.event !== 'script-child') continue;
     const day = getDay(shard, row.time);
     recordCall(day, row.principal, row.call, {state: row.isError ? 'failed' : 'completed', disposition: row.disposition,
-      elapsedMs: row.elapsedMs, unexecuted: row.unexecuted}, row.event === 'script-child', row);
+      toolRevision: row.toolRevision, elapsedMs: row.elapsedMs, unexecuted: row.unexecuted}, row.event === 'script-child', row);
     programs(day, row.programRuns);
   }
   return shard;

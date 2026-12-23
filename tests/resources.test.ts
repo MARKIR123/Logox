@@ -149,7 +149,7 @@ test('处理中拒绝 reload；项目扩展由外层拥有，可跨会话重用'
     while (!release) await new Promise<void>(resolve => setImmediate(resolve));
     release(); await handle.done; await app.close();
     assert.equal(app.extensions, extensions);
-    const second = await createApplication({cwd: f.cwd, config, extensions, resourceOptions: {home: f.home, boundary: f.root}, authPath: join(f.root, 'auth.json')});
+    const second = await createApplication({cwd: f.cwd, config, extensions, resume: true, resourceOptions: {home: f.home, boundary: f.root}, authPath: join(f.root, 'auth.json')});
     assert.equal(second.resources, app.resources); await second.close(); await extensions.close();
     assert.ok(await readFile(join(await projectData(f.cwd, f.home), 'state', 'last-session'), 'utf8'));
   } finally {await f.cleanup();}

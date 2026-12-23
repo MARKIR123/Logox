@@ -54,7 +54,10 @@ test('Picker: two separators group title/tabs, search/models/effort, and shortcu
     const rules = output.lines.flatMap((line, index) => /^─+$/.test(line.trim()) ? [index] : []);
     const shortcutRow = rowIndex(output, /↑↓ Select/);
     assert.deepEqual(rules, [titleRow - 1, tabRow + 1, shortcutRow - 1], 'Retain outer rule and exactly two section rules');
-    assert.equal(output.cursorPosition.y, searchRow, 'Native search caret follows the new header height');
+    assert.notEqual(output.cursorPosition.y, searchRow, 'no search caret while the list owns the arrows');
+    await press(input, instance, 'sa');
+    assert.equal(output.cursorPosition.y, searchRow, 'typing moves the caret to the search row');
+    await press(input, instance, '\x15');
     assert.ok(output.lines[searchRow + 1]?.replace(/│/g, '').trim() === '', 'Search 之后有一行空行（仅含面板侧边界）');
     assert.match(screen, /❯ .*same/);
     assert.match(screen, /alpha-only/);

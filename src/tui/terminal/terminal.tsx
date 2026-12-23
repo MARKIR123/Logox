@@ -2,16 +2,28 @@ import {createContext, Profiler, type ReactNode} from 'react';
 import {Writable} from 'node:stream';
 import {render, type Instance, type RenderOptions} from 'ink';
 import {perf} from '../../runtime/perf.js';
-import {TerminalPlane, type PlaneMetrics} from './terminal-plane.js';
+import {canvasBg} from '../appearance/colors.js';
+import {familyPart} from '../appearance/family.js';
+import {drawsGlass, glassAt, pageGround} from '../appearance/page-ground.js';
+import {PageGlass} from '../retro/page.js';
+import {WATER_MS} from '../retro/water.js';
+import {uiSettings} from '../../config/ui-settings.js';
+import {palette} from '../appearance/theme.js';
+import {subscribeTerminalFocus, terminalFocus} from './focus.js';
+import {rgb, TerminalPlane, type PlaneMetrics} from './terminal-plane.js';
 
 export const TerminalPlaneContext = createContext<TerminalPlane | null>(null);
-type TerminalStream = NodeJS.WritableStream & {readonly columns?: number; readonly rows?: number; readonly isTTY?: boolean};
+type TerminalStream = NodeJS.WritableStream & {readonly columns?: number; readonly rows?: number; readonly isTTY?: boolean; readonly writableNeedDrain?: boolean};
 export interface TerminalOptions extends RenderOptions {
   readonly onHistoryFrame?: (metrics: PlaneMetrics) => void;
+  /** The Animations setting. Without it everything may move. */
+  readonly motion?: () => boolean;
   /** A replacement TUI can keep the existing alternate buffer across the process boundary. */
   readonly handoff?: {incoming: boolean; outgoing(): boolean};
 }
 
+/** Retro Modern docks solid slabs, which run to the edge of the screen. Classic docks lines and words, which end where they end. */
+const slabs = familyPart(false, true);
 const HOME_ERASE = '\x1b[1;1H\x1b[J';
 // Blank canvas row emitted by Ink: empty (transparent / NO_COLOR) or one uniform background fill of spaces.
 const BLANK_BG_LINE = /^\x1b\[(?:4[0-7]|10[0-7]|48;5;\d{1,3}|48;2;\d{1,3};\d{1,3};\d{1,3})m +\x1b\[(?:49|0)m$/;
@@ -47,11 +59,21 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
     inputFlush = true;
     void ink.waitUntilRenderFlush().then(() => {inputFlush = false;}, () => {inputFlush = false;});
   };
-  const plane = new TerminalPlane(text => {
+  const plane: TerminalPlane = new TerminalPlane(text => {
     if (restoration) restoration.push(text.replace(synchronized, ''));
-    else return terminal.write(text);
+    else return output.paintPlane(text);
   }, options.onHistoryFrame, text => {plane.observeWrite(terminal.write(text));}, flushInput, terminal);
   let resized = false;
+  let glass: PageGlass | undefined;
+  const owned = (y: number): boolean => plane.owns(y), beneath = (end: number) => plane.beneath(end);
+  /** The sea behind a page moves while somebody can see it: motion on, terminal in front. It never waits in line, a busy terminal just skips a picture. */
+  let water: ReturnType<typeof setTimeout> | undefined;
+  const seen = () => !cleaned && !!glass?.afloat && options.motion?.() !== false && terminalFocus() !== false;
+  const flow = () => {
+    if (water || !seen()) return;
+    water = setTimeout(() => {water = undefined; if (seen() && !terminal.writableNeedDrain) output.stir(); flow();}, WATER_MS);
+    water.unref?.();
+  };
   let previousDock: string | undefined;
   let previousBlank: string | undefined;
   let previousBlankRows = 0;
@@ -59,19 +81,73 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
   const output = new class extends Writable {
     private batch: string[] | undefined;
     private cursorShown = false;
+    private restoreCell = '';
 
-    // Ink reasserts DECTCEM after positioning the caret even on colour-only repaints.
-    // A redundant show inside DEC 2026 makes Windows Orca wait up to 1 s for a
-    // cursor restore. Keep the position and every real transition, including teardown.
-    private cursorFrame(text: string): string {
-      const show = '\x1b[?25h';
+    // Only cover an empty input cell. Save/restore keeps the real cursor at Ink's
+    // insertion point for IMEs, including when a plane tick has no Ink update.
+    private softCaret(): string {
+      if (!this.cursorShown || !plane.idleComposer || !plane.animatingDock) return '';
+      const ink = plane.dockInk, {x, y} = ink.cursor, cell = ink.cellAt(x, y);
+      if (y < plane.height || y >= this.rows || x < 0 || x >= this.columns || (cell && cell.text !== ' ')) return '';
+      const draw = '\x1b7\x1b[0m' + (cell?.style ?? '');
+      this.restoreCell = draw + ' \x1b8';
+      const shape = uiSettings().cursor;
+      return draw + rgb(palette.user) + (shape === 'Bar |' ? '▏' : shape === 'Underline _' ? '▁' : '█') + '\x1b8';
+    }
+    releaseCaret(): string {
+      if (!this.restoreCell) return '';
+      const restore = this.restoreCell;
+      this.restoreCell = '';
+      return restore + '\x1b[?25h';
+    }
+    paintPlane(text: string): boolean {
+      // The conversation moved without Ink: the glass over its rows moves in the same frame.
+      const moved = glass?.moved(this.columns, this.rows, owned, beneath);
+      if (moved && text.endsWith('\x1b[?2026l')) text = text.slice(0, -'\x1b[?2026l'.length) + '\x1b7' + moved + '\x1b8\x1b[?2026l';
+      if (this.restoreCell) {
+        if (!plane.animatingDock || !plane.idleComposer) text += this.releaseCaret();
+      } else {
+        const caret = this.softCaret();
+        if (caret) text = '\x1b[?25l' + caret + text;
+      }
+      return terminal.write(text);
+    }
+    stir(): void {
+      if (this.batch || restoration || resized) return;
+      const moved = glass?.stir(this.columns, this.rows, WATER_MS, owned);
+      if (moved) plane.observeWrite(terminal.write('\x1b[?2026h\x1b7' + moved + '\x1b8\x1b[?2026l'));
+    }
+    // Ink reasserts DECTCEM on colour-only repaints. A redundant show inside
+    // DEC 2026 can stall Orca; report only changes to the physical terminal.
+    private cursorFrame(text: string, layers: string) {
+      const show = '\x1b[?25h', hide = '\x1b[?25l';
+      const restore = this.restoreCell;
+      this.restoreCell = '';
       if (text.includes('\x1b[?1049')) this.cursorShown = false;
-      const hideAt = text.lastIndexOf('\x1b[?25l');
-      const showAt = text.lastIndexOf(show);
-      if (showAt < 0 && hideAt < 0) return text;
-      const redundant = this.cursorShown && hideAt < 0 && showAt > 0 && text.endsWith(show);
-      this.cursorShown = showAt > hideAt;
-      return redundant ? text.slice(0, -show.length) : text;
+      const wasVisible = this.cursorShown && !restore;
+      const hideAt = text.lastIndexOf(hide), showAt = text.lastIndexOf(show);
+      if (showAt >= 0 || hideAt >= 0) this.cursorShown = showAt > hideAt;
+      const caret = this.softCaret();
+      if (caret || restore) {
+        const before = wasVisible ? hide : '';
+        const after = !caret && this.cursorShown ? show : '';
+        return {before, content: restore + text.replace(/\x1b\[\?25[hl]/g, '') + layers + caret, after};
+      }
+      const redundant = wasVisible && hideAt < 0 && showAt > 0 && text.endsWith(show);
+      return {before: '', content: (redundant ? text.slice(0, -show.length) : text) + layers, after: ''};
+    }
+    /** Ink lays out one column less than the screen has. That last one belongs to nobody and would show the terminal's own ground: carry each docked row into it. */
+    private edges(): string {
+      const x = this.columns - 1, ink = plane.dockInk;
+      let out = '';
+      if (!slabs()) return out;
+      for (let y = plane.height; x > 0 && y < this.rows; y++) {
+        const cell = ink.cellAt(x - 1, y);
+        if (!cell || ink.cellAt(x, y) || glassAt(cell.bg)) continue;
+        const line = cell.text === '▄' || cell.text === '─';
+        if (line || cell.bg) out += `\x1b[${y + 1};${x + 1}H\x1b[0m${cell.style}${line ? cell.text : ' '}`;
+      }
+      return out && '\x1b7' + out + '\x1b8';
     }
     get isTTY(): boolean {return Boolean(terminal.isTTY);}
     get columns(): number {return terminal.columns ?? 80;}
@@ -134,9 +210,21 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
           if (options.handoff.outgoing()) inkText = inkText.replaceAll('\x1b[?1049l', '')
             .replaceAll('\x1b[?1006l', '').replaceAll('\x1b[?1000l', '\x1b[?1000h');
         }
-        const content = this.cursorFrame(inkText.replace(synchronized, '')) + restoration.join('');
+        // Compose known Ink frames once. For unknown controls, keep the original stream and overlay the glass.
+        const ground = !options.handoff?.outgoing() && pageGround()().backgroundColor;
+        if (!ground || inkText.includes('\x1b[?1049l')) glass = undefined;
+        else if (!glass && drawsGlass(inkText)) glass = new PageGlass();
+        const whole = glass?.instead(inkText, this.columns, this.rows, owned, beneath);
+        const page = whole === undefined ? glass?.after(inkText, this.columns, this.rows, owned, beneath) ?? '' : '';
+        if (whole !== undefined) inkText = whole;
+        if (!glass?.active) glass = undefined;
+        flow();
+        // Erased cells take the page's colour, not the terminal's.
+        const canvas = canvasBg();
+        if (canvas) inkText = inkText.replace(/(?:\x1b\[[\d;]*H)?\x1b\[[02]?J/g, erase => rgb(canvas, true) + erase + '\x1b[49m');
+        const {before, content, after} = this.cursorFrame(inkText.replace(synchronized, ''), page + (options.handoff?.outgoing() ? '' : this.edges()) + restoration.join(''));
         restoration = undefined;
-        if (content) plane.observeWrite(terminal.write('\x1b[?2026h' + content + '\x1b[?2026l', done));
+        if (content || before || after) plane.observeWrite(terminal.write(before + '\x1b[?2026h' + content + '\x1b[?2026l' + after, done));
         else done();
       } catch (error) {restoration = undefined; done(error instanceof Error ? error : new Error(String(error)));}
     }
@@ -145,11 +233,13 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
       else done();
     }
   }();
-  const resize = () => {resized = true; resetClearBaseline(); plane.hide(); output.emit('resize');};
+  const releaseCaret = () => {const text = output.releaseCaret(); if (text) plane.observeWrite(terminal.write(text));};
+  const stopFocus = subscribeTerminalFocus(() => {if (terminalFocus() === false) releaseCaret(); else flow();});
+  const resize = () => {releaseCaret(); glass = undefined; resized = true; resetClearBaseline(); plane.resized(); output.emit('resize');};
   terminal.on('resize', resize);
   const stopPerf = perf.acquireMonitor();
   let cleaned = false;
-  const cleanup = () => {if (cleaned) return; cleaned = true; stopPerf(); plane.dispose(); terminal.removeListener('resize', resize);};
+  const cleanup = () => {if (cleaned) return; cleaned = true; clearTimeout(water); stopFocus(); releaseCaret(); stopPerf(); plane.dispose(); terminal.removeListener('resize', resize);};
   const wrap = (content: ReactNode) => {
     const provided = <TerminalPlaneContext.Provider value={plane}>{content}</TerminalPlaneContext.Provider>;
     return perf.active
@@ -172,7 +262,7 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
   const exited = ink.waitUntilExit().finally(() => {cleanup(); output.destroy();});
   // Consumers may use unmount without awaiting exit; detach immediately in that case as well.
   return {...ink, rerender: content => ink.rerender(wrap(content)), unmount: () => {cleanup(); ink.unmount();},
-    clear: () => {resetClearBaseline(); plane.hide(); ink.clear();}, waitUntilExit: () => exited,
+    clear: () => {releaseCaret(); resetClearBaseline(); plane.hide(); ink.clear();}, waitUntilExit: () => exited,
     waitUntilRenderFlush: async () => {
       await ink.waitUntilRenderFlush(); plane.flushPending();
       await new Promise<void>((resolve, reject) => terminal.write('', error => error ? reject(error) : resolve()));

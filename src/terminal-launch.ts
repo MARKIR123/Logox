@@ -9,6 +9,15 @@ function releaseHandoff() {
   if (process.platform === 'win32' && process.stdout.isTTY) process.stdout.write('\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1049l');
 }
 
+/**
+ * For an exit that cannot wait for the renderer: its last writes, the way back to the shell's own screen among them, may still be queued and are lost with
+ * the process. A terminal write is synchronous, so this one arrives. Input modes first, then the cursor, then the screen.
+ */
+export const LEAVE_TERMINAL = '\x1b[?2026l\x1b[<u\x1b[?9001l\x1b[?2004l\x1b[?1004l\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[0m\x1b[0 q\x1b[?25h\x1b[?1049l';
+export function leaveTerminal() {
+  if (process.stdout.isTTY) process.stdout.write(LEAVE_TERMINAL);
+}
+
 /** Shutdown can fail before the parent knows about the replacement. */
 export function guardTerminalHandoff() {
   process.once('exit', releaseHandoff);

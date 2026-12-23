@@ -3,27 +3,27 @@ import {cardRowId, copyTargetId, isFaultFold} from './fold-id.js';
 import {isDirector} from '../../runtime/director-id.js';
 import type {Activity, Step} from '../../runtime/contracts.js';
 import {stepElapsed} from '../../runtime/steps.js';
-import wrapAnsi from 'wrap-ansi';
 import {expandedTint, faintColor, quietRail, windowAccent} from '../appearance/colors.js';
 import {clipSegments, pushToolLine, type ToolLine} from './tool-card.js';
 import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
 import {STOP_LABEL, STOPPING_LABEL, stopControl, type StopState} from './stop-control.js';
+import {familyPart} from '../appearance/family.js';
 import {hoverStyle} from '../appearance/hover.js';
 import {palette} from '../appearance/theme.js';
 import {clipLine, displayWidth as stringWidth, patchRow, safeText, segmenter, wrapCells} from '../terminal/text.js';
 export {patchRow};
 import {userLabel} from '../../config/user-profile.js';
-import {ownerColor, ownerHeader, ownerStyle, type ActorStyle, type ActorStyles} from '../appearance/actor-style.js';
+import {customActivityFrames, ownerColor, ownerHeader, ownerStyle, type ActorStyle, type ActorStyles} from '../appearance/actor-style.js';
 import {cast} from '../../actors/ensemble.js';
 import {type Row} from './viewport.js';
 import type {ContentCell} from './selection.js';
-import {borderWithCopy, layoutMarkdown, type MarkdownLine, type SourceCell} from './markdown.js';
+import {borderWithCopy, layoutMarkdown, wrapWords, type MarkdownLine, type SourceCell} from './markdown.js';
+import {callMark, callMarkColor, toolMark} from '../appearance/call-mark.js';
 import {stepStatus, stepIcon, thinkingDuration, swarmElapsed, subtitleClock} from '../appearance/animation.js';
 
 /** Separator between row parts; always its own muted segment. */
 export const SEPARATOR = ' · ';
-/** The same tool mark on a standalone card and in a compact Script row. */
-export const TOOL_MARK = '▮';
+export {TOOL_MARK, toolMark} from '../appearance/call-mark.js';
 
 /** The `■ Stop` control of a card header: drawn at the end of the status by `pushCardHeader`, its hit region computed from the row that draws it (`timeline/stop-control.ts:stopControl`). */
 export interface HeaderStop {readonly state: StopState; readonly windowColor: string; readonly action: SceneAction}
@@ -73,6 +73,8 @@ export interface SceneAction {
   readonly expanded?: boolean;
   readonly owner?: string;
   readonly value?: string;
+  /** A jump can reveal its destination without toggling it. */
+  readonly openFold?: string;
   /** What a `copy_text` action copied, for its notice: `code`, `table`, `math` or `mermaid`. */
   readonly label?: string;
   readonly imageNumber?: number;
@@ -92,6 +94,8 @@ export interface SceneRow extends Row {
    * whether the row's rail cell is the block's too (a top-level block). Every row of the block carries the same band, so the block lights up as one.
    */
   readonly band?: {readonly color: string; readonly from: number; readonly to: number; readonly rail: boolean; readonly open: boolean};
+  /** Line drawing of the Markdown layout (a block's rule, a table's row), which a look may replace; words never carry it. */
+  readonly drawn?: 'open' | 'close' | 'table';
   /** Marks the header of a user turn (a human message, or the Director's assignment in an actor window): the sticky header pins the latest one above the viewport. */
   readonly turnStart?: boolean;
   /** Painted outside the speaker's content. Never repeated on the pinned question or copied. */
@@ -99,7 +103,7 @@ export interface SceneRow extends Row {
   /** The header of an open chat block (a released report, a peer message) whose body runs on below: while that body is in view and the header is not, the header pins at the top with its `▾` (`timeline/timeline-overlay.ts:stickyIndex`). The value is the block's fold. */
   readonly foldHead?: string;
   /** A hover fade (`timeline/timeline-overlay.ts`): the plane eases `level` from 0 to 1 while `hover.foldId === id` is hovered and back, and asks `paint` for the row's segments at each level. */
-  readonly glow?: {readonly id: string; readonly fadeMs?: number; readonly paint: (level: number) => readonly SceneSegment[]};
+  readonly glow?: {readonly id: string; readonly fadeMs?: number; readonly soft?: boolean; readonly paint: (level: number) => readonly SceneSegment[]};
   readonly bg?: string;
   readonly prefixSegments?: readonly SceneSegment[];
   readonly suffixSegments?: readonly SceneSegment[];
@@ -127,6 +131,10 @@ export function resolveRailColor(surfaceColor: string, tone: RailTone = 'surface
   }
 }
 
+/** The gutter of a nested timeline: Classic draws the owner's rail, Retro Modern only steps in. */
+/** A thought that has ended is no tool call: Retro Modern keeps its own sign for it. */
+const thoughtMark = familyPart('▮', '∴');
+const nestRail = familyPart('│ ', '  ');
 /** Resolve the surface owner colour of a timeline (Director window, actor window, or inline actor/Anamnesis card). */
 export function timelineOwnerColor(ownerId: string, roles: ActorStyles = cast): string {
   if (ownerId === 'anamnesis') return palette.anamnesis;
@@ -239,6 +247,8 @@ export interface RowBuilder {
     /** Color of the leading `▮` when it should not follow the step state. */
     mark?: string | undefined;
     markColor?: string;
+    /** A row that stands for several calls wears the mark of one, although it is expandable. */
+    group?: boolean;
     faultLabel?: string;
     bodyLines: readonly string[];
     status?: string;
@@ -383,6 +393,7 @@ class MarkdownSceneRow {
   readonly bg?: string;
   readonly prefixSegments?: readonly SceneSegment[];
   readonly suffixSegments?: readonly SceneSegment[];
+  readonly drawn?: 'open' | 'close' | 'table';
   readonly #mdLine: MarkdownLine;
   constructor(
     messageId: string, line: number, text: string, displayText: string, railColor: string,
@@ -407,6 +418,8 @@ class MarkdownSceneRow {
     if (bg) this.bg = bg;
     if (prefixSegments) this.prefixSegments = prefixSegments;
     if (suffixSegments) this.suffixSegments = suffixSegments;
+    const drawn = mdLine.fence ?? (mdLine.hoverKey === undefined ? undefined : 'table');
+    if (drawn) this.drawn = drawn;
     this.#mdLine = mdLine;
   }
   get sourceCells(): readonly SourceCell[] {
@@ -439,7 +452,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     const ownerClr = timelineOwnerColor(ownerId, roles);
     const frameBg = bg ?? base.bg;
     const left = Math.min(2, Math.max(0, base.innerWidth - 1));
-    const gutterText = left >= 2 ? '│ ' : left === 1 ? '│' : '';
+    const gutterText = left > 0 ? nestRail().slice(0, Math.min(2, left)) : '';
     return {
       leftSegments: gutterText ? [...base.leftSegments, {text: gutterText, color: quietRail(ownerClr), ...(frameBg ? {bg: frameBg} : {})}] : base.leftSegments,
       rightSegments: base.rightSegments,
@@ -562,7 +575,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     for (const paragraph of body.split('\n')) {
       const wrapped = !paragraph.includes('\x1b') && stringWidth(paragraph) <= f.innerWidth
         ? [paragraph]
-        : wrapAnsi(paragraph, f.innerWidth, {hard: true, trim: false}).split('\n');
+        : wrapWords(paragraph, f.innerWidth);
       for (let index = 0; index < wrapped.length; index++) {
         const value = wrapped[index]!;
         const padTail = needSuffix ? Math.max(0, f.innerWidth - stringWidth(value)) : 0;
@@ -674,10 +687,10 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const tail = statusSegments(frame.innerWidth), at = rows.length;
       pushFramedLine(id, railColor, [
         ...label,
-        {text: separator, color: palette.muted},
+        {text: separator, color: palette.muted, selectionKey: id + ':task_sep', selectionOffset: 0},
         titleSegment,
         ...titleTail,
-        ...(mark ? [mark] : []),
+        ...(mark ? [title ? mark : {...mark, selectionKey: id + ':header_fold', selectionOffset: 0}] : []),
         {text: ' '.repeat(Math.max(0, frame.innerWidth - used - statusW))},
         ...tail.segments,
       ], frame, action);
@@ -688,7 +701,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
     // Keep identity and status visible; the complete task gets its own wrapped rows.
     const header = [...label];
     // Narrow: the mark follows the label on the header row; the wrapped title rows stay pure text (copied as written).
-    const markOnHeader = mark ? [mark] : [];
+    const markOnHeader = mark ? [{...mark, selectionKey: id + ':header_fold', selectionOffset: 0}] : [];
     if (labelW + markW * markOnHeader.length + statusW + 1 <= frame.innerWidth) {
       const tail = statusSegments(frame.innerWidth), at = rows.length;
       header.push(...markOnHeader, {text: ' '.repeat(frame.innerWidth - labelW - markW * markOnHeader.length - statusW)}, ...tail.segments);
@@ -740,7 +753,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
           : opts.status ?? '';
       const live = opts.step?.state === 'running';
       // The leading icon is a status, never the fold state: the live thinking glyph, or `▮` (red on a failure, muted on a cancel; `markColor`). The fold mark closes the row (`timeline/fold-mark.ts`).
-      const icon = thinking && opts.step ? stepIcon(opts.step, Date.now(), false) : opts.mark ?? TOOL_MARK;
+      const icon = thinking && opts.step ? terminal ? thoughtMark() : stepIcon(opts.step, Date.now(), false) : opts.mark ?? (opts.step ? callMark(opts.step) : toolMark());
       const collateral = opts.step?.disposition === 'skipped' || opts.step?.state === 'cancelled';
       const fault = collateral ? '' : opts.step?.disposition === 'denied' ? 'Denied' : opts.step?.disposition === 'timeout' ? 'Timed out' : opts.step?.disposition === 'error' || opts.step?.state === 'failed' ? 'Error' : '';
       const isTool = !thinking;
@@ -795,7 +808,7 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       const summaryPieces: SceneSegment[] = summarySource.length ? [separator(SEPARATOR, opts.id + ':summary_sep'),
         ...summarySource.flatMap(splitSeparators).map((s, index) => ({...s, ...(isHovered && quiet(s.color) ? {color: highlightColor} : {}),
           selectionKey: s.selectionKey ?? opts.id + ':summary:' + index, selectionOffset: s.selectionOffset ?? 0}))] : [];
-      const lead: SceneSegment[] = opts.expandable ? [] : [{text: icon + ' ', color: opts.markColor ?? (fault ? palette.error : isHovered ? highlightColor : thinking && opts.step && !terminal ? highlightColor : palette.muted), selectionKey: opts.id + ':icon', selectionOffset: 0}];
+      const lead: SceneSegment[] = opts.expandable && !opts.group ? [] : [{text: icon + ' ', color: opts.markColor ?? (fault ? palette.error : isHovered ? highlightColor : thinking && opts.step && !terminal ? highlightColor : !thinking && opts.step && !terminal && callMarkColor(opts.step, highlightColor) || palette.muted), selectionKey: opts.id + ':icon', selectionOffset: 0}];
       // The elapsed time always follows the content inline and faint; the far right is reserved for run state (`■ Stop`).
       let tail: SceneSegment[] = [
         ...summaryPieces,
@@ -819,8 +832,9 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       if (opts.wrapTitle && opts.open && cells(left) + cells(markPieces) > room) {
         // Keep the statistics and fold mark intact on the last line. Never repeat a clipped heading in the body.
         const lines = wrapSegments(titlePieces, Math.max(1, titleAndResult), true);
+        if (lead.length) lines.forEach((line, i) => line.unshift(...(i ? [{text: ' '.repeat(cells(lead))}] : lead)));
         const last = lines.at(-1)!;
-        if (cells(last) + cells(tail) <= titleAndResult) last.push(...tail);
+        if (cells(last) + cells(tail) <= room - cells(markPieces)) last.push(...tail);
         else if (tail.length) lines.push(tail[0]?.separator ? tail.slice(1) : tail);
         left = lines.pop()!;
         for (const line of lines) {
@@ -842,8 +856,8 @@ export function createBuilder(width: number, hoveredFoldId: string | null, roles
       if (stop && docked) rows[firstRow] = patchRow(rows[firstRow]!, {controls: [{...stop.region, action: opts.stop!.action, disabled: opts.stop!.disabled}]});
       if (opts.step) for (let index = firstRow; index < rows.length; index++) {
         const row = rows[index]!;
-        const frames = opts.ownerId && roles[opts.ownerId]?.thinkingAnimation ? roles[opts.ownerId]?.thinkingAnimation : undefined;
-        rows[index] = patchRow(row, {animation: {step: opts.step, thinking, highlighted: hoveredFoldId === opts.id, actorColor: highlightColor, frames, ...(opts.step.briefCheck ? {clockStart: opts.step.briefCheck.startedAt} : {})}});
+        const role = thinking && opts.ownerId ? ownerStyle(opts.ownerId, roles) : undefined;
+        rows[index] = patchRow(row, {animation: {step: opts.step, thinking, highlighted: hoveredFoldId === opts.id, actorColor: highlightColor, frames: opts.ownerId ? customActivityFrames(opts.ownerId, role) : undefined, ...(opts.step.briefCheck ? {clockStart: opts.step.briefCheck.startedAt} : {})}});
       }
       // Open, the lead corner closes the card under its body (below); folded, it hangs under the header.
       const taken = takeLeadCorner();
@@ -992,6 +1006,7 @@ export function appendActorCard(
   const roles: ActorStyles = opts.roles ?? cast;
   const role: ActorStyle = ownerStyle(opts.owner, roles) ?? {symbol: '◇', name: opts.owner, title: opts.owner, color: palette.accent};
   const ownerClr = timelineOwnerColor(opts.owner, roles);
+  const frames = customActivityFrames(opts.owner, role);
   const shortStatus = opts.status.split(' · ')[0]!.replace('Awaiting approval', 'Approval?').replace('Awaiting answer', 'Answer?');
   const firstRow = builder.rows.length;
   const isHovered = builder.hoveredFoldId === opts.id;
@@ -1040,7 +1055,7 @@ export function appendActorCard(
   );
   if (opts.open) {
     opts.renderBody(inlineFrame, ownerClr, action, headFrame);
-    // The `⎿` corner is where the rail ends: open, a failure reason closes the card under its body (folded, it hangs right under the header).
+    // Open, a failure reason closes the card under its body; folded, it hangs right under the header. The corner is indented the same either way.
     resultText?.corner?.(headFrame);
   }
   opts.renderFooter?.(headFrame);
@@ -1065,7 +1080,8 @@ export function appendActorCard(
         ...(isHeader && live.clock && opts.subtitle?.clockStart !== undefined ? {clockStart: opts.subtitle.clockStart} : {}),
         ...(isHeader && live.activity ? {live: true} : {}),
         open: opts.open,
-        frames: role.thinkingAnimation,
+        ...(isCardOuter && {highlighted: isHovered}),
+        frames,
       },
     });
   }

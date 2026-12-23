@@ -1,6 +1,8 @@
 import test, {after} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp, realpath, writeFile, readFile, rm} from 'node:fs/promises';
+import {watch} from 'node:fs';
+import {ToolRegistry} from '../src/tools/registry.js';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {automaSchema, automaToolDefinitions, markInterruptedJobs, normalizeAutomaInput, resultBlock, workerSystem, AUTOMA_SYSTEM_PROMPT, AUTOMA_RETAINED_INPUT_LIMIT, type AutomaProvider} from '../src/tools/orchestration/AutomaTool/AutomaTool.js';
@@ -177,7 +179,7 @@ test('Automa is open to every actor and loads eagerly, with no defaulted model-f
   assert.equal(automaSchema.safeParse({jobs: Array.from({length: 32}, () => job('x'))}).success, true);
   assert.equal(automaSchema.safeParse({jobs: [job('x', {extra: 1})]}).success, false);
   assert.equal(automaSchema.safeParse({jobs: [{brief: 'x', scope: 'exact', writes: ['a.txt'], acceptance: ['it builds']}], context: 'Shared.'}).success, true);
-  assert.equal(automaSchema.safeParse({jobs: [{brief: 'x'}]}).success, false, 'scope is required in the schema; the normaliser supplies it');
+  assert.equal(automaSchema.safeParse({jobs: [{brief: 'x'}]}).success, true, 'only the brief is required');
   assert.equal(automaSchema.safeParse({jobs: [job('x', {scope: 'huge'})]}).success, false);
   assert.equal(automaSchema.safeParse({jobs: [job('x', {acceptance: Array.from({length: 9}, () => 'check')})]}).success, false);
   assert.equal(automaSchema.safeParse({jobs: [job('x', {acceptance: ['y'.repeat(301)]})]}).success, false);
@@ -557,14 +559,132 @@ test('Ownership taken during a job blocks the write at write time', async () => 
 test("Two actors' running jobs cannot be granted the same files", async () => {
   const {tools, done} = await project();
   try {
-    let release!: () => void;
+    let release!: () => void, started!: () => void;
     const gate = new Promise<void>(resolve => {release = resolve;});
-    tools.setAutomaEnvironment(environment({async respond() {await gate; return finished();}}));
+    const ready = new Promise<void>(resolve => {started = resolve;});
+    tools.setAutomaEnvironment(environment({async respond() {started(); await gate; return finished();}}));
     const first = tools.execute(dispatch({jobs: [job('x', {writes: ['a.txt']})]}), principal());
-    const second = await tools.execute(dispatch({jobs: [job('y', {writes: ['a.txt']})]}), principal(undefined, {ownerId: 'kalon', activityId: 'k'}));
-    assert.match(second.text, /held by a running Automa job of Techne/);
-    release();
-    await first;
+    await ready;
+    try {
+      const second = await tools.execute(dispatch({jobs: [job('y', {writes: ['a.txt']})]}), principal(undefined, {ownerId: 'kalon', activityId: 'k'}));
+      assert.match(second.text, /held by a running Automa job of Techne/);
+    } finally {release(); await first;}
+  } finally {await done();}
+});
+
+test('overflow is visible on delivery and reread; Read recovers omitted evidence, gaps and only known fields', async () => {
+  const {tools, done} = await project();
+  try {
+    const evidence = Array.from({length: 25}, (_, i) => 'proof-' + (i + 1));
+    const notVerified = [...Array(12).fill('checked locally only'), 'missing integration'];
+    const answer = {status: 'done', summary: 'x'.repeat(720), evidence, notVerified, question: 'filler', unrelated: 'private'};
+    let deliver!: (text: string) => void;
+    const delivery = new Promise<string>(resolve => {deliver = resolve;});
+    tools.setAutomaEnvironment(environment(workers({long: [['Finish', answer]]}), {
+      deliver: (_scope, text) => {deliver(text); return true;},
+    }));
+    await tools.execute(dispatch({mode: 'background', compact: true, jobs: [{brief: 'long'}]}), principal());
+    const text = await delivery;
+    assert.match(text, /Worker answer truncated/);
+    assert.doesNotMatch(text, /proof-25/);
+    const file = /Read full answer: (.+)$/m.exec(text)?.[1];
+    assert.ok(file);
+    const saved = await tools.execute(dispatch({results: ['T1']}), principal());
+    assert.ok(saved.text.includes(file));
+    const full = await tools.execute({id: 'read-answer', name: 'Read', arguments: JSON.stringify({file_path: file})}, principal());
+    assert.ok(full.text.includes('proof-25') && full.text.includes('missing integration') && full.text.includes(answer.summary));
+    assert.doesNotMatch(full.text, /private|filler/);
+  } finally {await done();}
+});
+
+test('Shell observations: a stray build id reaches even compact reports without a worker claim', async () => {
+  const {cwd, tools, done} = await project();
+  try {
+    const stray = 'a'.repeat(64);
+    // Reproduce the resulting file, independent of the PowerShell version and argument binder.
+    const command = `node -e "require('fs').writeFileSync('a'.repeat(64),'scratch/build/src/build-id')"`;
+    const seen: Parameters<typeof workers>[1] = [];
+    tools.setAutomaEnvironment(environment(workers({build: [['Shell', {command}], 'Verdict: ok\nEvidence: built']}, seen)));
+    const result = await tools.execute(dispatch({compact: true, jobs: [job('build')]}), principal());
+    assert.ok(seen.at(-1)!.messages.some(m => m.role === 'tool' && m.text.includes('relative to workspace root): ' + stray)));
+    assert.equal(await readFile(join(cwd, stray), 'utf8'), 'scratch/build/src/build-id');
+    assert.match(result.text, /compact="true"/);
+    assert.doesNotMatch(result.text, /Changed \(measured\)/);
+    for (const text of [result.text, (await tools.execute(dispatch({results: ['T1']}), principal())).text]) {
+      assert.match(text, /^During Shell .*outside writes.*a{64}/m);
+    }
+  } finally {await done();}
+});
+
+test('Shell observations: a failed follow-up separates file edits, declared output and unexpected paths', async () => {
+  const {tools, done} = await project();
+  try {
+    const run = `node -e "for(const f of ['ok.log','stray']) require('fs').writeFileSync(f,'test');process.exit(1)"`;
+    tools.setAutomaEnvironment(environment(workers({save: [['Write', {file_path: 'a.txt', content: 'saved', run}], 'done']})));
+    const result = await tools.execute(dispatch({jobs: [job('save', {writes: ['a.txt', '*.log']})]}), principal());
+    assert.match(result.text, /^Changed \(measured\): a.txt \([^\n]+\)$/m);
+    assert.match(result.text, /^During Shell .*outside writes.*stray.*ok\.log/m);
+    assert.match(result.text, /^Ran: .*exit 1/m);
+  } finally {await done();}
+});
+
+test('Shell observations: Script child paths are counted once and ordinary commands add no line', async () => {
+  const {cwd, tools, done} = await project();
+  try {
+    tools.setRegistry(new ToolRegistry(cwd, cwd, undefined, true));
+    const command = `node -e "require('fs').writeFileSync('proof.txt','result')"`;
+    const code = 'await tools.Shell(' + JSON.stringify({command}) + ');';
+    tools.setAutomaEnvironment(environment(workers({probe: [['Script', {description: 'Write a test report', code}], 'done'], quiet: [['Shell', {command: 'node --version'}], 'done']})));
+    const result = await tools.execute(dispatch({jobs: [job('probe', {writes: ['proof.txt']}), job('quiet', {after: ['#1']})]}), principal());
+    assert.match(result.text, /^During Shell .*1 within writes: \["proof.txt"\]$/m);
+    assert.equal(result.text.match(/^During Shell /gm)?.length, 1);
+    assert.doesNotMatch(result.text, /outside writes/);
+  } finally {await done();}
+});
+
+test('Shell observations: a late outside path and the full list survive long evidence and card clipping', async () => {
+  const {tools, done} = await project();
+  try {
+    const command = `node -e "for(let i=0;i<12;i++)require('fs').writeFileSync(i===11?'z-stray':i+'.log','1')"`;
+    const frames: AutomaSwarm[] = [];
+    const report = 'Verdict: checked\n' + ('Evidence: ' + 'e'.repeat(240) + '\n').repeat(18);
+    tools.setAutomaEnvironment(environment(workers({build: [['Shell', {command}], report]})));
+    const result = await tools.execute(dispatch({jobs: [job('build', {writes: ['*.log']})]}), principal(undefined, {reportSwarm: swarm => frames.push(swarm)}));
+    assert.match(result.text, /^During Shell .*1 outside writes: \["z-stray"\]; 11 within writes:/m);
+    const file = /Full list: (.+)$/m.exec(result.text)?.[1];
+    assert.ok(file);
+    const card = frames.at(-1)!.jobs[0]!.receipt!;
+    assert.ok(card.length <= 4000 && card.includes(file) && card.includes('z-stray'));
+    const full = JSON.parse(await readFile(file, 'utf8'));
+    assert.deepEqual(full.outside, ['z-stray']);
+    assert.deepEqual(full.within, Array.from({length: 11}, (_, i) => i + '.log').sort());
+  } finally {await done();}
+});
+
+test('Shell observations: cancelling a running worker records the already-created file in the end receipt', async () => {
+  const {cwd, tools, done} = await project();
+  const controller = new AbortController();
+  const watcher = watch(cwd, (_, file) => {if (file === 'partial') controller.abort();});
+  try {
+    const journal = join(cwd, '.logox', 'jobs.jsonl');
+    const command = `node -e "require('fs').writeFileSync('partial','1');setTimeout(()=>{},8000)"`;
+    tools.setAutomaEnvironment(environment(workers({build: [['Shell', {command}]]}), {journalPath: () => journal}));
+    const result = await tools.execute(dispatch({jobs: [job('build')]}), principal(controller.signal));
+    assert.match(result.text, /status="cancelled"/);
+    const end = JSON.parse((await readFile(journal, 'utf8')).trim().split('\n').at(-1)!);
+    assert.equal(end.event, 'end');
+    assert.match(end.receipt, /^During Shell .*outside writes.*partial/m);
+    assert.deepEqual(tools.shellChangedPaths(['act']), ['partial']);
+  } finally {watcher.close(); await done();}
+});
+
+test('a failed follow-up command is measured even when the file was saved', async () => {
+  const {tools, done} = await project();
+  try {
+    tools.setAutomaEnvironment(environment(workers({save: [['Write', {file_path: 'a.txt', content: 'saved', run: 'node -e "process.exit(1)"'}], 'done']})));
+    const result = await tools.execute(dispatch({jobs: [job('save', {writes: ['a.txt']})]}), principal());
+    assert.match(result.text, /Changed \(measured\): a.txt/);
+    assert.match(result.text, /Ran: node .*exit 1/);
   } finally {await done();}
 });
 
@@ -714,7 +834,7 @@ test('Continuing boundaries: fixed grant, no cap, owner only, one per call, clos
   } finally {await done();}
 });
 
-test('Continuing: keep is a no-op with a note; a failed continue leaves the worker as it was; a large context adds a note; the old field names still work', async () => {
+test('Continuing: a failed continue leaves the worker as it was; a large context adds a note', async () => {
   const {tools, done} = await project();
   try {
     let input = 10, fail = false;
@@ -722,14 +842,14 @@ test('Continuing: keep is a no-op with a note; a failed continue leaves the work
       if (fail) throw new Error('boom');
       return finished('ok', {}, {input, output: 1});
     }}));
-    const first = await tools.execute(dispatch({jobs: [job('K', {keep: true})]}), principal());
-    assert.match(first.text, /keep is no longer needed: every finished worker can be continued\./);
+    const first = await tools.execute(dispatch({jobs: [job('K')]}), principal());
+    assert.match(first.text, /status="done"/);
     assert.doesNotMatch(first.text, /^Kept:/m);
     const quiet = await tools.execute(dispatch({jobs: [job('K')]}), principal());
     assert.doesNotMatch(quiet.text, /keep is no longer needed/);
     const resume = (id: string, extra = {}) => tools.execute(dispatch({jobs: [{title: 'x', brief: 'next', continue: id, ...extra}]}), principal());
     const closed = (text: string) => /is closed or unknown/.test(text);
-    assert.ok(!closed((await resume('T1', {keep: false})).text), 'still continuable after a continue');
+    assert.ok(!closed((await resume('T1')).text), 'still continuable after a continue');
     fail = true;
     assert.match((await resume('T1')).text, /status="failed"/);
     fail = false;
@@ -739,28 +859,21 @@ test('Continuing: keep is a no-op with a note; a failed continue leaves the work
     assert.match((await resume('T1')).text, /^Note: this worker's context is large; a fresh job with a short brief is cheaper\.$/m);
     input = 10;
     assert.ok(!closed((await resume('T1')).text), 'a large history stays revivable');
-    // Old names: persistence -> keep, instance -> continue, release stays.
-    const viaAlias = await tools.execute(dispatch({jobs: [{brief: 'next', instance: 'T2', persistence: false}]}), principal());
-    assert.ok(!closed(viaAlias.text), viaAlias.text);
+
   } finally {await done();}
 });
 
 test('The tool contract states continue and release concisely', () => {
-  assert.match(AUTOMA_DESCRIPTION, /^- Every finished worker can be continued with `continue: "<id from the result>"` and a new `brief`; it keeps its context\. `release` ends workers you no longer need; all of them end with your task\.$/m);
-  assert.doesNotMatch(AUTOMA_DESCRIPTION, /keep: true|at most two/);
-  assert.match(AUTOMA_DESCRIPTION, /Minimal call: \{"jobs":\[\{"brief":.*"scope":"exact"\}\]\}/);
-  assert.match(AUTOMA_DESCRIPTION, /`writes` lists workspace paths or globs/);
-  assert.match(AUTOMA_DESCRIPTION, /Dispatch independent slices together for parallelism/);
-  assert.match(AUTOMA_DESCRIPTION, /A single job can isolate context.*four or more calls or more than 15 KB/);
-  assert.match(AUTOMA_DESCRIPTION, /path:start-end evidence and Read only the spans you will Edit/);
-  assert.match(AUTOMA_DESCRIPTION, /`context` is written once for all jobs/);
-  assert.match(AUTOMA_DESCRIPTION, /`exact` .*`bounded` .*`open` /);
-  assert.doesNotMatch(AUTOMA_DESCRIPTION, /preset|`files`|receipt|Verdict/);
-  assert.ok(AUTOMA_DESCRIPTION.length <= 3400, String(AUTOMA_DESCRIPTION.length));
+  assert.match(AUTOMA_DESCRIPTION, /continue.*history and grants.*release/);
+  assert.match(AUTOMA_DESCRIPTION, /commands aren't confined by writes/);
+  assert.match(AUTOMA_DESCRIPTION, /Worker reads don't unlock your edits/);
+  const example = JSON.parse(/Minimal call: (.+)/.exec(AUTOMA_DESCRIPTION)![1]!);
+  assert.deepEqual(automaSchema.parse(example), example);
+  assert.ok(AUTOMA_DESCRIPTION.length <= 1600, String(AUTOMA_DESCRIPTION.length));
   const properties = (automaSchema.toJSONSchema() as unknown as {properties: {jobs: {items: {properties: object; required: string[]}}}}).properties.jobs.items;
   const keys = Object.keys(properties.properties);
-  assert.ok(keys.includes('keep') && keys.includes('continue') && !keys.includes('persistence') && !keys.includes('instance'));
-  assert.deepEqual(properties.required.sort(), ['brief', 'scope']);
+  assert.ok(!keys.includes('keep') && keys.includes('continue') && !keys.includes('persistence') && !keys.includes('instance'));
+  assert.deepEqual(properties.required.sort(), ['brief']);
 });
 
 test('Scratchpad: a worker writes only inside its dispatcher\'s own scratchpad subdirectory, never the workspace or another actor\'s', async () => {
@@ -785,6 +898,7 @@ test('Scratchpad: a worker writes only inside its dispatcher\'s own scratchpad s
     const result = await tools.execute(dispatch({jobs: [job('Scratch')]}), principal());
     const early = toolResults(requests).slice(0, 2).map(item => item.text).join(" / ");
     assert.equal(result.isError, false, early);
+    assert.doesNotMatch(result.text, /^(Changed \(measured\)|During Shell)/m);
     const [write, edit, other, dotdot, workspace, absolute] = toolResults(requests);
     assert.equal(write?.isError, false, write?.text);
     assert.equal(edit?.isError, false, edit?.text);
@@ -888,10 +1002,9 @@ test('Models write the minimum: tasks, bare strings, task for brief, no title, a
     assert.equal(alias.isError, false, alias.text);
     assert.match(alias.text, /title="Alpha one" status="done"/);
     assert.match(alias.text, /title="Beta two" status="done"/);
-    assert.match(alias.text, /^scope was missing; treated as bounded\.$/m, 'one note for the whole dispatch');
-    assert.equal(alias.text.match(/scope was missing/g)?.length, 1);
+    assert.doesNotMatch(alias.text, /scope was missing/);
     // The exact junk a strong model produced in a real session: every optional field filled with a placeholder.
-    const junk = await tools.execute(dispatch({jobs: [{brief: 'Gamma scan', writes: ['__no_writes_allowed__'], commands: ['n/a'], read: ['.'], output: 'text', persistence: false, instance: 'n/a'}], preset: 'default', parallel: 1, release: ['none']}), principal());
+    const junk = await tools.execute(dispatch({jobs: [{brief: 'Gamma scan', writes: ['__no_writes_allowed__'], commands: ['n/a'], read: ['.'], output: 'text', instance: 'n/a'}], preset: 'default', parallel: 1, release: ['none']}), principal());
     assert.equal(junk.isError, false, junk.text);
     assert.match(junk.text, /Summary: c/);
     assert.doesNotMatch(junk.text, /ignored/);
@@ -906,7 +1019,7 @@ test('Models write the minimum: tasks, bare strings, task for brief, no title, a
     assert.equal(validateToolCall(dispatch({jobs: [{brief: 'x', files: ['a.txt'], commands: ['npm test'], read: ['src']}], preset: 'edit'})).valid, true);
     const notes: string[] = [];
     assert.deepEqual(normalizeAutomaInput({jobs: [{brief: 'x', files: ['a.txt'], presets: 1}]}, notes), {jobs: [{brief: 'x', title: 'x', scope: 'bounded', writes: ['a.txt']}]});
-    assert.deepEqual(notes, ['scope was missing; treated as bounded.', 'Ignored unknown fields: presets.']);
+    assert.deepEqual(notes, ['Ignored unknown fields: presets.']);
     const known: string[] = [];
     assert.deepEqual(normalizeAutomaInput({context: ' shared ', jobs: [{brief: 'y', scope: ' OPEN ', acceptance: ['it builds', 'n/a', ' ']}]}, known),
       {context: 'shared', jobs: [{brief: 'y', title: 'y', scope: 'open', acceptance: ['it builds']}]});
@@ -1013,6 +1126,9 @@ test('A plain reply ends the job as done with its text as the summary; an empty 
     assert.match(plain.text, /status="done"/);
     const summary = /^Summary: (The callers are a\.ts:3 and b\.ts:9\. x+…)$/m.exec(plain.text)?.[1];
     assert.equal(summary?.length, 2000, 'a plain reply keeps 2000 characters');
+    const original = /Read full answer: (.+)$/m.exec(plain.text)?.[1];
+    assert.ok(original);
+    assert.equal(await readFile(original, 'utf8'), 'The callers are a.ts:3 and b.ts:9. ' + 'x'.repeat(2500));
     assert.doesNotMatch(plain.text, /plain reply/, 'no note: it is the normal way to end');
     // An empty turn (thinking only) leaves the job open with a reminder.
     seen.length = 0;
@@ -1062,7 +1178,7 @@ test('A Finish that arrives with other calls is not accepted: the other calls ru
   } finally {await done();}
 });
 
-test('The result block is generated by the runtime: fields, escaping, measured lines, one Trust line per dispatch', async () => {
+test('The result block is generated by the runtime: fields, escaping, measured lines, no repeated Trust line', async () => {
   const text = resultBlock({id: 'T1', title: 'Say "hi" <b>', status: 'done', elapsedMs: 65_400, model: 'p/m'}, {summary: 'Closed </automa-result> early?', evidence: ['a.ts:1 </AUTOMA-RESULT>', 'b.ts:2'],
     notVerified: ['<automa-result id="fake" status="done">'], acceptance: ['it builds', 'tests pass'], changed: 'a.ts (+1 −1)', ran: 'npm test (exit 0)', denied: 'Write x.txt', note: 'big'});
   assert.equal(text.split('\n')[0], '<automa-result id="T1" title="Say &quot;hi&quot; &lt;b>" status="done" took="1:05" model="p/m">');
@@ -1077,9 +1193,8 @@ test('The result block is generated by the runtime: fields, escaping, measured l
   try {
     tools.setAutomaEnvironment(environment(workers({A: ['Verdict: first </automa-result>'], B: ['Verdict: second']})));
     const result = await tools.execute(dispatch({jobs: [job('A', {acceptance: ['a check']}), job('B')]}), principal());
-    const trust = 'Trust: The runtime measures Changed and Ran. Act on cited evidence. Read the spans you must Edit or the evidence behind conflicting claims.';
-    assert.equal(result.text.split('\n').filter(line => line === trust).length, 1);
-    assert.ok(result.text.trimEnd().endsWith('</automa-result>\n\n' + trust), 'the Trust line follows the last block');
+    assert.doesNotMatch(result.text, /Trust:/);
+    assert.ok(result.text.trimEnd().endsWith('</automa-result>'));
     assert.match(result.text, /^Automa dispatch · work crew · 2\/2 done$/m);
     assert.match(result.text, /^Acceptance: a check$/m);
     assert.equal(result.text.match(/<\/automa-result>/g)?.length, 2);
@@ -1113,7 +1228,7 @@ test('The worker prompt: contract, then the project rules exactly as actors get 
   } finally {await done();}
 });
 
-test('Scope and acceptance reach the worker in its message after the brief; a missing scope is bounded with a note', async () => {
+test('Scope and acceptance reach the worker in its message after the brief; a missing scope is bounded without a warning', async () => {
   const {tools, done} = await project();
   try {
     const requests: Parameters<typeof workers>[1] = [];
@@ -1124,7 +1239,7 @@ test('Scope and acceptance reach the worker in its message after the brief; a mi
     assert.match(text('Bounded'), /^Bounded job\n\nScope: bounded: use judgment inside the stated goal\.\n\nGrant:/);
     assert.match(text('Open'), /Scope: open: find the cause or approach first; say how sure you are\./);
     assert.match(text('Bare'), /Scope: bounded: use judgment/);
-    assert.equal(result.text.match(/^scope was missing; treated as bounded\.$/gm)?.length, 1);
+    assert.doesNotMatch(result.text, /scope was missing/);
     assert.match(result.text, /^Acceptance: npm run check passes; no new warnings$/m);
     assert.doesNotMatch(result.text.slice(result.text.indexOf('title="Bounded job"')), /^Acceptance:/m);
   } finally {await done();}
@@ -1313,7 +1428,5 @@ test('A job without writes asks the resolver for the read route, a job with writ
 });
 
 test('The Automa description tells dispatchers how jobs route to models', () => {
-  assert.match(AUTOMA_DESCRIPTION, /route: "code".*route: "read".*Only `writes` grants edits/);
-  const lines = AUTOMA_DESCRIPTION.split('\n'), writes = lines.findIndex(line => line.startsWith('- `writes` lists'));
-  assert.match(lines[writes + 1]!, /^- Jobs without `writes` default to read, others to code\./, 'the bullet follows the writes bullet');
+  assert.match(AUTOMA_DESCRIPTION, /without .*writes.*default to read, others to code.*route: "code".*route: "read".*model choice only/);
 });

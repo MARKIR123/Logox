@@ -45,6 +45,32 @@ async function submit(app: Application, text: string) {
 async function page(app: Application, command: string) {await app.submit(command); const state = app.surfaces.getSnapshot(); assert.ok(state?.kind === 'page'); const text = state.tabs.find(tab => tab.id === command.slice(1))!.lines.join('\n'); app.surfaces.cancel(); return text;}
 async function rewind(app: Application) {await app.submit('/rewind'); const picker = app.surfaces.getSnapshot(); assert.ok(picker?.kind === 'picker'); await app.surfaces.choose(picker.id, picker.items[0]!.id);}
 
+test('Echoes can check a known previous session after /new without switching or injecting it', async () => {
+  const seen: string[] = [];
+  let sent = false;
+  const f = await fixture({async respond(request) {
+    const last = request.messages.findLast(message => message.role !== 'context');
+    if (!sent && last?.role === 'user' && last.text === 'lookup') {
+      sent = true;
+      assert.doesNotMatch(JSON.stringify(request.messages), /previous wording/);
+      return {message: {role: 'assistant', text: '', toolCalls: [{id: 'check', name: 'Echoes',
+        arguments: JSON.stringify({sessionId: 'first', round: 1})}]}, stop: 'tools', usage: {input: 10, output: 4}};
+    }
+    if (last?.role === 'tool') seen.push(last.text);
+    return {message: {role: 'assistant', text: 'ok'}, stop: 'complete', usage: {input: 10, output: 1}};
+  }});
+  try {
+    await submit(f.app, 'previous wording');
+    await f.app.submit('/new');
+    const current = f.app.sessionId;
+    await submit(f.app, 'lookup');
+    assert.notEqual(current, 'first');
+    assert.equal(f.app.sessionId, current);
+    assert.equal(seen.length, 1);
+    assert.match(seen[0]!, /"sessionId":"first".*"by":"human","text":"previous wording"/);
+  } finally {await f.cleanup();}
+});
+
 test('实际应用切换保持模型档位；每会话/角色用量独立恢复，同ID重建先flush，回退不重复或删消费', async () => {
   const f = await fixture();
   try {

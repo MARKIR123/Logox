@@ -5,8 +5,24 @@ import {accentFor} from '../appearance/accent.js';
 import {litRuleSegments, TAB_HOVER_INTENSITY, TAB_SPECULAR_SPREAD, type RuleLight} from '../appearance/lighting.js';
 import {palette} from '../appearance/theme.js';
 import {clipLine, safeText} from '../terminal/text.js';
+import {tabNavigation} from '../components/tab-row.js';
 
 export interface QuestionTab {readonly header: string; readonly answered: boolean}
+/** What the tab bar does with the key: enter it from the content's top row, leave it, or step through its tabs. */
+export type QuestionTabStep = ReturnType<typeof tabNavigation>;
+interface NavigationKey {
+  upArrow?: boolean; downArrow?: boolean; leftArrow?: boolean; rightArrow?: boolean; return?: boolean;
+  ctrl?: boolean; meta?: boolean; shift?: boolean;
+}
+/**
+ * Which tab the question page's bar owns, using the shared `tabNavigation` contract: ↑ on the content's first row
+ * reaches the bar, ↓ or Enter returns to the content, and ← / → change question only while the bar has the keyboard.
+ * A bar that is not drawn is never focused, and a modified key stays with the content (body scroll, newline, word jump).
+ */
+export function questionTabNavigation(key: NavigationKey, focused: boolean, atTop: boolean): QuestionTabStep {
+  if (key.ctrl || key.meta || key.shift) return undefined;
+  return tabNavigation(key, focused, atTop);
+}
 /** A clickable range on a row: columns `start` (inclusive) to `end` (exclusive) jump to tab `index` (the question count is Submit). */
 export interface RowTarget {readonly start: number; readonly end: number; readonly index: number}
 interface Segment {text: string; color: string; bold?: boolean}
@@ -31,7 +47,8 @@ function window(widths: readonly number[], current: number, room: number): [numb
   return [lo, hi];
 }
 
-export function tabBarRow(tabs: readonly QuestionTab[], current: number, width: number, windowColor?: string, hoveredX?: number): {
+/** `focused` marks the active tab with the `❯ ` cursor of the shared strip; the row recalculates its hits together with the marker. */
+export function tabBarRow(tabs: readonly QuestionTab[], current: number, width: number, windowColor?: string, hoveredX?: number, focused = false): {
   segments: Segment[];
   targets: RowTarget[];
   activeSpan?: TabSpan | undefined;
@@ -43,8 +60,8 @@ export function tabBarRow(tabs: readonly QuestionTab[], current: number, width: 
     {marker: '✔', label: SUBMIT, index: total, done: allAnswered}];
   const at = Math.max(0, Math.min(total, current));
   const prev = at > 0, next = at < total;
-  // ' ← ' and ' →' frame the tabs; `…` marks tabs cut on either side.
-  const room = Math.max(1, width - 6 - 4);
+  // ' ← ' and ' →' frame the tabs; `…` marks tabs cut on either side. The cursor of a focused bar takes two more cells.
+  const room = Math.max(1, width - 6 - 4 - (focused ? 2 : 0));
   const widths = items.map(item => stringWidth(item.marker + ' ' + item.label));
   const [lo, hi] = window(widths, at, room);
   const segments: Segment[] = [], targets: RowTarget[] = [];
@@ -62,9 +79,10 @@ export function tabBarRow(tabs: readonly QuestionTab[], current: number, width: 
   for (let index = lo; index <= hi; index++) {
     const item = items[index]!, active = index === at;
     if (index > lo) push(GAP, palette.muted);
-    const labelText = clipLine(item.label, Math.max(1, room));
     const start = column;
-    const end = start + stringWidth(item.marker + ' ') + stringWidth(labelText);
+    if (active && focused) push('❯ ', accent, true);
+    const labelText = clipLine(item.label, Math.max(1, room));
+    const end = column + stringWidth(item.marker + ' ') + stringWidth(labelText);
     const hovered = !active && hoveredX !== undefined && hoveredX >= start && hoveredX < end;
     const markerColor = active ? accent : item.done ? palette.success : palette.muted;
     const labelColor = active || hovered ? accent : item.done ? palette.fg : palette.muted;
@@ -84,8 +102,8 @@ export function tabBarRow(tabs: readonly QuestionTab[], current: number, width: 
 }
 
 /** The tab bar between two hairlines: the three header rows of a tabbed question or review page, with a tactile specular bottom rail. */
-export function tabHeaderRows(tabs: readonly QuestionTab[], current: number, width: number, windowColor?: string, hoveredX?: number) {
-  const bar = tabBarRow(tabs, current, width, windowColor, hoveredX);
+export function tabHeaderRows(tabs: readonly QuestionTab[], current: number, width: number, windowColor?: string, hoveredX?: number, focused = false) {
+  const bar = tabBarRow(tabs, current, width, windowColor, hoveredX, focused);
   const span = Math.max(1, width);
   const topRule = {segments: [{text: '─'.repeat(span), color: palette.line}]};
   const bottomRule = {

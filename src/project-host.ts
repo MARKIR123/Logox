@@ -24,6 +24,7 @@ import {Tools} from './tools/tools.js';
 import {PermissionEngine} from './permissions/engine.js';
 import {StateFile, preferenceSchema} from './config/model-preferences.js';
 import {UsageLedger} from './context/usage.js';
+import {recordToolEditions} from './tools/tool-editions.js';
 import {SkillUsage} from './resources/skill-usage.js';
 import {SkillCurator} from './resources/skill-curator.js';
 import {ProjectExtensions, observeTools} from './extensions/runtime.js';
@@ -48,7 +49,6 @@ export interface HostSessionOptions {
 /** Everything one session needs from the project, plus the session factory. */
 export class ProjectHost {
   private closed = false;
-  private welcomed = false;
   private closeTask: Promise<void> | undefined;
   /** Diagnostics emitted before a session exists (extensions, usage). */
   noticeSink: (text: string) => void = () => {};
@@ -124,6 +124,8 @@ export class ProjectHost {
       const projectExtensions = extensions = options.extensions ?? new ProjectExtensions(cwd, config, options.resourceOptions, approveExtension,
         text => host?.noticeSink(text) ?? notices.push(text), shared.childBudget);
       const tools = observeTools(new Tools(cwd, undefined, permissions, {home, dataDir}), projectExtensions.hooks);
+      // Queue observations before publication. The first version lookup and project shutdown join pending writes.
+      projectExtensions.resources.onSkillScanned = async (skill, pkg) => {void tools.history.skill(skill, pkg);};
       const skillUsage = new SkillUsage({home, cwd, dataDir, resources: projectExtensions.resources});
       tools.onSkillRead = (path, context, evidence, skill, complete) => skillUsage.read(path,
         {sessionId: context.sessionId, activityId: context.activityId, actorId: context.ownerId}, evidence, skill, complete);
@@ -143,6 +145,7 @@ export class ProjectHost {
         permissions.load(),
         options.extensions ? Promise.resolve() : projectExtensions.initialize(),
       ]);
+      recordToolEditions(tools.history);
       host = new ProjectHost(options, factory, cwd, manager, dataDir, config, providers, journal, actors, preferences, permissions, ledger,
         projectExtensions, tools, statusbar, shared, statusbarIssue ? [...notices, statusbarIssue] : notices, options.extensions === undefined, skillUsage);
       return host;
@@ -176,9 +179,8 @@ export class ProjectHost {
       const run = await this.extensions.resources.curator?.run();
       if (run?.archived.length) this.noticeSink('Archived ' + run.archived.length + ' unused skill' + (run.archived.length === 1 ? '' : 's') + ': ' + run.archived.join(', ') + '. Restore them from /skills.');
     } catch (error) {this.noticeSink('Skill curator: ' + (error instanceof Error ? error.message : 'failed'));}
-    // A fresh session created from an open workspace is a deliberate blank canvas, not another project arrival.
-    const arrival = !this.welcomed && options.interactive !== false && this.options.interactive !== false;
-    this.welcomed = true;
+    // Every fresh session opens on the start page, which is the way back into the recent ones.
+    const arrival = options.interactive !== false && this.options.interactive !== false;
     return this.factory({...this.options, arrival, cwd: this.cwd, config: this.config, sessionId: options.sessionId, dataDir: this.dataDir,
       registry: this.registry, evals: this.evals, tools: this.tools, preferences: this.preferences, permissions: this.permissions, usage: this.usage,
       extensions: this.extensions, actors: this.actors, sessionCommand: options.sessionCommand, beforeTask: options.beforeTask,
@@ -203,6 +205,7 @@ export class ProjectHost {
       this.permissions.dispose();
       if (!this.options.shared) try {await this.shared.close();} catch (error) {failures.push(error);}
       try {await this.skillUsage.idle();} catch (error) {failures.push(error);}
+      await this.tools.history.idle();
       try {await this.usage.flush();} catch (error) {failures.push(error);}
       if (this.ownsExtensions) try {await this.extensions.close();} catch (error) {failures.push(error);}
       try {await this.registry.close();} catch (error) {failures.push(error);}

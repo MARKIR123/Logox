@@ -124,7 +124,7 @@ test('命令和模型错误保存为系统历史，环境变化合并为下一�
     const id = app.sessionId, before = await app.journal.systemEvents(id);
     assert.ok(before.some(event => event.kind === 'model_error' && event.text.includes('合成请求错误')));
     assert.ok(before.some(event => event.kind === 'command_error'));
-    await app.close(); app = await createApplication(options);
+    await app.close(); app = await createApplication({...options, resume: true});
     assert.equal(app.sessionId, id);
     const history = await app.journal.systemEvents(id);
     assert.deepEqual(history.map(event => event.id), before.map(event => event.id), '重启不追加旧错误');

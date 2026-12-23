@@ -1,3 +1,4 @@
+import {isFinished} from '../../runtime/activity-status.js';
 import type {Activity} from '../../runtime/contracts.js';
 import {ownerColor, ownerStyle, type ActorStyles} from '../appearance/actor-style.js';
 import type {PeerBlock} from './peer-message.js';
@@ -19,6 +20,14 @@ export function assignmentMeta(activity: Activity, from: string, activities: Rea
     ...(activity.acceptance?.length ? [activity.acceptance.length === 1 ? '1 check' : `${activity.acceptance.length} checks`] : []),
     ...(files.length ? [`owns ${ownedLabel(files[0]!)}${files.length > 1 ? ` +${files.length - 1}` : ''}`] : []),
     ...(waits.length ? [`after ${waits.join(', ')}`] : [])];
+}
+
+/** The facts row of an open dispatch block: what still blocks it comes first. */
+export function dispatchFacts(activity: Activity, activities: ReadonlyMap<string, Activity>): string[] {
+  const files = activity.ownedFiles ?? [], checks = activity.acceptance?.length ?? 0;
+  const waits = (activity.after ?? []).flatMap(id => {const item = activities.get(id); return item && !isFinished(item.status) ? [item.taskTitle ?? item.title] : [];});
+  return [...(waits.length ? [`Waits for ${waits.join(', ')}`] : []), ...(checks ? [checks === 1 ? '1 check' : `${checks} checks`] : []),
+    ...(files.length ? [`owns ${ownedLabel(files[0]!)}${files.length > 1 ? ` +${files.length - 1}` : ''}`] : [])];
 }
 
 /**

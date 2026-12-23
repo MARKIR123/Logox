@@ -19,6 +19,7 @@ export interface StageStatus {
   readonly account?: import('../providers/account-view.js').AccountStatus;
   readonly ownerId: string;
   readonly name: string;
+  readonly symbol?: string;
   readonly color?: string;
   readonly model?: {readonly provider: string; readonly model: string};
   /** Table facts about the selected model; unknown fields are omitted. Prices are per million tokens. */

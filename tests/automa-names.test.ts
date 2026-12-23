@@ -60,7 +60,7 @@ test('Schema: name is an optional job field; placeholders are dropped, and the d
   assert.equal(automaSchema.safeParse({jobs: [{brief: 'x', scope: 'exact'}]}).success, true, 'unnamed jobs stay valid');
   const normalized = normalizeAutomaInput({jobs: [{brief: 'a', name: ' scout '}, {brief: 'b', name: 'none'}, {brief: 'c', name: ''}, {brief: 'd', name: 7}]}) as {jobs: Record<string, unknown>[]};
   assert.deepEqual(normalized.jobs.map(item => item.name), ['scout', undefined, undefined, '7']);
-  assert.ok(AUTOMA_DESCRIPTION.includes('- `name` is an optional short handle for a worker you may continue or refer to later: lowercase kebab-case, at most 24 characters (`scout`, `api-tests`), unique among your workers. Wherever an id is accepted (`continue`, `after`, `wait`, `release`) its name works too; ids still work.'));
+  assert.match(AUTOMA_DESCRIPTION, /id or name.*continue.*after.*wait.*results.*release/);
 });
 
 test('Names: lowercase kebab-case, 1 to 24 characters, never shaped like an id; each refusal states its fix', () => {

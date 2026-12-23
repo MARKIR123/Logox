@@ -16,12 +16,12 @@ function optionalProfile(id: string, name: string): string | undefined {
   try {return profile(id, name) || undefined;}
   catch (error) {if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined; throw error;}
 }
-function role(id: string, name: string, title: string, symbol: string, description: string, tools: number): ActorDefinition {
+function role(id: string, name: string, title: string, description: string, tools: number): ActorDefinition {
   const execution = optionalProfile(id, 'execution.md'), collaboration = optionalProfile(id, 'collaboration.md');
   const prompt = profile(id, 'persona.md'), compression = profile(id, 'compression.md');
   // Share presentation and explicit capability bindings with freshly installed profiles.
   // Installed user profiles still take precedence when ActorCatalog loads them.
-  const {color, cardClosed, cardOpen, activityVerbs, automa, skills} = parseActorProfile({config: profile(id, 'config.yaml'), persona: prompt, compression,
+  const {symbol, color, cardClosed, cardOpen, activityVerbs, automa, skills} = parseActorProfile({config: profile(id, 'config.yaml'), persona: prompt, compression,
     ...(execution ? {execution} : {}), ...(collaboration ? {collaboration} : {})});
   return immutable({id, name, title, symbol, color, description, prompt, compression,
     ...(execution ? {execution} : {}), ...(collaboration ? {collaboration} : {}),
@@ -32,8 +32,8 @@ function role(id: string, name: string, title: string, symbol: string, descripti
     context: {keep_recent_rounds: isDirector(id) ? 2 : 0, keep_recent_tools: tools}, skills});
 }
 export const builtinActors: readonly ActorDefinition[] = immutable([
-  role('logox', 'Logox', 'Director', '◈', 'Talks with the user, breaks down goals, orchestrates the ensemble, merges results, and handles simple tasks directly.', 2),
-  role('aletheia', 'Aletheia', 'Scout', '◎', 'Investigates code, logs, and sources; traces call chains, verifies origins, and delivers a verifiable fact map.', 2),
-  role('techne', 'Techne', 'Builder', '⊞', 'Reasons, builds modules, fixes root causes, and closes implementations with real verification.', 2),
-  role('kalon', 'Kalon', 'Aesthete', '✧', 'Polishes interfaces, copy, prompts, and code expression so structure and form fit.', 0),
+  role('logox', 'Logox', 'Director', 'Talks with the user, breaks down goals, orchestrates the ensemble, merges results, and handles simple tasks directly.', 2),
+  role('aletheia', 'Aletheia', 'Scout', 'Investigates code, logs, and sources; traces call chains, verifies origins, and delivers a verifiable fact map.', 2),
+  role('techne', 'Techne', 'Builder', 'Reasons, builds modules, fixes root causes, and closes implementations with real verification.', 2),
+  role('kalon', 'Kalon', 'Aesthete', 'Polishes interfaces, copy, prompts, and code expression so structure and form fit.', 0),
 ]);

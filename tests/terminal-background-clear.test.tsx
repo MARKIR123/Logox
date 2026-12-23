@@ -131,6 +131,7 @@ test('Probe 2: solid truecolor/256/16 backgrounds match transparent typing with 
     });
     try {
       await inst.waitUntilRenderFlush();
+      const opening = stdout.writes.join('');
       stdout.writes.length = 0;
       metrics.length = 0;
       for (const ch of keys) {
@@ -138,6 +139,7 @@ test('Probe 2: solid truecolor/256/16 backgrounds match transparent typing with 
         await inst.waitUntilRenderFlush();
       }
       return {
+        opening,
         fullClears: countFullClears(stdout.writes),
         historyFrames: metrics.length,
         paintedRows: metrics.reduce((sum, m) => sum + m.paintedRows, 0),
@@ -168,6 +170,7 @@ test('Probe 2: solid truecolor/256/16 backgrounds match transparent typing with 
       assert.equal(typed.grid.bg[0]?.[0], '#171615');
       assert.equal(typed.grid.bg[21]?.[0], '#171615');
       assert.equal(typed.grid.bg[21]?.[78], '#171615');
+      assert.ok(typed.opening.includes('\x1b[48;2;23;22;21m\x1b[1;1H\x1b[J'), 'cells nobody draws take the page colour, not the terminal ground');
     } else {
       assert.equal(typed.grid.bg[0]?.[0], undefined);
       assert.equal(typed.grid.bg[21]?.[0], undefined);

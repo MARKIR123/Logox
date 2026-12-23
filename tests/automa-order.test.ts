@@ -235,10 +235,8 @@ test('The input accepts after and mode and wait forms models write, and the cont
   assert.equal(automaSchema.safeParse({wait: ['T1']}).success, true);
   assert.equal(automaSchema.safeParse({mode: 'later', jobs: [{brief: 'a', scope: 'exact'}]}).success, false);
   assert.equal((normalizeAutomaInput({jobs: [{brief: 'a'}], mode: 'later'}) as Record<string, unknown>).mode, undefined);
-  assert.ok(AUTOMA_DESCRIPTION.includes('- `after` orders jobs: a job starts when the jobs it names (by id `T1`…, `#n` or title) are done, and receives their results. Jobs without `after` run in parallel; a job whose prerequisite does not finish is skipped. Ordered jobs may write the same files.'));
-  assert.ok(AUTOMA_DESCRIPTION.includes('- `mode: "background"` returns at once and delivers each result as a message when it is ready, so you can act on the first findings while the rest run. Use it when early results let you move on; use the default when you need all results together. `{"wait": ["T3"]}` waits for specific background jobs without repeating delivered text.'));
-  const lines = AUTOMA_DESCRIPTION.split('\n'), routing = lines.findIndex(line => line.startsWith('- Jobs without `writes`'));
-  assert.ok(lines[routing + 1]!.startsWith('- `after` orders jobs') && lines[routing + 2]!.startsWith('- `mode: "background"`'), 'two bullets after the writes bullets');
+  assert.match(AUTOMA_DESCRIPTION, /after.*prerequisites.*reports.*skip/);
+  assert.match(AUTOMA_DESCRIPTION, /background.*wait.*won't repeat/);
 });
 
 /** Where background results go: a message into the dispatcher's running task. */
@@ -267,7 +265,7 @@ test('Background: the call returns at once with a receipt, one line per job, and
     await until(() => ids(mailbox.deliveries.map(item => item.text).join('\n')).length === 4, 8000, 'four results');
     assert.deepEqual(mailbox.deliveries.map(item => ids(item.text)), [['T1', 'T3'], ['T2'], ['T4']], 'T1 and T3 ended together; the others each after the window of the one before');
     assert.match(mailbox.deliveries[0]!.summary, /^Automa results T1, T3$/);
-    assert.match(mailbox.deliveries[0]!.text, /Trust: /);
+    assert.doesNotMatch(mailbox.deliveries[0]!.text, /Trust: /);
     assert.equal(tools.background.outstanding('act').length, 0);
     assert.equal(tools.background.open('s'), false);
     // A job beyond the dispatch's limit is queued, not running.

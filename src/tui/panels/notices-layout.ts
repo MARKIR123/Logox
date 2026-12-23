@@ -81,8 +81,8 @@ export function noticesLayout(input: {notices: readonly PersistentNotice[]; view
   const current = notices[selected], readCount = notices.filter(notice => notice.kind === 'read').length;
   const actions: {label: string; command: NoticesCommand}[] = [{label: '↑↓ Select', command: {kind: 'move', delta: 1}}];
   if (current && mainAction(current)) actions.push({label: 'Enter Open', command: {kind: 'open', index: -1}});
-  if (current?.kind === 'read') actions.push({label: 'd Dismiss', command: {kind: 'dismiss', index: -1}});
-  if (readCount > 1) actions.push({label: 'D Dismiss all', command: {kind: 'dismissAll'}});
+  if (current?.kind === 'read') actions.push({label: 'x Dismiss', command: {kind: 'dismiss', index: -1}});
+  if (readCount > 1) actions.push({label: 'X Dismiss all', command: {kind: 'dismissAll'}});
   actions.push({label: 'Esc Back', command: {kind: 'close'}});
   // Row hits on the whole row come last so the parts and `×` win.
   const ordered = [...hits.filter(hit => hit.command.kind !== 'select'), ...hits.filter(hit => hit.command.kind === 'select')];

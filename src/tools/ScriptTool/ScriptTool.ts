@@ -156,7 +156,9 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
     // A Script caches that page for its lifetime. Every nested load crosses here too.
     const data = result.scriptData;
     if (key && !failureDisposition(result) && data && 'lines' in data && Array.isArray(data.lines) && !('nextOffset' in data && data.nextOffset)) {
-      const revision = programDigest(data.lines.join('\n'));
+      const source = data.lines.join('\n');
+      const revision = programDigest(source);
+      await history?.versions?.program(key, source, 'Read by Script');
       if (pin && pin.revision !== revision) {
         result = {text: 'Program changed since dispatch: ' + key + '. Ask the dispatcher to review the new revision.', isError: true, disposition: 'denied'};
       } else loaded.set(id, {name: key, revision});
@@ -178,6 +180,7 @@ export async function executeScript(input: z.infer<typeof scriptSchema>, cwd: st
     const facts = saved!.file || text !== result.text ? indexedFacts(result.facts) : result.facts;
     update({state: result.isError ? signal.aborted ? 'cancelled' : 'failed' : 'completed',
       elapsedMs: elapsed(), runningSince: undefined, waiting: undefined, text, disposition,
+      ...(result.toolRevision ? {toolRevision: result.toolRevision} : {}),
       ...(facts ? {facts} : {}), ...(result.denial ? {denial: result.denial} : {}),
       ...(dependsOn ? {dependsOn} : {}),
       ...(images ? {images: images.flatMap(image => image.path ?? [])} : {})});

@@ -4,8 +4,8 @@ import {palette} from '../appearance/theme.js';
 import {graphemes, linkNumberAt, type InputLine} from './editor.js';
 
 /** Both composer sizes paint the same grapheme ranges; selection takes priority over links. */
-export function DraftLine({line, selection, hover}: {
-  line: InputLine; selection: {start: number; end: number} | null | undefined; hover: number | undefined;
+export function DraftLine({line, selection, hover, selectionBg = palette.selectionBg}: {
+  line: InputLine; selection: {start: number; end: number} | null | undefined; hover: number | undefined; selectionBg?: string;
 }) {
   if (!line.links && (!selection || selection.end <= line.start || selection.start >= line.end)) return line.text || ' ';
   const parts = graphemes(line.text);
@@ -16,7 +16,7 @@ export function DraftLine({line, selection, hover}: {
     while (i < parts.length && style(line.start + i) === kind) i++;
     const text = parts.slice(start, i).join('');
     spans.push(kind === undefined ? text : kind === 'selected'
-      ? <Text key={start} color={palette.selectionFg} backgroundColor={palette.selectionBg}>{text}</Text>
+      ? <Text key={start} color={palette.selectionFg} backgroundColor={selectionBg}>{text}</Text>
       : <Text key={start} {...imageLinkStyle(hover === kind)}>{text}</Text>);
   }
   return spans;

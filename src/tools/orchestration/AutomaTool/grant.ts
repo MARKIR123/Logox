@@ -75,8 +75,6 @@ export interface AutomaJobArgs {
   /** Workspace paths or globs this job may edit; absent means read-only. */
   readonly writes?: readonly string[] | undefined;
   readonly pins?: JobGrant['pins'];
-  /** Accepted for compatibility and ignored: every finished worker can be continued. */
-  readonly keep?: boolean | undefined;
   /** Id of a finished worker of this dispatcher's current task to continue; a closed or unknown id refuses the call. */
   readonly continue?: string | undefined;
   /** The job must look at images: it runs on a model that can see them (the worker model, else the vision fallback) or is refused. */
@@ -181,7 +179,6 @@ export function planDispatch(input: {
     continuing.add(job.continue);
   }
   const resolved = input.jobs.map(job => ({job, resume: job.continue}));
-  if (input.jobs.some(job => job.keep)) notes.push('keep is no longer needed: every finished worker can be continued.');
   const release = [...new Set(input.release)].filter(id => {
     if (!live.has(id)) {notes.push(`Release ignored: "${id}" is not a live worker of yours.`); return false;}
     if (continuing.has(id)) {notes.push(`Release of "${id}" ignored: it is continued in this dispatch.`); return false;}
@@ -223,7 +220,7 @@ export function planDispatch(input: {
       if (!job.route && instance.route) job.route = instance.route;
       if (job.writes) notes.push(`Worker "${resume}" keeps the writes it was created with; \`writes\` on "${job.title}" was ignored.`);
       if (job.name !== undefined && refKey(job.name) !== refKey(instance.name ?? '')) notes.push(`Worker "${resume}" keeps ${instance.name ? `its name "${instance.name}"` : 'no name'}; \`name\` on "${job.title}" was ignored.`);
-      const {writes: _writes, keep: _keep, name: _name, ...rest} = job;
+      const {writes: _writes, name: _name, ...rest} = job;
       const {fork: _fork, ...continued} = rest;
       planned.push({job: {...continued, ...(instance.name ? {name: instance.name} : {}), continue: resume}, grant: instance.grant, system: instance.system, ...(instance.fork ? {fork: true} : {}), ...coordinate(heldBy(instance.grant.writes))});
       continue;
@@ -236,7 +233,7 @@ export function planDispatch(input: {
       if (found.kind === 'outside') {notes.push(`\`writes\` entry "${entry}" on "${job.title}" is outside the workspace and was dropped (your scratchpad is always writable without a grant).`); continue;}
       if (!writes.includes(found.pattern)) writes.push(found.pattern);
     }
-    const {writes: _given, keep: _keep, fork, ...rest} = job;
+    const {writes: _given, fork, ...rest} = job;
     const grant: JobGrant = {writes, exclusive: profile.exclusive ?? [], ...(job.pins ? {pins: job.pins} : {})};
     planned.push({job: {...rest, ...(fork ? {fork: true} : {}), ...(writes.length ? {writes} : {})}, grant, system, ...(fork ? {fork: true} : {model: style.model ?? profile.model}), ...coordinate(heldBy(writes))});
   }

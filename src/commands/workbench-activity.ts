@@ -19,15 +19,16 @@ export interface WorkbenchActivity {
   readonly crossed: readonly Crossed[];
 }
 
-/** The catalogue, not historical usage or a coincidental overlap of grants, establishes access. */
-export function capabilityLibrary(team: TeamWorkbenchSnapshot, actorId: string | null, kind: Kind): (WorkbenchSkill | WorkbenchTool)[] {
+/** `whole`: the team's page also lists what only some members can use.
+ * The catalogue, not historical usage or a coincidental overlap of grants, establishes access. */
+export function capabilityLibrary(team: TeamWorkbenchSnapshot, actorId: string | null, kind: Kind, whole = false): (WorkbenchSkill | WorkbenchTool)[] {
   return (kind === 'skill' ? team.skills : team.tools).filter(item => item.current &&
-    (actorId === null ? item.public : item.visibleActors?.includes(actorId)));
+    (actorId === null ? whole || item.public : item.visibleActors?.includes(actorId)));
 }
 
 /** A pinned UTC day changes the ranking and its totals, never the library or its timeline. */
-export function workbenchActivity(team: TeamWorkbenchSnapshot, actorId: string | null, kind: Kind, day?: number): WorkbenchActivity {
-  const library = capabilityLibrary(team, actorId, kind);
+export function workbenchActivity(team: TeamWorkbenchSnapshot, actorId: string | null, kind: Kind, day?: number, whole = false): WorkbenchActivity {
+  const library = capabilityLibrary(team, actorId, kind, whole);
   const assets = new Map(library.map(item => [item.assetId, item]));
   const members = new Set(team.actors.map(a => a.actorId));
   const stats = team.telemetry, coverage = stats?.coverage;

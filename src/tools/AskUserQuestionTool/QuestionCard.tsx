@@ -22,7 +22,7 @@ export function QuestionCard({request, draft, focused}: {request: Interaction; d
         <Text bold color={item.answer ? palette.fg : palette.warning}>{safeText(item.answer ?? 'unanswered')}</Text></Text>)}
       <Text color={draft.selected === request.questions.length ? color : palette.fg} backgroundColor={bgReview}>{draft.selected === request.questions.length ? '❯ ' : '  '}Submit</Text>
       {draft.error && <Text color={palette.error} backgroundColor={bgReview}>{draft.error}</Text>}
-      <Text color={palette.muted} backgroundColor={bgReview}>{focused ? 'Enter to submit · ↑↓ Select · ← Change an answer · Esc to defer' : 'Tab to focus · Main input remains editable'}</Text>
+      <Text color={palette.muted} backgroundColor={bgReview}>{focused ? 'Enter to submit · ↑↓ Select · Click an answer to edit · Esc to defer' : 'Tab to focus · Main input remains editable'}</Text>
     </Card>;
   }
   const textColor = palette.fg;

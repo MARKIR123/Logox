@@ -4,7 +4,7 @@ import {displayWidth, segmenter} from './text.js';
 export interface InkCell {readonly text: string; readonly style: string; readonly bg: string | undefined}
 
 const TOKEN = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[([\d;?]*)([ -/]*)([@-~])|\x1b[78=>]|[^\x1b]+/g;
-const SIMPLE = /^[\x20-\x7e─]*$/u;
+const SIMPLE = /^[\x20-\x7e─▄]*$/u;
 const hex = (value: number): string => Math.max(0, Math.min(255, value)).toString(16).padStart(2, '0');
 
 /**
@@ -28,14 +28,20 @@ export class InkShadow {
   private seen = false;
 
   reset(): void {this.rows = []; this.x = 0; this.y = 0; this.styles.clear(); this.bg = undefined; this.saved = {x: 0, y: 0};}
+  /** Where Ink left the cursor. */
+  get cursor(): {readonly x: number; readonly y: number} {return {x: this.x, y: this.y};}
+  /** The colours and weight Ink left switched on. */
+  get rendition(): string {return [...this.styles.values()].join('');}
   /** Whether the shadow has seen Ink write at all: from then on a row it holds nothing for is blank on screen. */
   has(_y: number): boolean {return this.seen;}
   /** The edge can contain an inset. After a partial erase or resize,
    * borrow a surviving cell's rendition for missing columns. Empty means uncoloured. */
-  ruleStyle(y: number, x: number): string | undefined {
+  edgeCell(y: number, x: number): InkCell | undefined {
     const row = this.rows[y], cell = row?.[x];
-    return cell?.text === '─' ? cell.style : row?.find(c => c?.text === '─')?.style;
+    const edge = (c: InkCell | undefined) => c?.text === '─' || c?.text === '▄';
+    return edge(cell) ? cell : row?.find(edge);
   }
+  cellAt(x: number, y: number): InkCell | undefined {return this.rows[y]?.[x];}
   /** The background colour (`#rrggbb`) Ink painted at a cell, when it is a true colour. */
   bgAt(x: number, y: number): string | undefined {return this.rows[y]?.[x]?.bg;}
   /** The text Ink drew on a row, one string per column (wide glyph tails are empty strings). For tests and diagnostics. */
@@ -181,12 +187,11 @@ export class InkShadow {
    * The escape sequence that rewrites a span of columns (including a wide glyph crossing either edge) as Ink drew them. Cells Ink never painted are written as
    * blanks in `blank` (the plane's canvas fill), with `reset` leading each style change and closing the row.
    */
-  paintRow(y: number, span: number, reset: string, blank: string, left = 0, right = span, ruleStyle?: string): string {
+  paintRow(y: number, span: number, reset: string, blank: string, left = 0, right = span, fallback?: Pick<InkCell, 'text' | 'style'>): string {
     if (left >= right) return '';
     const row = this.rows[y] ?? [];
     if (left > 0 && row[left]?.text === '') left--;
     if (right < span && row[right]?.text === '') right++;
-    const fallback = ruleStyle === undefined ? undefined : {text: '─', style: ruleStyle};
     let out = `\x1b[${y + 1};${left + 1}H`, current: string | undefined, covered = 0;
     for (let x = left; x < right; x++) {
       const cell = row[x] ?? fallback;

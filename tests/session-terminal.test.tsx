@@ -209,6 +209,11 @@ test('a Director reload is one-shot and bound to the requesting task, session an
       if (scenario === 'success') await assert.rejects(app.submit('/reload'), /in progress/);
       else if (scenario !== 'plugin only' && scenario !== 'incomplete') {
         assert.equal(notice.mock.calls.filter(call => call.arguments[0]?.startsWith('Reload skipped.')).length, 1);
+        if (scenario === 'job' || scenario === 'approval') {
+          const reason = notice.mock.calls.find(call => call.arguments[0]?.startsWith('Reload skipped.'))!.arguments[0]!;
+          assert.match(reason, scenario === 'job' ? /background jobs or notifications pending/ : /waiting for a response/);
+          assert.doesNotMatch(reason, /unsent draft/);
+        }
         if (scenario === 'approval') {
           await app.submit('Next task');
           await waitFor(active.isBusy, busy => !busy);
@@ -237,7 +242,7 @@ test('typing even a literal /reload draft while the Director is finishing preven
     await instance!.waitUntilRenderFlush();
     assert.equal(replacements, 0);
     assert.ok(output.lines.some(s => s.includes('/reload')));
-    assert.ok(app.store.getSnapshot().messages.some(m => m.text.includes('Reload skipped.') && m.text.includes('unsent drafts')));
+    assert.ok(app.store.getSnapshot().messages.some(m => m.text.includes('Reload skipped.') && m.text.includes('unsent draft') && !m.text.includes('approvals')));
   } finally {
     if (instance) {await act(async () => {instance!.unmount();}); await instance.waitUntilExit();}
     input.destroy(); output.destroy(); await f.cleanup();
@@ -1004,7 +1009,7 @@ test('Ink Ctrl+R opens a picker without consuming drafts, switching restores the
     let version = 'v1';
     const guard = withBuildReload(app, () => version, () => assert.fail('lost a background draft'));
     version = 'v2';
-    await assert.rejects(guard.submit('/reload'), /unsent drafts/);
+    await assert.rejects(guard.submit('/reload'), /unsent draft/);
     await press('second draft');
     assert.ok(visible('second draft') && !visible('first draft'));
     await act(async () => {await app.submit('/resume');});
@@ -1095,7 +1100,7 @@ test('switching projects keeps the writer running and isolates foreground render
     let version = 'a';
     const reload = withBuildReload(app, () => version, () => assert.fail('lost draft'));
     version = 'b';
-    await assert.rejects(reload.submit('/reload'), /unsent drafts/);
+    await assert.rejects(reload.submit('/reload'), /unsent draft/);
     await act(async () => {await app.switchWorkspace(other.key, 'first');});
     await ui.waitUntilRenderFlush();
     assert.match(output.lines.join('\n'), /B draft/);

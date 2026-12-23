@@ -4,12 +4,9 @@
 // timeline), only the right-docked controls act on their own (`blockLines` is the one conversion to lines). Open rows
 // grow the list upward over the timeline, up to a cap, and the list scrolls inside. Layout, hit regions and scroll windows live here; `App` owns which
 // rows are open and what a hit does (`pending-rows.tsx` only draws).
-import {messageFrame} from '../../runtime/message-frame.js';
-import {actorAttempts, isUnfinished, isWorking, workingTime} from '../../runtime/activity-status.js';
 import stringWidth from 'string-width';
 import type {MailboxItem} from '../../runtime/mailbox.js';
 import type {Activity, Message} from '../../runtime/contracts.js';
-import {isDirector} from '../../runtime/director-id.js';
 import {ownerStyle, type ActorStyles} from '../appearance/actor-style.js';
 import {formatElapsed} from '../appearance/animation.js';
 import {palette} from '../appearance/theme.js';
@@ -18,19 +15,15 @@ import {RULE_LEAD, ruleRow} from '../components/rule-row.js';
 import {scrollThumb} from '../components/scroll-thumb.js';
 import {FOLD_MARK_COLS} from '../timeline/fold-mark.js';
 import {expanderId} from '../timeline/fold-id.js';
-import {clipLine} from '../terminal/text.js';
 import {bandActive, presentedSegments, railCell} from '../timeline/row-presentation.js';
 import {pushPeerMessage} from '../timeline/peer-message.js';
 import {createBuilder} from '../timeline/scene.js';
+import type {PlanePane} from '../terminal/terminal-plane.js';
 import {PENDING_VISIBLE_MAX, pendingRowLayout} from './input-delivery.js';
 
-/** One entry of the list: a queued message of the user or a mailbox row. */
-export type PendingEntry =
-  | {readonly kind: 'queued'; readonly id: string; readonly time: number; readonly ownerId: string; readonly text: string; readonly restored: boolean}
-  | {readonly kind: 'mailbox'; readonly id: string; readonly time: number; readonly item: MailboxItem};
+import {inboxModel, reportStats, type HeldEntry, type InboxInput, type InboxModel, type PendingControl, type QueuedEntry, type ReportStats} from './inbox-model.js';
+export {inboxArrived, inboxModel, inboxStatus, pendingEntries, reportStats, type InboxModel, type PendingControl, type PendingEntry} from './inbox-model.js';
 
-/** `open` is the row's text or its arrow (it folds or unfolds the row). */
-export type PendingControl = 'send' | 'edit' | 'open' | 'sendAll';
 /** A clickable x range of a line (screen columns). `id` is the entry id (`sendAll`: the edge). */
 export interface PendingHit {readonly x0: number; readonly x1: number; readonly control: PendingControl; readonly id: string}
 export interface PendingSegment {
@@ -47,67 +40,35 @@ export interface PendingLine {
   readonly entryId?: string;
   readonly segments: readonly PendingSegment[];
   readonly hits: readonly PendingHit[];
+  /** Whose words the line holds, and whether the pointer is on them: what a tray needs to light it. */
+  readonly tone?: {readonly color: string; readonly lit: boolean};
 }
+/** Draws the visible lines on a pane of the terminal plane. Such a list lies over the conversation; one without a tray stands in Ink's rows and pushes it up. */
+export type InboxTray = (lines: readonly PendingLine[], at: {readonly y: number; readonly width: number; readonly height: number; /** Free rows above the first line. */ readonly head: number; readonly accent: string; readonly flash: boolean}) => PlanePane;
 
 const names = (ownerId: string, roles: ActorStyles): string => ownerStyle(ownerId, roles)?.name ?? ownerId.charAt(0).toUpperCase() + ownerId.slice(1);
 
-/** Merges the user's queued messages and the mailbox rows into one list, oldest first (the list itself shows the two groups apart). */
-export function pendingEntries(queued: readonly {id: string; time: number; ownerId: string; text: string; restored?: true | undefined}[], mailbox: readonly MailboxItem[]): PendingEntry[] {
-  return [
-    ...queued.map((item): PendingEntry => ({kind: 'queued', id: item.id, time: item.time, ownerId: item.ownerId, text: item.text, restored: !!item.restored})),
-    ...mailbox.map((item): PendingEntry => ({kind: 'mailbox', id: item.id, time: item.time, item})),
-  ].sort((a, b) => a.time - b.time);
-}
-
-// ---------------------------------------------------------------------------------------------------------------------------------- inbox facts
-/** A running owner reads at the next step. Only an idle owner needs to wait for a batch wake. */
-export function inboxStatus(input: {ownerId: string; items: readonly MailboxItem[]; activities: readonly Pick<Activity, 'activityId' | 'ownerId' | 'status' | 'rootActivityId'>[]; roles: ActorStyles}): string {
-  const {ownerId, items, activities, roles} = input, owner = names(ownerId, roles);
-  if (activities.some(activity => activity.ownerId === ownerId && isWorking(activity.status))) return `delivered at ${owner}'s next step`;
-  const roots = new Set(items.flatMap(item => item.kind === 'report' && item.root ? [item.root] : []));
-  const working = [...new Set(activities.filter(activity => !isDirector(activity.ownerId) && isUnfinished(activity.status) &&
-    roots.has(activity.rootActivityId ?? activity.activityId)).map(activity => names(activity.ownerId, roles)))];
-  if (working.length) {
-    const list = working.length === 1 ? working[0]! : working.slice(0, -1).join(', ') + ' and ' + working[working.length - 1]!;
-    return 'auto-sends when ' + list + (working.length === 1 ? ' finishes' : ' finish');
-  }
-  if (items.every(item => item.kind === 'message')) return `read when ${owner} next works`;
-  return 'waiting for you to send';
+function summaryText(stats: ReportStats | undefined): string {
+  if (!stats) return '';
+  const {uses, elapsed} = stats;
+  return [...(uses ? [uses === 1 ? '1 tool use' : uses + ' tool uses'] : []), ...(elapsed ? [formatElapsed(elapsed)] : [])].join(' · ');
 }
 
 /** `97 tool uses · 16m56s` of a report row: the tool calls and working time of the tasks behind it (empty when nothing is known). */
 export function reportSummary(item: MailboxItem, snapshot: {readonly activities: readonly Activity[]; readonly messages: readonly Message[]}): string {
-  if (item.kind !== 'report') return '';
-  let uses = 0, elapsed = 0;
-  for (const entry of item.entries) {
-    const activity = entry.activityId ? snapshot.activities.find(candidate => candidate.activityId === entry.activityId) : undefined;
-    if (!activity) continue;
-    const attempts = actorAttempts(snapshot.activities).get(activity.activityId) ?? [activity];
-    for (const id of new Set(attempts.map(item => item.activityId))) uses += messageFrame(snapshot).forActivity(id).filter(message => message.ownerId === activity.ownerId && message.step?.call &&
-      (message.kind === 'tool' || (message.role as string) === 'tool')).length;
-    elapsed += workingTime(attempts);
-  }
-  return [...(uses ? [uses === 1 ? '1 tool use' : uses + ' tool uses'] : []), ...(elapsed ? [formatElapsed(elapsed)] : [])].join(' · ');
+  return summaryText(reportStats(item, snapshot));
 }
 
-// ---------------------------------------------------------------------------------------------------------------------------------- the list
-export interface PendingListInput {
-  readonly entries: readonly PendingEntry[];
+export interface InboxPaint {
   readonly width: number;
-  /** The window being shown; a queued message addressed to another actor says so. */
-  readonly currentView: string;
   readonly roles: ActorStyles;
   readonly hover: {readonly id: string; readonly control: PendingControl} | null;
   readonly windowColor: string;
-  /** The inbox rule's status words (`inboxStatus`). */
-  readonly status: string;
-  /** Row id to the `N tool uses · elapsed` of a report (`reportSummary`). */
-  readonly summaries: ReadonlyMap<string, string>;
-  /** Ids of the open rows (their full text shows under them). */
-  readonly open: ReadonlySet<string>;
 }
+export interface PendingListInput extends InboxInput, InboxPaint {}
+/** A shell emits hit regions with its lines. The host owns reveal, scrolling and dispatch. */
+export type InboxShell = (model: InboxModel, paint: InboxPaint) => Pick<PendingList, 'edge' | 'lines'>;
 
-const KIND_WIDTH = 7; // `message`
 /** `hoverStyle` for a `PendingSegment`, whose colour is required: the window colour and bold while hovered, else `color`. */
 const look = (hovered: boolean, windowColor: string, color: string): {color: string; bold?: true} => {
   const style = hoverStyle(hovered, windowColor, {color});
@@ -115,12 +76,12 @@ const look = (hovered: boolean, windowColor: string, color: string): {color: str
 };
 
 /** The Inbox rule: `─── Inbox · held for Logox · status ──────── Send all ───` (`Send all` from two items). */
-function edgeLine(items: readonly MailboxItem[], input: PendingListInput): PendingLine {
-  const {width, windowColor} = input, owner = names(items[0]!.ownerId, input.roles);
+function edgeLine(model: InboxModel, input: InboxPaint): PendingLine {
+  const {width, windowColor} = input, owner = names(model.ownerId, input.roles);
   const hovered = input.hover?.control === 'sendAll';
-  const label = 'Send all', all = items.length >= 2 && width >= 34;
+  const label = 'Send all', all = model.sendAll && width >= 34;
   // Keep the delivery timing ahead of the redundant owner label when the rule is narrow.
-  const head = 'Inbox', detail = ' · ' + input.status, recipient = ' · held for ' + owner;
+  const head = 'Inbox', detail = ' · ' + model.status, recipient = ' · held for ' + owner;
   const chrome = RULE_LEAD.length + 3 + (all ? stringWidth(label) + 2 + RULE_LEAD.length : 0);
   const rest = stringWidth(head + recipient + detail) + chrome <= width ? recipient + detail : detail;
   const sendAll = look(hovered, windowColor, palette.fg);
@@ -131,8 +92,6 @@ function edgeLine(items: readonly MailboxItem[], input: PendingListInput): Pendi
   const range = rule.rightRange;
   return {kind: 'edge', segments, hits: range ? [{x0: range.x0, x1: range.x1, control: 'sendAll', id: 'sendAll'}] : []};
 }
-
-const pad = (text: string, cells: number): string => text + ' '.repeat(Math.max(0, cells - stringWidth(text)));
 
 /** Right-docked controls of a block's header: their segments, hits and the columns they take (body rows pad the same columns). */
 interface Dock {readonly cols: number; readonly segments: readonly PendingSegment[]; readonly hits: readonly PendingHit[]}
@@ -162,16 +121,15 @@ function blockLines(entryId: string, builder: ReturnType<typeof createBuilder>, 
  * title · stats` as the header, and, open, the Markdown body. The whole block is one control as there:
  * hovering lights the header text and shows the fold mark (never a background), a click anywhere folds or unfolds it, and open it keeps the expanded tint. Only `Send now` at the header's right end is extra.
  */
-function inboxBlock(entry: Extract<PendingEntry, {kind: 'mailbox'}>, input: PendingListInput): PendingLine[] {
-  const {width, roles, windowColor, hover} = input, item = entry.item;
+function inboxBlock(entry: HeldEntry, input: InboxPaint): PendingLine[] {
+  const {width, roles, windowColor, hover} = input;
   const hovered = (control: PendingControl) => hover?.id === entry.id && hover.control === control;
   const lit = hover?.id === entry.id && hover.control !== 'send';
-  const summary = input.summaries.get(entry.id) ?? '';
+  const summary = summaryText(entry.stats);
   const SEND = 'Send now', sendCols = width >= 36 ? 3 + stringWidth(SEND) + 1 : 0, sendAt = width - 1 - stringWidth(SEND);
-  const body = item.entries.map(one => one.body.trim() || '(empty)').join('\n\n');
   const builder = createBuilder(width - sendCols, lit ? expanderId(entry.id) : null, roles, windowColor);
-  pushPeerMessage(builder, {id: entry.id, from: item.from, roles, tags: [item.kind], compact: true,
-    summary: item.title.replace(/\s+/g, ' ') + (summary ? ' · ' + summary : ''), body, expanded: input.open.has(entry.id)});
+  pushPeerMessage(builder, {id: entry.id, from: entry.from, roles, tags: [entry.kind], compact: true,
+    summary: entry.title.replace(/\s+/g, ' ') + (summary ? ' · ' + summary : ''), body: entry.body, expanded: entry.expanded});
   return blockLines(entry.id, builder, width, lit, {cols: sendCols,
     segments: sendCols ? [{text: '   ', color: palette.muted}, {text: SEND, ...look(hovered('send'), windowColor, palette.fg), control: 'send'}, {text: ' ', color: palette.muted}] : [],
     hits: [{x0: 0, x1: sendCols ? sendAt - 1 : width, control: 'open', id: entry.id}, ...(sendCols ? [{x0: sendAt, x1: sendAt + stringWidth(SEND), control: 'send' as const, id: entry.id}] : [])]});
@@ -182,19 +140,19 @@ function inboxBlock(entry: Extract<PendingEntry, {kind: 'mailbox'}>, input: Pend
  * (no name, every queued row is the user's; a message for another actor than the window's leads with `→ Name`). The title is muted and lights on hover; open, the
  * Markdown body stands under the rail with the expanded tint. The controls at the right (badge, `Send now`, `Edit`) drop as the terminal narrows, never the fold mark's cells.
  */
-function queuedBlock(entry: Extract<PendingEntry, {kind: 'queued'}>, input: PendingListInput): PendingLine[] {
+function queuedBlock(entry: QueuedEntry, input: InboxPaint): PendingLine[] {
   const {width, roles, windowColor, hover} = input;
   const hovered = (control: PendingControl) => hover?.id === entry.id && hover.control === control;
   const lit = hovered('open');
-  const target = entry.ownerId === input.currentView ? undefined : roles[entry.ownerId]?.name ?? entry.ownerId;
-  const flat = entry.text.replace(/\s*\n\s*/g, ' ↵ ').trim();
+  const target = entry.targetId === undefined ? undefined : roles[entry.targetId]?.name ?? entry.targetId;
+  const flat = entry.body.replace(/\s*\n\s*/g, ' ↵ ').trim();
   // The layout picks which controls fit beside the rail (2 cells), the fold mark and a few characters of title.
-  const layout = pendingRowLayout(Math.max(1, width - 2 - FOLD_MARK_COLS), entry.text, target, entry.restored);
+  const layout = pendingRowLayout(Math.max(1, width - 2 - FOLD_MARK_COLS), entry.body, target, entry.restored);
   const badgeCols = stringWidth(layout.badge), sendCols = layout.send ? stringWidth(layout.send.text) : 0, editCols = layout.edit ? stringWidth(layout.edit.text) : 0;
   const controls = badgeCols + sendCols + (layout.send && layout.edit ? 2 : 0) + editCols, cols = controls ? controls + 1 : 0;
   const builder = createBuilder(width - cols, lit ? expanderId(entry.id) : null, roles, windowColor);
-  pushPeerMessage(builder, {id: entry.id, from: entry.ownerId, roles, tags: target ? ['→ ' + target] : [], summary: flat || '(empty)', body: entry.text.trim() ? entry.text : '(empty)',
-    expanded: input.open.has(entry.id), fold: true, speaker: {name: '', glyph: '❯', color: palette.user}});
+  pushPeerMessage(builder, {id: entry.id, from: entry.ownerId, roles, tags: target ? ['→ ' + target] : [], summary: flat || '(empty)', body: entry.body.trim() ? entry.body : '(empty)',
+    expanded: entry.expanded, fold: true, speaker: {name: '', glyph: '❯', color: palette.user}});
   const at = width - controls, sendAt = at + badgeCols, editAt = width - editCols;
   const dock: Dock = {cols, segments: cols ? [
     {text: ' ', color: palette.muted, control: 'open'},
@@ -219,18 +177,23 @@ export interface PendingList {
   /** Some row is open. */
   readonly opened: boolean;
 }
-export function pendingList(input: PendingListInput): PendingList {
-  const inbox = input.entries.filter((entry): entry is Extract<PendingEntry, {kind: 'mailbox'}> => entry.kind === 'mailbox');
-  const queued = input.entries.filter((entry): entry is Extract<PendingEntry, {kind: 'queued'}> => entry.kind === 'queued');
+export const classicInboxShell: InboxShell = (model, input) => {
+  const {inbox, queued} = model;
   return {
-    edge: inbox.length ? edgeLine(inbox.map(entry => entry.item), input) : undefined,
+    edge: inbox.length ? edgeLine(model, input) : undefined,
     lines: [
       ...inbox.flatMap(entry => inboxBlock(entry, input)),
       ...(inbox.length && queued.length ? [{kind: 'rule' as const, segments: [{text: '─'.repeat(input.width), color: palette.line}], hits: []}] : []),
       ...queued.flatMap(entry => queuedBlock(entry, input)),
     ],
-    opened: input.entries.some(entry => input.open.has(entry.id)),
   };
+};
+
+function draw(model: InboxModel, paint: InboxPaint, shell: InboxShell): PendingList {
+  return {...shell(model, paint), opened: model.opened};
+}
+export function pendingList({width, roles, hover, windowColor, ...facts}: PendingListInput, shell: InboxShell = classicInboxShell): PendingList {
+  return draw(inboxModel(facts), {width, roles, hover, windowColor}, shell);
 }
 
 /**
@@ -278,12 +241,14 @@ export interface PendingLayout {
   readonly window: PendingWindow;
 }
 /** The list, its height and its window; an overflowing list is laid out one column narrower for the scroll thumb. */
-export function pendingLayout(input: PendingListInput, room: number, cap: number, scroll: number, reveal?: string): PendingLayout {
-  let list = pendingList(input);
+export function pendingLayout(input: PendingListInput, room: number, cap: number, scroll: number, reveal?: string, shell: InboxShell = classicInboxShell): PendingLayout {
+  const {width, roles, hover, windowColor, ...facts} = input;
+  const model = inboxModel(facts), paint = {width, roles, hover, windowColor};
+  let list = draw(model, paint, shell);
   const height = pendingHeight(list, room, cap);
-  const folded = pendingHeight({...list, opened: false}, room, cap);
+  const folded = pendingHeight({...list, lines: list.lines.filter(line => line.kind !== 'body'), opened: false}, room, cap);
   const bar = list.lines.length + (list.edge ? 1 : 0) > height && input.width > 12;
-  if (bar) list = pendingList({...input, width: input.width - 1});
+  if (bar) list = draw(model, {...paint, width: width - 1}, shell);
   return {height, folded, window: pendingWindow(list, height, scroll, {reveal, bar})};
 }
 
@@ -291,6 +256,3 @@ export function pendingLayout(input: PendingListInput, room: number, cap: number
 export function pendingHitAt(line: PendingLine | undefined, x: number): PendingHit | undefined {
   return line?.hits.find(hit => x >= hit.x0 && x < hit.x1);
 }
-
-/** True when the inbox just received its first item (it was empty, now is not); `previous` is undefined before the first look, which never counts. */
-export const inboxArrived = (previous: number | undefined, count: number): boolean => previous === 0 && count > 0;

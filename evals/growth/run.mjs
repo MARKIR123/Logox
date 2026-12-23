@@ -8,7 +8,7 @@ const string = {type:'string'}, flag = {type:'boolean'};
 const {values, positionals} = parseArgs({allowPositionals:true,options:{
   tasks:string, tier:string, provider:string, model:string, endpoint:string, project:string, user:string, out:string,
   'context-window':string, 'include-programs':flag, 'reuse-fresh':flag, 'reasoning-effort':string, seed:string, budget:string,
-  'expected-estimate':string, paired:flag,
+  'expected-estimate':string, paired:flag, workspace:string, edition:string,
 }});
 const [action = 'check', a, b] = positionals;
 const options = {...values, includePrograms:values['include-programs'], reasoningEffort:values['reasoning-effort'],

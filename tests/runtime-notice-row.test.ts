@@ -8,6 +8,7 @@ import {Journal} from '../src/store/journal.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {DeliveryQueue} from '../src/actors/delivery-queue.js';
 import {palette} from '../src/tui/appearance/theme.js';
+import {presentedSegments} from '../src/tui/timeline/row-presentation.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {actionAt, hoveredCardAt} from '../src/tui/timeline/scene.js';
 import {jobEndedNotice} from '../src/tools/ShellJobTool/prompt.js';
@@ -83,6 +84,8 @@ test('a late receipt hangs under the right Shell, folds independently, and keeps
   assert.deepEqual(folded.slice(from, from + 3).map(row => row.messageId), [launch, query, receipt]);
   assert.ok(folded.findIndex(row => row.messageId === next) > from + 2);
   assert.match(folded[from + 1]!.text, /⎿ job-3 · Job running/);
+  const cells = (row: typeof folded[number]) => presentedSegments(row, 0, null).map(piece => piece.text).join('');
+  for (const row of [folded[from + 1]!, folded[from + 2]!]) assert.equal(cells(row).indexOf('⎿'), cells(folded[from]!).indexOf('▮') + 2, 'two columns under its Shell row, like every corner');
   assert.match(folded[from + 2]!.text, /⎿ job-3 failed/);
   assert.equal(folded.filter(row => row.messageId === receipt).length, 1);
   assert.equal(folded[from + 2]!.bg, undefined);

@@ -20,12 +20,12 @@ test('shared tools keep actor outcomes, Script children, evidence and estimates 
   const parent: HistoryEntry = {...entry, role: 'tool', text: 'outer',
     message: {role: 'tool', name: 'Script', callId: 'parent', text: 'outer', isError: false},
     step: {title: 'Script', state: 'completed', call: script, elapsedMs: 50, script: [
-      {call, text: 'only a preview', elapsedMs: 17, state: 'failed', disposition: 'timeout'},
+      {call, toolRevision: 'a'.repeat(64), text: 'only a preview', elapsedMs: 17, state: 'failed', disposition: 'timeout'},
     ]}};
   const team = summarize(journalShard([direct, parent]), workerShard([
     {principal: 'kalon', time: now - 1, event: 'tool', call, text: 'abcd', isError: true},
     {principal: 'kalon', time: now, event: 'tool', call, text: 'abcdefgh', isError: false},
-    {principal: 'kalon', time: now, event: 'script-child', call, disposition: 'denied'},
+    {principal: 'kalon', time: now, event: 'script-child', call, toolRevision: 'b'.repeat(64), disposition: 'denied'},
   ]));
   const a = team.actors.techne!, b = team.actors.kalon!;
   const mine = a.tools?.['tool:Read']!, theirs = b.tools?.['tool:Read']!, all = team.assets.tools['tool:Read']!;
@@ -35,6 +35,9 @@ test('shared tools keep actor outcomes, Script children, evidence and estimates 
   assert.equal(theirs.resultTokens?.samples, 2);
   assert.equal(all.resultTokens?.mean, theirs.resultTokens!.total / 3);
   assert.equal(mine.recent?.find(t => t.child)?.callId, 'parent');
+  assert.equal(mine.recent?.find(t => t.child)?.revision, 'a'.repeat(64));
+  assert.equal(mine.recent?.find(t => !t.child)?.revision, undefined);
+  assert.equal(theirs.recent?.find(t => t.child)?.revision, 'b'.repeat(64));
   assert.equal(mine.recent?.find(t => !t.child)?.activityId, 'activity');
   assert.equal(theirs.recent?.every(t => t.worker && !t.callId), true);
   assert.equal(theirs.daily?.at(-1)?.samples, 1);

@@ -100,14 +100,13 @@ const SCENE_TONES = {...CAST_DARK, fg: '#E8E6E0', muted: '#969EB0', user: '#D777
 const R = 320, S = 72, C = 300, CY = 330;
 const diamond = r => `M${C} ${CY + r}L${C + r} ${CY}L${C} ${CY - r}L${C - r} ${CY}Z`;
 const circle = r => `M${C - r} ${CY}a${r} ${r} 0 1 0 ${2 * r} 0a${r} ${r} 0 1 0 ${-2 * r} 0Z`;
-const box = (x0, y0, x1, y1) => `M${x0} ${y0}H${x1}V${y1}H${x0}Z`;
+const hexagon = r => `M300 ${CY+r}l${r*0.866} ${-r/2}v${-r}l${-r*0.866} ${-r/2}l${-r*0.866} ${r/2}v${r}Z`;
 const star = (r, w) => `M${C} ${CY + r}Q${C + w} ${CY + w} ${C + r} ${CY}Q${C + w} ${CY - w} ${C} ${CY - r}Q${C - w} ${CY - w} ${C - r} ${CY}Q${C - w} ${CY + w} ${C} ${CY + r}Z`;
 const SYMBOLS = {
   '◈': diamond(R + 20) + diamond(R + 20 - S * 1.3) + diamond(R * 0.42),
-  '⊞': (() => {const a = R - 40, i = a - S, h = S / 2; return box(C - a, CY - a, C + a, CY + a) + box(C - i, CY - i, C + i, CY + i)
-    + box(C - h, CY - i, C + h, CY + i) + box(C - i, CY - h, C - h, CY + h) + box(C + h, CY - h, C + i, CY + h);})(),
+  '⬡': hexagon(R) + hexagon(R - S),
   '✧': star(R + 20, 52) + star(R + 20 - S * 1.6, 22),
-  '◎': circle(R) + circle(R - S) + circle(R * 0.36),
+  '◬': 'M300 680L650 44H-50ZM300 546L544 108H56Z' + circle(56),
   '◇': diamond(R + 20) + diamond(R + 20 - S * 1.3),
   '⏵': `M${C - 170} ${CY + R - 70}L${C + 230} ${CY}L${C - 170} ${CY - R + 70}Z`,
 };
@@ -364,5 +363,26 @@ svg('banner-light.svg', 'LOGOX: A terminal coding ensemble', ...banner(LIGHT, IN
 svg('banner-classic.svg', 'LOGOX: A terminal coding ensemble', ...bannerClassic(DARK, NIGHT, BONE, '#8E97A8', '#2A3446', CAST_DARK, 'cd'));
 svg('banner-classic-light.svg', 'LOGOX: A terminal coding ensemble', ...bannerClassic(LIGHT, PAPER, INK, '#6B7385', '#D9D5CB', CAST_LIGHT, 'cl'));
 svg('stage.svg', 'Logox at work: the Director splits a request and three actors work on it in parallel', ...stage());
-for (const [name, content] of Object.entries(files)) writeFileSync(join(assets, name), content);
-console.log(`wrote ${Object.keys(files).length} files to assets/`);
+// README only: node scripts/brand-assets.mjs --masthead leaves the standalone logos untouched.
+function masthead(palette, ink) {
+  const [logo, width, height] = lockup(palette, ink);
+  const w = 2200, h = 350;
+  // Engraved leaves on either side of the original lockup, terminating in a stepped fleuron.
+  const lines = [];
+  for (let i = -6; i <= 6; i++) {
+    lines.push(`M0 ${i * 3}C160 ${i * 24} 200 ${-i * 17} 320 0Q399 ${i * 11} 464 0`);
+  }
+  const leaves = `<defs><linearGradient id="fade"><stop stop-color="${palette.b}" stop-opacity="0"/><stop offset=".46" stop-color="${palette.b}" stop-opacity=".38"/><stop offset="1" stop-color="${palette.b}" stop-opacity=".64"/></linearGradient>
+    <g id="leaf"><path d="${lines.join('')}" stroke="url(#fade)" fill="none" stroke-width="1.8"/>
+    <path fill="${palette.b}" opacity=".76" d="M500 -24h6v12h6v6h12v12h-12v6h-6v12h-6v-12h-6v-6h-12v-12h12v-6h6zM539 -4h8v8h-8z"/></g></defs>`;
+  return [leaves + `<use href="#leaf" y="${h / 2}"/><use href="#leaf" transform="translate(${w} ${h / 2}) scale(-1 1)"/>` +
+    `<g transform="translate(${(w - width) / 2} ${(h - height) / 2})">${logo}</g>`, w, h];
+}
+if (!process.argv.includes('--masthead')) {
+  for (const [name, content] of Object.entries(files)) writeFileSync(join(assets, name), content);
+  console.log(`wrote ${Object.keys(files).length} files to assets/`);
+}
+for (const [name, palette, ink] of [['masthead.svg', DARK, BONE], ['masthead-light.svg', LIGHT, INK]]) {
+  svg(name, 'LOGOX', ...masthead(palette, ink));
+  writeFileSync(join(root, '.github', 'assets', name), files[name]);
+}

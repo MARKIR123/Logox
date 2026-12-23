@@ -112,6 +112,23 @@ test('typing searches at once, Enter jumps to the match and Alt+Q quotes the vis
   } finally {await f.close();}
 });
 
+test('search owns horizontal arrows even at an edge, then hands navigation back to the results', async () => {
+  const f = await setup();
+  try {
+    await f.type('805');
+    await f.key('\x1b[D'); await f.type('4');
+    assert.match(f.screen(), /\/ 8045 +1 of 3/);
+    await f.key('\x1b[C'); await f.key('\x1b[C');
+    assert.match(f.screen(), /Enter Jump/);
+    await f.key('\x1b[B'); await f.key('\x1b[C');
+    assert.match(f.screen(), /Enter Quote/);
+    await f.key('\x1b[D'); await f.key('\x1b[A');
+    await f.key('\x1b[D'); await f.type('w');
+    assert.match(f.screen(), /\/ 804w5/);
+    assert.deepEqual([f.quotes.length, f.jumps.length, f.closed()], [0, 0, 0]);
+  } finally {await f.close();}
+});
+
 test('the preview pane walks passages and quotes the one it marks', async () => {
   const f = await setup();
   try {

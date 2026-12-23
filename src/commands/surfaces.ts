@@ -1,14 +1,17 @@
+import type {AnamnesisRevision, AnamnesisTarget} from '../runtime/anamnesis-view.js';
 import {setTimeout as delay} from 'node:timers/promises';
 import {ALL_WORKSPACES, type WorkspaceAction, type WorkspaceBrowser, type WorkspaceRow} from '../runtime/command-surface.js';
 import type {QueryPage} from '../application-commands.js';
 import {formatSessionOpenError} from '../app/session-browser.js';
 import type {WorkbenchProviders} from './workbench-model.js';
 import type {WorkbenchEvalActions} from './workbench-evals.js';
+import {galleryAddress} from './gallery.js';
 import {randomUUID} from 'node:crypto';
 import {basename} from 'node:path';
-import {activeTheme, applyTheme, palette, setActiveTheme, type ThemePalette} from '../config/theme-palette.js';
-import {themeBackgroundFor} from '../config/theme-presets.js';
-import {applyUiSettings, themeBackgroundEnabled, uiSettings} from '../config/ui-settings.js';
+import {relativeLuminance} from '../config/theme-legibility.js';
+import {activeTheme, activeThemeFamily, applyTheme, palette, setActiveTheme, type ThemeFamily, type ThemePalette} from '../config/theme-palette.js';
+import {applyThemePreset, defaultTheme, themeBackgroundFor} from '../config/theme-presets.js';
+import {applyUiSettings, themeBackgroundEnabled, themeBackgroundKey, uiSettings} from '../config/ui-settings.js';
 import {immutable} from '../runtime/contracts.js';
 import type {TeamEvent} from '../runtime/team-events.js';
 import type {ActorDetail} from '../runtime/team-stage.js';
@@ -43,6 +46,8 @@ export interface AnamnesisActionResult {
 }
 /** Callbacks of the `/anamnesis` page: read state, external editor + reload, delete/archive, promote/demote and controls. */
 export interface AnamnesisActions {
+  revision(target: AnamnesisTarget): Promise<AnamnesisRevision>;
+  restoreRevision(target: AnamnesisTarget, token: string): Promise<AnamnesisActionResult>;
   markRead(kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult>;
   edit(kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult>;
   remove(kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult>;
@@ -77,7 +82,7 @@ export interface SettingsActions {
   /** Persists the changed drafts; resolves with the saved values and, when one failed, the reason (the page stays open then). */
   save(changes: Readonly<Record<string, string | number | boolean>>): Promise<{saved: Readonly<Record<string, string | number | boolean>>; error?: string}>;
   /** Live preview of a draft (theme); `revert` undoes every preview when the page is discarded. */
-  preview?(key: string, value: string | number | boolean): void;
+  preview?(key: string, value: string | number | boolean): void | string;
   revert?(): void;
   /** Builds the sub-page behind a `Pages` row; null when it cannot open. */
   openPage(id: string): {title: string; tabs: readonly CommandTab[]; initialTab: string; actions: PageActions} | null;
@@ -115,7 +120,8 @@ export class CommandSurfaces {
   private subActions: PageActions | undefined;
   private themeActions: ThemeActions | undefined;
   /** The palette, active theme name and background overrides in force when the /theme page opened; present while a preview may be on screen. */
-  private themeSnapshot: {readonly palette: ThemePalette; readonly activeTheme: string | undefined; readonly themeBackgrounds: Readonly<Record<string, boolean>>} | undefined;
+  private oppositeBrightness = false;
+  private themeSnapshot: {readonly family: ThemeFamily; readonly palette: ThemePalette; readonly activeTheme: string | undefined; readonly themeBackgrounds: Readonly<Record<string, boolean>>} | undefined;
   getSnapshot = (): CommandSurface | null => this.state;
   subscribe = (listener: () => void): (() => void) => {this.listeners.add(listener); return () => this.listeners.delete(listener);};
   private windowListeners = new Set<(ownerId: string) => void>();
@@ -165,6 +171,7 @@ export class CommandSurfaces {
     this.publish({id: randomUUID(), kind: 'page', title, tabs, initialTab, ...this.origin?.()});
   }
   private readTelemetry: WorkbenchProviders['telemetry'];
+  workbenchHistory: WorkbenchProviders['history'];
   workbenchEvals?: WorkbenchEvalActions;
   inspectTool?: (messageId: string, child?: number) => Promise<boolean>;
   openWorkbench(frame: QueryPage, read: WorkbenchProviders['telemetry']): void {
@@ -284,16 +291,41 @@ export class CommandSurfaces {
     this.beginTheme(actions);
     this.publish({id: randomUUID(), kind: 'theme', title: 'Theme', ...data});
   }
+  openGallery(address = '', staticMode = false): void {
+    this.assertIdle();
+    this.publish({id: randomUUID(), kind: 'gallery', title: 'Design System', address: galleryAddress(address), staticMode, ...this.origin?.()});
+  }
+  /** Preview a different style at the same brightness, or compare light and dark.
+   * These are independent toggles. Returning to the original combination must
+   * restore the actual colours, even for a custom palette with local overrides. */
+  compareTheme(id: string, axis: 'family' | 'brightness' = 'brightness'): void {
+    if (this.state?.kind !== 'gallery' || this.state.id !== id) return;
+    if (!this.themeSnapshot) this.captureTheme();
+    const original = this.themeSnapshot!;
+    const current = activeThemeFamily();
+    const family = axis === 'brightness' ? current : current === 'classic' ? 'retro-modern' : 'classic';
+    // A personal override can make even a nominal light preset dark.
+    if (axis === 'brightness') this.oppositeBrightness = !this.oppositeBrightness;
+    if (family === original.family && !this.oppositeBrightness) return this.restoreTheme();
+    const light = (relativeLuminance(original.palette.bg) > 0.5) !== this.oppositeBrightness;
+    const name = light ? (family === 'classic' ? 'antigravity-light' : 'morning') : defaultTheme(family);
+    try {applyThemePreset(name, family);}
+    catch {this.restoreTheme();}
+  }
   private beginTheme(actions: ThemeActions): void {
     this.themeActions = actions;
-    this.themeSnapshot = {palette: {...palette}, activeTheme: activeTheme(), themeBackgrounds: {...uiSettings().themeBackgrounds}};
+    this.captureTheme();
+  }
+  private captureTheme(): void {
+    this.themeSnapshot = {family: activeThemeFamily(), palette: {...palette}, activeTheme: activeTheme(), themeBackgrounds: {...uiSettings().themeBackgrounds}};
   }
   /** Puts back the palette, active theme name and background overrides found when the page opened; a no-op once a theme was saved. */
   private restoreTheme(): void {
     const snapshot = this.themeSnapshot;
+    this.oppositeBrightness = false;
     this.themeSnapshot = undefined; this.themeActions = undefined;
     if (!snapshot) return;
-    setActiveTheme(snapshot.activeTheme);
+    setActiveTheme(snapshot.activeTheme, snapshot.family);
     applyUiSettings({themeBackgrounds: snapshot.themeBackgrounds});
     applyTheme({...snapshot.palette});
   }
@@ -319,7 +351,8 @@ export class CommandSurfaces {
     const data = this.themeOpen(surfaceId);
     if (!data || data.saving || !this.themeActions || !data.themes.some(theme => theme.name === name && !theme.unavailable)) return;
     const current = data.backgrounds ?? {};
-    const nextBackgrounds = {...current, [name]: !themeBackgroundEnabled(name, themeBackgroundFor(name), current)};
+    const family = activeThemeFamily();
+    const nextBackgrounds = {...current, [themeBackgroundKey(name, family)]: !themeBackgroundEnabled(name, themeBackgroundFor(name, family), current, family)};
     this.patchTheme(surfaceId, {backgrounds: nextBackgrounds});
     try {this.themeActions.apply(name, nextBackgrounds);} catch {/* a theme that cannot apply leaves the palette as it was */}
   }
@@ -399,7 +432,7 @@ export class CommandSurfaces {
     this.anamnesisActions = actions;
     this.publish({id: randomUUID(), kind: 'anamnesis', title: 'Anamnesis', data, ...this.origin?.()});
   }
-  private async runAnamnesis(surfaceId: string, run: (actions: AnamnesisActions) => Promise<AnamnesisActionResult>): Promise<AnamnesisActionResult> {
+  private async runAnamnesis(surfaceId: string, run: (actions: AnamnesisActions) => Promise<AnamnesisActionResult>, inlineError = false): Promise<AnamnesisActionResult> {
     const state = this.state, actions = this.anamnesisActions;
     if (state?.kind !== 'anamnesis' || state.id !== surfaceId || !actions) return {ok: false, message: 'The page is closed.'};
     let result: AnamnesisActionResult;
@@ -413,9 +446,16 @@ export class CommandSurfaces {
     }
     if (current?.kind === 'anamnesis' && current.id === surfaceId) {
       if (result.data) this.publish({...current, data: result.data, error: result.ok ? '' : (result.message ?? '')});
-      else if (!result.ok && result.message) this.publish({...current, error: result.message});
+      else if (!inlineError && !result.ok && result.message) this.publish({...current, error: result.message});
     }
     return result;
+  }
+  async anamnesisRevision(surfaceId: string, target: AnamnesisTarget): Promise<AnamnesisRevision> {
+    if (this.state?.id !== surfaceId || !this.anamnesisActions) return {reason: 'The page is closed.'};
+    return this.anamnesisActions.revision(target);
+  }
+  anamnesisRestoreRevision(surfaceId: string, target: AnamnesisTarget, token: string): Promise<AnamnesisActionResult> {
+    return this.runAnamnesis(surfaceId, actions => actions.restoreRevision(target, token), true);
   }
   anamnesisMarkRead(surfaceId: string, kind: 'memory' | 'skill', id: string): Promise<AnamnesisActionResult> {
     return this.runAnamnesis(surfaceId, actions => actions.markRead(kind, id));
@@ -434,7 +474,10 @@ export class CommandSurfaces {
   }
   /** Live preview of one draft; failures are the page's own concern, not an error state. */
   previewSetting(surfaceId: string, key: string, value: string | number | boolean): void {
-    if (this.state?.kind === 'settings' && this.state.id === surfaceId) this.settingsActions?.preview?.(key, value);
+    const state = this.state;
+    if (state?.kind !== 'settings' || state.id !== surfaceId || state.saving || state.theme || state.sub) return;
+    const name = this.settingsActions?.preview?.(key, value);
+    if (typeof name === 'string') this.publish({...state, pages: state.pages.map(page => page.id === 'theme' ? {...page, value: name} : page)});
   }
   /** Saves the changed drafts. Success closes the page with a `Settings saved` receipt; a failure keeps the page, the drafts and the error. */
   async saveSettings(surfaceId: string, changes: Readonly<Record<string, string | number | boolean>>): Promise<void> {
@@ -654,7 +697,6 @@ export class CommandSurfaces {
         return;
       }
       if (state.sub) {if (!state.sub.saving) this.leavePage(); return;}
-      this.settingsActions?.revert?.();
       this.dismiss(); return;
     }
     // A list or page opened from another page goes back one level before it closes.
@@ -662,6 +704,6 @@ export class CommandSurfaces {
     if (back) {this.dismiss(); void Promise.resolve().then(back).catch(() => {}); return;}
     if (state?.kind === 'page' ? !state.saving : state?.kind !== 'picker' || state.status !== 'saving') this.dismiss();
   }
-  private dismiss(): void {this.restoreTheme(); this.controller?.abort(); this.controller = undefined; this.select = undefined; this.pickerActions = undefined; this.pickerBack = undefined; this.pickerMarks = undefined; this.pageActions = undefined; this.readTelemetry = undefined; this.settingsActions = undefined; this.ensembleActions = undefined; this.anamnesisActions = undefined; this.subActions = undefined; this.publish(null);}
+  private dismiss(): void {this.restoreTheme(); this.settingsActions?.revert?.(); this.controller?.abort(); this.controller = undefined; this.select = undefined; this.pickerActions = undefined; this.pickerBack = undefined; this.pickerMarks = undefined; this.pageActions = undefined; this.readTelemetry = undefined; this.settingsActions = undefined; this.ensembleActions = undefined; this.anamnesisActions = undefined; this.subActions = undefined; this.publish(null);}
   close(): void {this.dismiss();}
 }

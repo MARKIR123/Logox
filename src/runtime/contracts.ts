@@ -211,7 +211,9 @@ const autoReviewSchema = z.strictObject({decision: z.enum(['approved', 'denied']
 const denialSchema = z.strictObject({source: z.enum(['rule', 'user', 'model', 'failure']), reason: z.string(), note: z.string().optional()});
 export type Denial = z.infer<typeof denialSchema>;
 const dispositionSchema = z.enum(['denied', 'error', 'skipped', 'timeout']);
+const revision = z.string().regex(/^[0-9a-f]{64}$/).optional();
 const scriptCallSchema = z.strictObject({
+  toolRevision: revision,
   facts: toolFactsSchema.optional(),
   wave: z.number().int().nonnegative().optional(), dependsOn: z.array(z.string()).optional(),
   call: toolCallSchema, text: z.string(), state: z.enum(['queued', 'running', 'waiting', 'completed', 'failed', 'cancelled']),
@@ -221,6 +223,7 @@ const scriptCallSchema = z.strictObject({
 export type ScriptCall = z.infer<typeof scriptCallSchema>;
 export const stepSchema = z.strictObject({title: z.string(), callId: z.string().optional(), call: toolCallSchema.optional(),
   facts: toolFactsSchema.optional(),
+  toolRevision: revision,
   swarm: automaSwarmSchema.optional(),
   /** Ledger/UI only. The provider receives the outer Script tool result. */
   script: z.array(scriptCallSchema).optional(),

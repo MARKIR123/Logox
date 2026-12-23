@@ -64,6 +64,23 @@ export interface AnamnesisOverview {
   };
 }
 
+export interface AnamnesisTarget {
+  readonly kind: 'memory' | 'skill';
+  readonly scope: 'project';
+  readonly name: string;
+  readonly filePath: string;
+}
+
+/** One recorded change, previous → latest. Only a restorable comparison carries a token. */
+export interface AnamnesisRevision {
+  readonly source?: string;
+  readonly previous?: string;
+  readonly latest?: string;
+  readonly diff?: string;
+  readonly reason?: string;
+  readonly token?: string;
+}
+
 export interface AnamnesisMemoryItem {
   /** Stable key: `<scope>/<name>`. */
   readonly id: string;

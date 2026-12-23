@@ -27,7 +27,15 @@ const searchFactSchema = z.strictObject({
   grouped: z.literal(true).optional(),
 });
 export type SearchFact = z.infer<typeof searchFactSchema>;
+export const outboundSchema = z.strictObject({
+  service: z.string().min(1).max(80), to: z.string().min(1).max(1024),
+  message: z.string().min(1).max(64000), summary: z.string().max(512).optional(),
+});
+export type Outbound = z.infer<typeof outboundSchema>;
 export const toolFactsSchema = z.strictObject({
+  /** Display intent, never proof of delivery. Only the handler can return a receipt. */
+  outbound: outboundSchema.optional(),
+  pluginReceipt: z.strictObject({source: z.string().max(64), receipt: z.string().max(16384)}).optional(),
   read: readFactSchema.optional(), search: searchFactSchema.optional(), indexed: z.literal(true).optional(),
   file: fileChangeSchema.optional(), command: commandSchema.optional(),
   /** A direct, read-only answer returned with the ask, without an actor turn or a pending wait. */

@@ -31,11 +31,15 @@ export async function executeShellJob(args: ShellJobArgs, sessionId?: string, co
     const reason = await waitForBackgroundJob(job, limit, context?.signal, context?.hasPendingInbox);
     return {text: shellJobWaitText(job, reason), isError: false, facts: {command: jobFact(job), ...(job.callId ? {launchId: job.callId} : {})}};
   }
-  if (args.stop && !stopBackgroundJob(args.id, sessionId)) return {text: shellJobUnknownText(args.id), isError: true};
-  if (args.stop) await new Promise(settle => setTimeout(settle, 150));
+  if (args.stop) {
+    const job = stopBackgroundJob(args.id, sessionId);
+    if (!job) return {text: shellJobUnknownText(args.id), isError: true};
+    await waitForBackgroundJob(job, job.stoppingTree ? 10_000 : 150);
+  }
   const taken = takeBackgroundOutput(args.id, sessionId);
   if (!taken) return {text: shellJobUnknownText(args.id), isError: true};
   const {job, output, dropped} = taken;
+  if (job.stopError) return {text: `Job ${job.id}: ${job.stopError}\n${output}`, isError: true, facts: {command: jobFact(job)}};
   const state = job.exitCode === undefined
     ? job.stopped ? 'stopping' : 'running'
     : job.stopped ? 'stopped' : `exited with code ${job.exitCode}`;

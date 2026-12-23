@@ -141,6 +141,13 @@ export function createAnamnesisCommand(deps: AnamnesisPageDeps) {
   };
 
   const actions: AnamnesisActions = {
+    revision: target => anamnesis.revision(target),
+    async restoreRevision(target, token) {
+      const result = await anamnesis.restoreRevision(target, token);
+      if (!result.ok) return result;
+      try {return {...result, data: await buildData()};}
+      catch {return {ok: true, message: result.message + ' Reopen Anamnesis to refresh.'};}
+    },
     async markRead(kind, id) {
       await anamnesis.markRead(kind, id);
       return {ok: true, data: await buildData()};

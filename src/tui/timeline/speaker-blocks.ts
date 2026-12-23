@@ -80,7 +80,7 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
     if (!last || last.tone === 'spacer' || opening?.at === rows.length) return undefined;
     const deferred = surface.blockGap?.(rows.length - 1, card ? 'card' : 'prose');
     if (deferred) return deferred;
-    if (!card || last.bg || !last.action) builder.pushBlank(builder.surfaceColor);
+    if (!card || last.bg || last.band?.rail || !last.action) builder.pushBlank(builder.surfaceColor);
     return undefined;
   }
 
@@ -97,8 +97,10 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
     noticeFrame?: FrameWrap;
     open?: ((id: string) => boolean) | undefined;
     receipt?: (body: string) => ReportReceipt | undefined;
+    /** Takes over one message that is already shown elsewhere; false leaves it to be drawn here. */
+    claim?: ((id: string) => boolean) | undefined;
   }) {
-    const {rail, noticeFrame, open, receipt} = options;
+    const {rail, noticeFrame, open, receipt, claim} = options;
     const notice = (id: string, label: string, text: string) => place(() => emit(id, target => pushNoticeRow(target, {
       id, label, text, rail: surface.defer ? target.surfaceColor : rail, frame: noticeFrame, shell: message.notice?.kind === 'shell', tone: isFailureNotice(label) ? 'error' : undefined,
       expanded: open?.(noticeFoldId(id)) ?? false, bodyExpanded: open?.(expanderId(id)) ?? false,
@@ -107,6 +109,7 @@ export function speakerBlocks(builder: RowBuilder, surface: Surface) {
       return notice(message.id, message.notice.label, message.notice.kind === 'automa' ? parsePeerEnvelope(message.text).body : message.text);
     }
     for (const {id, peer, interrupt} of incomingEnvelopes(message)) {
+      if (claim?.(id)) continue;
       const from = (peer.from ?? message.source ?? 'peer').toLowerCase();
       if ((from === 'runtime' || from === 'automa') && !surface.roles[from]) {
         const label = from === 'automa' ? automaNotice(peer.summary).label : systemNoticeLabel(peer.summary ?? peer.body) || 'Runtime';

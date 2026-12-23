@@ -1,4 +1,5 @@
 import {spawn, type ChildProcess} from 'node:child_process';
+import {stopWindowsTree} from './windows-process.js';
 import {projectEnv} from '../project-env.js';
 import {appendFile, mkdir, open, readFile, writeFile} from 'node:fs/promises';
 import {dirname} from 'node:path';
@@ -121,16 +122,7 @@ export function runProcess(
         : combined;
     };
 
-    const kill = () => {
-      if (!child.pid) return;
-      if (process.platform === 'win32') {
-        const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {windowsHide: true, stdio: 'ignore'});
-        killer.on('error', () => child.kill());
-        killer.once('close', code => {if (code !== 0) child.kill();});
-      } else {
-        try {process.kill(-child.pid, 'SIGKILL');} catch {child.kill('SIGKILL');}
-      }
-    };
+    const kill = () => killTree(child);
 
     let forceTimer: ReturnType<typeof setTimeout> | undefined;
     let exitDrainTimer: ReturnType<typeof setTimeout> | undefined;
@@ -293,6 +285,8 @@ export interface BackgroundJob {
   /** When the process ended. */
   endedAt: number | undefined;
   stopped: boolean;
+  stoppingTree?: Promise<boolean>;
+  stopError?: string;
   /** Whoever killed it (`ShellJob` stop, the user's Stop, session close) already knows: no exit notification. */
   suppressed: boolean;
   /** The exit event was handled by a waiter, routed to the runtime, or deliberately dropped. */
@@ -536,6 +530,10 @@ function adoptBackgroundJob(child: ChildProcess, command: string, metadata: JobM
     if (finished) return;
     finished = true;
     if (stallTimer) clearInterval(stallTimer);
+    if (job.stoppingTree) {
+      if (!await job.stoppingTree) job.stopError = 'Could not verify descendant cleanup.';
+      child.stdout?.destroy(); child.stderr?.destroy();
+    }
     unfollow?.(); job.refreshOutput?.();
     job.watch?.end();
     if (log) await log.flush();
@@ -604,7 +602,13 @@ export function takeBackgroundOutput(id: string, sessionId?: string): {job: Back
 
 function stopJob(job: BackgroundJob): boolean {
   if (job.exitCode !== undefined || job.stopped) return false;
-  job.stopped = true; job.suppressed = true; job.watch?.stop(); killTree(job.child);
+  job.stopped = true; job.suppressed = true; job.watch?.stop();
+  if (process.platform === 'win32') {
+    job.stoppingTree = stopWindowsTree(job.child).catch(() => false).then(ok => {
+      if (!ok) job.child.kill(); // original handle only; never target a possibly recycled PID
+      return ok;
+    });
+  } else killTree(job.child);
   changed(job.sessionId);
   return true;
 }
@@ -641,6 +645,7 @@ export async function closeBackgroundJobs(sessionId: string): Promise<void> {
       stuck.push(job.id);
       return;
     }
+    if (job.stopError) stuck.push(job.id);
     clearTimeout(job.forgetTimer);
     backgroundJobs.delete(scopeKey(sessionId, job.id));
   }));

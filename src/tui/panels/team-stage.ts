@@ -162,7 +162,7 @@ export function expand(points: readonly Point[]): Point[] {
 const title = (name: string) => name.charAt(0).toUpperCase() + name.slice(1);
 const STATE_TONE: Readonly<Record<StageState, FlowTone>> = {working: 'accent', waiting: 'warning', done: 'success', idle: 'muted', failed: 'error'};
 /** The one-cell state of the compact card. */
-const STATE_GLYPH: Readonly<Record<StageState, string>> = {working: '●', waiting: '◌', done: '✓', idle: '·', failed: '✗'};
+const STATE_GLYPH: Readonly<Record<StageState, string>> = {working: '●', waiting: '◐', done: '✓', idle: '·', failed: '✗'};
 const MARK: Readonly<Record<StageJob['status'], {text: string; tone: FlowTone}>> = {running: {text: '…', tone: 'accent'}, done: {text: '✓', tone: 'success'}, failed: {text: '✗', tone: 'error'}};
 interface Piece {readonly text: string; readonly tone: FlowTone}
 /** The pieces of a card's worker row in `room` cells: as many jobs as fit (`◦ scout ✓  ◦ palette …  +2`), else the counts (`◦3 ✓2`), else `◦3`. */
@@ -550,7 +550,7 @@ export function nextSpeed(speed: number, step: 1 | -1, wrap: boolean): number {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------- strip
-/** `Working ✧ kalon ⊞ techne · Waiting ◎ aletheia · Done —`: the one line the stage collapses to on a short sidebar, clipped with `…`. */
+/** `Working ✧ kalon ⬡ techne · Waiting ◬ aletheia · Done —`: the one line the stage collapses to on a short sidebar, clipped with `…`. */
 export function stripRow(actors: readonly StageActor[], width: number, label: StageLabeler): StageRow {
   const groups: [string, StageState[]][] = [['Working', ['working']], ['Waiting', ['waiting']], ['Done', ['done']]];
   const build = (symbols: boolean): StageCell[] => {

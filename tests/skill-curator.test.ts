@@ -12,7 +12,7 @@ import {synopsisBlock} from '../src/context/synopsis.js';
 import {projectDataDir} from '../src/config/project-data.js';
 import {PermissionEngine} from '../src/permissions/engine.js';
 import {Resources} from '../src/resources/manager.js';
-import {ARCHIVE_ACTIVE_DAYS, STALE_ACTIVE_DAYS, SkillCurator, type SkillRestored} from '../src/resources/skill-curator.js';
+import {ARCHIVE_ACTIVE_DAYS, STALE_ACTIVE_DAYS, RetiredSkillError, SkillCurator, type SkillRestored} from '../src/resources/skill-curator.js';
 import {SkillUsage, dayOf} from '../src/resources/skill-usage.js';
 import {Tools} from '../src/tools/tools.js';
 
@@ -101,6 +101,62 @@ test('pinned skills are never touched, however idle', async () => {
     assert.ok(existsSync(join(f.userRoot, 'techne', 'eng', 'keeper.md')));
     assert.ok(f.resources.snapshot().skills.find(skill => skill.name === 'keeper')?.pinned);
     assert.ok(!f.curator.stale().has('keeper'));
+  } finally {await f.done();}
+});
+
+test('a skill bound by a custom command sits out automatic archiving; unbinding restores ordinary archiving', async () => {
+  const f = await world();
+  try {
+    const file = join(f.userRoot, 'techne', 'eng', 'bound.md');
+    await writeFile(file, skillText('bound'));
+    const commands = join(f.cwd, '.logox', 'commands');
+    await mkdir(commands, {recursive: true});
+    const command = join(commands, 'run-bound.md');
+    await writeFile(command, '---\ndescription: Run the bound method\nskill: bound\n---\n');
+    // Idle far past ARCHIVE_ACTIVE_DAYS: without the binding this skill goes in this very run.
+    await f.writeUsage({activeDays: [LONG_AGO, ...activeDays(40)], seen: {bound: LONG_AGO}});
+    const run = await f.run();
+    assert.deepEqual(run.archived, []);
+    assert.ok(existsSync(file), 'the bound skill stays where the command resolves it');
+    assert.ok(run.stale.includes('bound'), 'the binding guards automatic archiving only: the idle clock still runs');
+    const visibility = {actorId: 'techne'};
+    assert.deepEqual(f.resources.commandsFor(visibility).map(item => item.name), ['run-bound']);
+    assert.equal(f.resources.command('/run-bound', visibility)?.skill?.name, 'bound');
+    // The exemption keeps the skill live where it already was; it widens nothing.
+    for (const actorId of ['logox', 'kalon', 'aletheia']) assert.deepEqual(f.resources.commandsFor({actorId}), [], actorId + ' stays without the command');
+    // Holding a binding is no retirement: no archive record, nothing marked retired.
+    assert.equal((await f.stored()).archive.bound, undefined);
+    assert.equal(f.curator.isRetired('user', 'bound'), false);
+    // Removing the command unbinds the skill, and ordinary archiving resumes at once.
+    await rm(command);
+    assert.deepEqual((await f.run()).archived, ['bound']);
+    assert.ok(!existsSync(file));
+    assert.ok(existsSync(join(f.userRoot, '.archive', 'techne', 'eng', 'bound.md')));
+    assert.deepEqual(f.errors, []);
+  } finally {await f.done();}
+});
+
+test('a command binding never shields a skill from manual retirement, and a retired skill needs an explicit restore', async () => {
+  const f = await world();
+  try {
+    const file = join(f.userRoot, 'techne', 'eng', 'bound.md');
+    await writeFile(file, skillText('bound'));
+    const commands = join(f.cwd, '.logox', 'commands');
+    await mkdir(commands, {recursive: true});
+    await writeFile(join(commands, 'run-bound.md'), '---\ndescription: Run the bound method\nskill: bound\n---\n');
+    await f.resources.reload();
+    await f.curator.retire('bound', file);
+    assert.ok(f.curator.isRetired('user', 'bound'));
+    assert.ok(!existsSync(file));
+    assert.ok(existsSync(join(f.userRoot, '.archive', 'techne', 'eng', 'bound.md')));
+    // A binding is not a pin: the command follows the live skill, so it is no longer offered, and a Skill load or /<name> never restores.
+    assert.deepEqual(f.resources.commandsFor({actorId: 'techne'}), []);
+    await assert.rejects(f.curator.restore('bound'), RetiredSkillError);
+    // The person's explicit restore is the way back, and the command resolves again.
+    await f.curator.restore('bound', {explicit: true});
+    assert.equal(f.curator.isRetired('user', 'bound'), false);
+    assert.equal(f.resources.command('/run-bound', {actorId: 'techne'})?.skill?.name, 'bound');
+    assert.deepEqual(f.errors, []);
   } finally {await f.done();}
 });
 

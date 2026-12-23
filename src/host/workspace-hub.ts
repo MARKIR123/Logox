@@ -305,11 +305,16 @@ export class WorkspaceHub {
     if (this.evictionBlock(key, active)) active.idleSince = Date.now();
     else if (Date.now() - active.idleSince >= idle) void this.closeHost(key, active, 'idle').catch(() => {});
   }
-  canRestart(hasDraft = this.options.hasDraft): boolean {
-    if (this.closing || this.operations.size || this.opening.size) return false;
-    for (const [key, active] of this.active) if (this.reason(key, active, hasDraft)) return false;
-    return true;
+  restartBlocker(hasDraft = this.options.hasDraft): string | undefined {
+    if (this.closing) return 'workspaces are closing';
+    if (this.operations.size || this.opening.size) return 'workspace operation in progress';
+    for (const [key, active] of this.active) {
+      const reason = this.reason(key, active, hasDraft);
+      if (reason) return reason;
+    }
+    return undefined;
   }
+  canRestart(hasDraft = this.options.hasDraft): boolean {return !this.restartBlocker(hasDraft);}
   async closeWorkspace(key: string, _opts?: {force?: false}): Promise<void> {
     this.entry(key);
     if (this.opening.has(key)) throw this.busy(key, 'opening');

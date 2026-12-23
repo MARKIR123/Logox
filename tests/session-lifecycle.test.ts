@@ -32,7 +32,7 @@ async function finish(app: Application, text: string) {
   await new Promise<void>(resolve => setImmediate(resolve));
 }
 
-test('打开、草稿和本地命令不保存空白；首次任务前登记；普通启动恢复最近正式会话', async () => {
+test('打开、草稿和本地命令不保存空白；首次任务前登记；普通启动停在启动页，--resume 恢复最近正式会话', async () => {
   const f = await fixture();
   try {
     for (let index = 0; index < 2; index++) {
@@ -69,7 +69,12 @@ test('打开、草稿和本地命令不保存空白；首次任务前登记；�
     assert.equal(first.sessionId, id);
     assert.equal((await first.sessions.list()).sessions.length, 1);
     await first.close();
-    const restored = await f.open();
+    const home = await f.open();
+    assert.notEqual(home.sessionId, id);
+    assert.equal(home.isSessionPersistent(), false);
+    assert.equal(home.activeSession().startRecent?.[0]?.sessionId, id);
+    await home.close();
+    const restored = await f.open({resume: true});
     assert.equal(restored.sessionId, id);
     assert.ok(restored.store.getSnapshot().messages.some(message => message.text === '正式首轮'));
   } finally {await f.close();}
@@ -171,7 +176,7 @@ test('已接受任务的标题更新失败只记录系统错误，不让提交�
   } finally {await f.close();}
 });
 
-test('最近正式会话占用时打开列表与临时空白；不悄悄进入更旧会话；显式恢复明确失败', async () => {
+test('最近正式会话占用时普通启动不受影响；不悄悄进入更旧会话；显式恢复明确失败', async () => {
   const f = await fixture();
   try {
     const old = await f.open({sessionId: 'older'}); await finish(old, '旧任务'); await old.close();
@@ -180,15 +185,16 @@ test('最近正式会话占用时打开列表与临时空白；不悄悄进入�
     assert.notEqual(fallback.sessionId, latest.sessionId);
     assert.notEqual(fallback.sessionId, 'older');
     assert.equal(fallback.isSessionPersistent(), false);
-    assert.equal(fallback.surfaces.getSnapshot()?.kind, 'picker');
-    assert.ok(fallback.store.getSnapshot().messages.some(message => message.text.includes('in use by another process')));
+    assert.equal(fallback.surfaces.getSnapshot(), null);
+    await assert.rejects(fallback.submit('/resume latest'), /in use by another process/);
+    assert.equal(fallback.isSessionPersistent(), false);
     assert.equal((await fallback.sessions.list()).sessions.length, 2);
     await assert.rejects(f.open({sessionId: 'latest'}), /in use by another process/);
     await assert.rejects(f.open({resume: true}), /in use by another process/);
   } finally {await f.close();}
 });
 
-test('最近坏账本保留原文并打开列表；显式 ID 不隐藏错误；可选择新建临时会话', async () => {
+test('最近坏账本不妨碍普通启动并保留原文；显式 ID 不隐藏错误', async () => {
   const f = await fixture();
   try {
     const app = await f.open({sessionId: 'damaged'}); await finish(app, '原任务'); await app.close();
@@ -196,12 +202,11 @@ test('最近坏账本保留原文并打开列表；显式 ID 不隐藏错误；�
     await writeFile(file, bytes);
     const fallback = await f.open();
     assert.equal(fallback.isSessionPersistent(), false);
-    assert.ok(fallback.store.getSnapshot().messages.some(message => message.text.includes('Cannot open the recent session')));
+    // Choosing it offers the repair instead of opening it.
+    const blank = fallback.sessionId; await fallback.submit('/resume damaged');
+    assert.equal(fallback.surfaces.getSnapshot()?.kind, 'picker'); assert.equal(fallback.sessionId, blank);
     await assert.rejects(f.open({sessionId: 'damaged'}), /not fully committed/);
-    const surface = fallback.surfaces.getSnapshot();
-    assert.ok(surface?.kind === 'picker');
-    const fresh = surface.items.find(item => JSON.parse(item.id)[1] === 'new');
-    assert.ok(fresh); await fallback.surfaces.choose(surface.id, fresh.id);
+    await assert.rejects(f.open({resume: true}), /not fully committed/);
     assert.equal(fallback.isSessionPersistent(), false);
     assert.equal((await fallback.sessions.list()).sessions.length, 1);
     assert.equal(await readFile(file, 'utf8'), bytes);

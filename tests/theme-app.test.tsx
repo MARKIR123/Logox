@@ -11,7 +11,7 @@ import type {SceneRow} from '../src/tui/timeline/scene.js';
 import {RowDocument} from '../src/tui/timeline/row-document.js';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {builtinActors} from '../src/actors/builtins.js';
-import {applyTheme, palette} from '../src/config/theme-palette.js';
+import {activeTheme, activeThemeFamily, applyTheme, invalidateTheme, palette, setActiveTheme} from '../src/config/theme-palette.js';
 import {TerminalScreen} from './terminal-screen.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
@@ -116,5 +116,54 @@ test('a live theme change updates the Logox title, composer and footer with stab
   } finally {
     if (instance) {await act(async () => {instance!.unmount();}); await instance.waitUntilExit();}
     plane.dispose(); input.destroy(); output.destroy(); applyTheme(previous); chalk.level = previousChalkLevel;
+  }
+});
+
+test('family changes keep the draft; floating menu selection survives streaming without reserving history rows', async () => {
+  const input = new Input(), output = new TerminalScreen(), plane = new CapturedPlane();
+  const family = activeThemeFamily(), name = activeTheme(), store = new RuntimeStore();
+  store.activities.create({sessionId: 's', activityId: 'live', ownerId: 'logox', kind: 'director', title: 'Reply', status: 'running', stage: 'Replying', detail: ''});
+  const id = store.message('s', 'logox', 'assistant', 'Layer test\n'.repeat(output.rows), {activityId: 'live'});
+  let instance: ReturnType<typeof render> | undefined;
+  const flush = () => act(async () => {await instance!.waitUntilRenderFlush();});
+  const type = async (key: string) => {await act(async () => {input.write(key);}); await flush();};
+  const change = async (retro: boolean) => {
+    await act(async () => {setActiveTheme(retro ? 'moonlight' : 'logox-dark', retro ? 'retro-modern' : 'classic'); invalidateTheme();});
+    await flush();
+  };
+  try {
+    setActiveTheme('moonlight', 'retro-modern');
+    await act(async () => {instance = render(<TerminalPlaneContext.Provider value={plane}><App projectRoot={process.cwd()} store={store} sessionId="s" stage
+      getActors={() => builtinActors} onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/></TerminalPlaneContext.Provider>,
+      {stdin: input, stdout: output, stderr: output, interactive: true, patchConsole: false, exitOnCtrlC: false});});
+    await flush();
+    const height = plane.captured!.height;
+    await type('/');
+    const glass = plane.captured!.pane;
+    assert.ok(glass && glass.height > 2);
+    const rail = plane.captured!.scroller;
+    assert.ok(rail && rail.width > 0);
+    assert.equal(glass.x + glass.width, output.columns, 'the menu covers the rail and reaches the edge of the screen');
+    assert.equal(plane.captured!.height, height);
+    const rows = glass.paint(() => undefined).map(row => row.map(part => part.text).join(''));
+    assert.match(rows[1]!, /❯/);
+    await act(async () => {store.appendMessage(id, ' continued'); store.flush();});
+    assert.equal(plane.captured!.pane, glass);
+    await type('\x1b[B');
+    const next = plane.captured!.pane!.paint(() => undefined);
+    assert.match(next[2]!.map(part => part.text).join(''), /❯/);
+    await change(false);
+    assert.equal(plane.captured!.pane, undefined);
+    assert.ok(plane.captured!.height < height);
+    await change(true);
+    assert.ok(plane.captured!.pane);
+    // Ink waits for a possible Alt sequence before delivering a standalone Escape.
+    await act(async () => {input.write('\x1b'); await new Promise(resolve => setTimeout(resolve, 40));});
+    await flush();
+    assert.equal(plane.captured!.pane, undefined, 'Escape dismisses the floating menu');
+    assert.ok(output.lines.some(line => line.includes('❯ /')));
+  } finally {
+    if (instance) {await act(async () => {instance!.unmount();}); await instance.waitUntilExit();}
+    plane.dispose(); input.destroy(); output.destroy(); setActiveTheme(name, family); invalidateTheme();
   }
 });

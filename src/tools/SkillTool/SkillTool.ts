@@ -1,6 +1,6 @@
 import {defineTool} from '../metadata.js';
-import {skillRevision} from '../../resources/skill-provenance.js';
-import {readFile} from 'node:fs/promises';
+import {readSkillPackage, type SkillPackage} from '../../resources/skill-package.js';
+import {describeSkill} from '../../resources/skill-archive.js';
 import {z} from 'zod';
 import type {ToolResult} from '../types.js';
 import type {SkillResource} from '../../resources/manager.js';
@@ -61,7 +61,7 @@ function closest(name: string, skills: readonly SkillResource[]): string[] {
 
 const stripFrontmatter = (text: string) => text.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '').trim();
 
-type Used = (path: string, revision: string, skill: SkillResource) => void;
+type Used = (path: string, revision: string, skill: SkillResource, pkg: SkillPackage) => void | Promise<void>;
 
 async function load(name: string, actorId: string, library: SkillLibrary, used: Used): Promise<ToolResult> {
   const visible = library.visible(actorId), wanted = name.trim().toLowerCase();
@@ -76,13 +76,31 @@ async function load(name: string, actorId: string, library: SkillLibrary, used: 
 
 /** Read an already resolved, visible skill. A command never implicitly restores an archive. */
 export async function readSkill(skill: SkillResource, used: Used, restored = false, expectedRevision?: string) {
-  let bytes: Buffer;
-  try {bytes = await readFile(skill.path);}
+  let pkg: SkillPackage, text: string;
+  try {
+    pkg = await readSkillPackage(skill.path, skill.root);
+    text = new TextDecoder('utf-8', {fatal: true}).decode(pkg.entry).trim();
+    if (skill.root) {
+      const current = describeSkill(skill.root, skill.path, {path: skill.path, text});
+      if (current.name !== skill.name || current.public !== skill.public || JSON.stringify(current.actors) !== JSON.stringify(skill.actors)) {
+        throw new Error('Skill identity or visibility changed. Run /reload');
+      }
+    }
+  }
   catch (error) {return {text: `Could not read skill ${skill.name} (${skill.path}): ${error instanceof Error ? error.message : 'read failed'}. Use Skill search to check its current path, or ask the user to restore access.`, isError: true};}
-  const revision = skillRevision(bytes);
+  const {revision, entryRevision} = pkg;
   if (expectedRevision && expectedRevision !== revision) return {text: 'Command skill changed. Run /reload and review it before submitting again.', isError: true};
-  try {used(skill.path, revision, skill);} catch {}
-  return {text: `Skill ${skill.name} (${skill.path}) [${skill.source ?? 'unknown'}@${revision.slice(0, 12)}]${restored ? '\n' + 'Restored from the archive.' : ''}\n\n${stripFrontmatter(bytes.toString('utf8'))}`, isError: false};
+  try {await used(skill.path, revision, {...skill, revision, entryRevision}, pkg);} catch {}
+  const attachments = pkg.files.filter(file => file.bytes !== pkg.entry).map(file => file.path);
+  const shown: string[] = [];
+  let remaining = 1024;
+  for (const path of attachments) {
+    if (shown.length >= 12 || (remaining -= path.length + 2) < 0) break;
+    shown.push(path);
+  }
+  const index = attachments.length ? '\nEntry @' + entryRevision.slice(0, 12) + '. Files relative to SKILL.md (not loaded): ' +
+    shown.join(', ') + (shown.length < attachments.length ? ' … use Glob for the rest.' : '') : '';
+  return {text: `Skill ${skill.name} (${skill.path}) [${skill.source ?? 'unknown'}@${revision.slice(0, 12)}]${index}${restored ? '\n' + 'Restored from the archive.' : ''}\n\n${stripFrontmatter(text)}`, isError: false};
 }
 
 /** `used` counts the load as a use of the skill file, the same way a successful `Read` of it does. */

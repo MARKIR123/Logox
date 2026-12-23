@@ -131,10 +131,10 @@ test('Tagline: fixed is the stock line, rotate takes one line per calendar day f
   assert.equal(taglineFor('rotate', new Date(2026, 5, 1, 1)), taglineFor('rotate', new Date(2026, 5, 1, 23)), 'one line per calendar day');
   assert.notEqual(taglineFor('rotate', new Date(2026, 5, 1)), taglineFor('rotate', new Date(2026, 5, 2)));
   const shown = splashLines({width: 100, height: 40, colors, info, tagline: 'Small steps, verified'})!.map(text).join('\n');
-  assert.match(shown, /Small steps, verified/); assert.match(shown, /λόγος · reason, word, account/); assert.doesNotMatch(shown, /A terminal coding ensemble/);
+  assert.match(shown, /Small steps, verified/); assert.match(shown, /λόγος · reason, word, account/); assert.doesNotMatch(shown, /A persistent workspace for LLMs/);
   const swapped = splashLines({width: 100, height: 40, colors, info, tagline: EMBLEM_ETYMOLOGY})!.map(text).join('\n');
   assert.equal(swapped.split(EMBLEM_ETYMOLOGY).length, 2, 'the etymology line is not printed twice');
-  assert.match(swapped, /A terminal coding ensemble/);
+  assert.match(swapped, /A persistent workspace for LLMs/);
 });
 
 function snapshotWith(status: 'running' | 'completed' | 'waiting_input') {
@@ -205,7 +205,7 @@ test('the shortcut and model pages are read-only data: grouped keys, per-provide
 });
 
 test('/settings is in the command catalog with the new description', () => {
-  assert.match(commandCatalog.find(command => command.name === 'settings')!.description, /Appearance.*shortcuts/);
+  assert.match(commandCatalog.find(command => command.name === 'settings')!.description, /Appearance.*permissions/);
 });
 
 test('Theme background: themeBackgroundEnabled, canvasBg, encodeRow, encodeSide and TerminalPlane respect per-theme overrides', () => {

@@ -108,6 +108,8 @@ export interface TimelineBlock {
   readonly speaker?: boolean;
   readonly live?: boolean;
   readonly foldId?: string;
+  /** Messages drawn inside this block: a jump finds them before the block has ever been laid out. */
+  readonly contains?: readonly string[];
   readonly estimatedHeight: number;
   measuredHeight?: number;
   measuredWidth?: number;
@@ -129,6 +131,7 @@ export class RowDocument {
   private unseen?: {from: number; count: number};
   private readonly aliases = new Map<string, number>();
   private readonly aliasKeys = new Map<number, string[]>();
+  private readonly contained = new Map<string, number>();
   revision = 0;
   /** Earliest block whose content grew since the reader followed the end. */
   changedFrom = Infinity;
@@ -160,6 +163,7 @@ export class RowDocument {
       indices.push(i);
     }
     this.last.set(block.messageId, i);
+    if (block.contains) for (const id of block.contains) this.contained.set(id, i);
     if (block.turnStart) this.turns.push(i);
     if (block.speaker) this.speakers.push(i);
     if (block.foldHead) this.folds.push(i);
@@ -199,9 +203,14 @@ export class RowDocument {
 
   invalidate(index: number, contentChanged = false) {
     if (contentChanged) this.changedFrom = Math.min(index, this.changedFrom);
-    this.cache.delete(index);
+    this.invalidateBlockAppearance(index);
     for (const key of this.aliasKeys.get(index) ?? []) this.aliases.delete(key);
     this.aliasKeys.delete(index);
+  }
+
+  /** Hover changes paint only. Nested anchors need their host before rows are materialized again. */
+  invalidateBlockAppearance(index: number) {
+    this.cache.delete(index);
     this.revision++;
   }
 
@@ -223,7 +232,13 @@ export class RowDocument {
   }
 
   /** Nested controls keep their originating block even after LRU eviction. */
-  blockFor(id: string) {return this.first.get(id) ?? this.aliases.get(id);}
+  blockFor(id: string) {
+    const known = this.first.get(id) ?? this.aliases.get(id);
+    if (known !== undefined) return known;
+    // A replaced tail leaves old entries behind: trust one only while its block still says so.
+    const index = this.contained.get(id);
+    return index !== undefined && this.items[index]?.contains?.includes(id) ? index : undefined;
+  }
 
   /** Most messages own a single block. Split cards need only their own parts. */
   messageBlocks(id: string): readonly number[] {

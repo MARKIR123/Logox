@@ -30,7 +30,7 @@ export function NoticesPage({notices, width, height, y = 0, onAction, onDismiss,
     const {notices: list} = latest.current, count = list.length;
     const at = (index: number) => list[index < 0 ? view.current.selected : index];
     switch (command.kind) {
-      case 'move': if (count && command.delta) update({selected: (view.current.selected + command.delta + count) % count}); return;
+      case 'move': if (count && command.delta) update({selected: Math.max(0, Math.min(count - 1, view.current.selected + command.delta))}); return;
       case 'select': update({selected: Math.max(0, Math.min(count - 1, command.index))}); return;
       case 'open': {
         const notice = at(command.index);
@@ -48,14 +48,14 @@ export function NoticesPage({notices, width, height, y = 0, onAction, onDismiss,
     if (key.eventType === 'release') return;
     const count = latest.current.notices.length;
     if (key.escape) {run({kind: 'close'}); return;}
-    if (key.upArrow || (key.tab && key.shift)) {run({kind: 'move', delta: -1}); return;}
-    if (key.downArrow || key.tab) {run({kind: 'move', delta: 1}); return;}
+    if (key.ctrl || key.meta) return;
+    if (key.upArrow || input === 'w' || (key.tab && key.shift)) {run({kind: 'move', delta: -1}); return;}
+    if (key.downArrow || input === 's' || key.tab) {run({kind: 'move', delta: 1}); return;}
     if (key.pageUp || key.pageDown) {update({selected: Math.max(0, Math.min(count - 1, view.current.selected + (key.pageUp ? -1 : 1) * latest.current.plan.listRows))}); return;}
     if (key.home || key.end) {update({selected: key.home ? 0 : Math.max(0, count - 1)}); return;}
     if (key.return) {run({kind: 'open', index: -1}); return;}
-    if (key.ctrl || key.meta) return;
-    if (input === 'D') {run({kind: 'dismissAll'}); return;}
-    if (input === 'd') run({kind: 'dismiss', index: -1});
+    if (input === 'X') {run({kind: 'dismissAll'}); return;}
+    if (input === 'x') run({kind: 'dismiss', index: -1});
   });
 
   const actions: readonly FooterAction[] = plan.footer.actions.map(part => ({label: part.label, run: () => run(part.command)}));

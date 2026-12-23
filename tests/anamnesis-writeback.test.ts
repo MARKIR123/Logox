@@ -41,12 +41,12 @@ async function fixture(): Promise<Fixture> {
   const transcriptModel: ResolvedModel = {provider: 'p', model: 'm', inherited: true, identity: '["p","m"]', respond: {async respond() {throw new Error('unused');}}};
   const make = (memory: MemoryStore, watermarks: WatermarkStore) => new AnamnesisRunner({sessionId: SESSION, cwd, journal, owners: async () => [OWNER], memory, watermarks,
     model: async () => transcriptModel, charge() {}, today: () => '2026-12-18',
-    skills: {describeFor: async () => '', apply: async () => {f.skillCalls++; return {changes: [], refused: []};}} as never});
+    skills: {reviewFor: async () => ({text: '', targets: new Map()}), apply: async () => {f.skillCalls++; return {changes: [], refused: []};}} as never});
   const f: Fixture = {root, cwd, home, journal, memory: new MemoryStore(cwd, home), watermarks: new WatermarkStore(join(sessions, SESSION)),
     answer: {turn: {stop: 'complete', text: ''}}, skillCalls: 0,
     runner: () => make(f.memory, f.watermarks),
     async harvest(parts = MEMORY_ONLY) {
-      const source: HarvestSource = {owner: OWNER, ownerName: 'Techne', model: 'mock', parts, request: {system: '', tools: [], messages: [{role: 'user', text: 'Keep drafts'}]},
+      const source: HarvestSource = {owner: OWNER, activityId: 'fork-17', ownerName: 'Techne', model: 'mock', parts, request: {system: '', tools: [], messages: [{role: 'user', text: 'Keep drafts'}]},
         reply: {role: 'assistant', text: 'Received.'}, provider: {respond: async () => {
           await f.answer.during?.();
           return {message: {role: 'assistant', text: f.answer.turn.text}, stop: f.answer.turn.stop};
@@ -61,6 +61,29 @@ async function fixture(): Promise<Fixture> {
     close: () => rm(root, {recursive: true, force: true})};
   return f;
 }
+test('learning receipts follow the fork and committed bytes only; a transcript has no fork identity', async t => {
+  const f = await fixture();
+  t.after(() => f.close());
+  const receipts: unknown[] = [];
+  f.memory = new MemoryStore(f.cwd, f.home, undefined, async (name, before, after, source) => {
+    receipts.push({name, before, after, source});
+  });
+  await f.memory.save(fact('later', 'Old.'));
+  f.answer.during = async () => {await f.memory.save(fact('later', 'Edited by hand.'));};
+  f.answer.turn.text = memoryAnswer(fact(KEY, 'Review.'), fact('later', 'Stale.'));
+  await f.harvest();
+  const saved = await readFile(join(f.memory.dirFor('project'), KEY + '.md'));
+  assert.deepEqual(receipts, [{name: KEY, before: null, after: saved,
+    source: {actor: OWNER, via: 'harvest', activityId: 'fork-17', sessionId: SESSION}}]);
+  await f.journal.append(human('Delete the draft policy.'));
+  const runner = new AnamnesisRunner({sessionId: SESSION, cwd: f.cwd, journal: f.journal, owners: async () => [OWNER],
+    memory: f.memory, watermarks: f.watermarks, charge() {}, model: async () => ({provider: 'p', model: 'm', inherited: true,
+      identity: '["p","m"]', respond: {async respond() {return {stop: 'complete', message: {role: 'assistant',
+        text: JSON.stringify({operations: [{op: 'delete', name: KEY}]})}};}}})});
+  await runner.run({runId: 'manual', sessionId: SESSION, kind: 'dream', manual: true, signal: new AbortController().signal, report() {}});
+  assert.deepEqual(receipts.slice(1), [{name: KEY, before: saved, after: null, source: {actor: 'anamnesis', via: 'dream', sessionId: SESSION}}]);
+});
+
 const contents = async (memory: MemoryStore) => Object.fromEntries((await memory.list('project')).map(record => [record.name, record.content]));
 const reviewAgain = async (runner: AnamnesisRunner) => (await runner.harvestParts({recap: false, memory: true}, OWNER)).memory;
 /** Fault injection around the real `MemoryStore.save` for one record: fail before writing, or lose the receipt after a real write. */

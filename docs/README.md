@@ -21,4 +21,8 @@
 
 ## 参与 Logox 开发
 
+做界面从[设计系统实物索引](DESIGN-PRINCIPLES.md#设计系统实物索引)开始：输入 `/gallery` 试用正式组件，按操作找参照页与边界情况。
+
+另有[灵感库](inspiration/README.md)，供尝试不同风格。收录不代表 Logox 采用。
+
 [从源码运行](ADVANCED.md#参与开发) · [贡献者与编码助手导航](../AGENTS.md) · [模块总览](modules/README.md) · [设计原则](DESIGN-PRINCIPLES.md) · [品牌素材](BRAND.md) · [工作接手索引](ROADMAP.md#接手索引)

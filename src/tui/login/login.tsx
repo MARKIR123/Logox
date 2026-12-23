@@ -3,6 +3,7 @@ import {Box, Text, useInput} from 'ink';
 import {AccountPanel} from './account-panel.js';
 import {LoginWizardPanel} from './login-wizard.js';
 import type {LoginFlow, LoginState} from '../../providers/login.js';
+import {pageGround} from '../appearance/page-ground.js';
 import {palette} from '../appearance/theme.js';
 import {hoverStyle} from '../appearance/hover.js';
 import {pointerOnRow} from '../appearance/selection.js';
@@ -19,12 +20,11 @@ export const EmbeddedLogin = createContext<((height: number, y: number) => React
  * The login surface: the local wizard form (its own mouse handling lives in `QuestionPanel`), or the browser sign-in in progress (link, error, Esc to cancel).
  * Login belongs to no window, so its accent is the theme accent (`palette.accent`); the cancel row is clickable and lights up under the pointer.
  */
-export function LoginDialog({flow, state, width, height, y, onCursor, onClose, embedded}: {
+export function LoginDialog({flow, state, width, height, y, onClose, embedded}: {
   embedded?: boolean | undefined;
-  flow: LoginFlow; state: LoginState; width: number; height: number; y: number; onCursor(position: {x: number; y: number} | undefined): void; onClose(): void;
+  flow: LoginFlow; state: LoginState; width: number; height: number; y: number; onClose(): void;
   notice?: string;
 }) {
-  if (state.phase !== 'wizard') onCursor(undefined);
   const pointer = usePointer();
   useInput((input, key) => {
     if (key.eventType === 'release') return;
@@ -43,7 +43,7 @@ export function LoginDialog({flow, state, width, height, y, onCursor, onClose, e
 
   const hovered = cancellable && pointerOnRow(pointer, y + CANCEL_ROW, CANCEL_LABEL.length, {x0: MARGIN});
   const look = hoverStyle(hovered, palette.accent, {color: palette.muted});
-  return <Box width={width} height={height} overflow="hidden" flexDirection="column" paddingX={MARGIN}>
+  return <Box width={width} height={height} overflow="hidden" flexDirection="column" paddingX={MARGIN} {...pageGround()()}>
     <Text color={palette.line}>{'─'.repeat(Math.max(1, width - 4))}</Text>
     <Text bold color={palette.accent}>{'OpenAI Account Authorization'}</Text>
     <Text color={palette.fg} wrap="truncate-end">❯ Please open the following link in your browser to complete authorization:</Text>

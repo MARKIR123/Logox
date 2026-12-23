@@ -99,8 +99,9 @@ export class WorkerHost {
   /** `onTick` is called by the shelf's clock to sweep settled and idle workers. */
   setAutomaEnvironment(environment: AutomaEnvironment, sessionId: string | undefined, onTick: () => Promise<void>): void {
     if (sessionId === undefined) this.legacyAutoma = environment; else this.automas.set(sessionId, environment);
-    // The shelf keeps sessions apart by id; a legacy environment configures it project-wide.
+    // A session keeps its own parking directory even after its environment is unregistered.
     if (sessionId === undefined) this.shelf.configure({now: environment.clock, idleParkMs: environment.idleParkMs?.(), dir: environment.workerDir});
+    else this.shelf.setSessionDir(sessionId, environment.workerDir?.(sessionId));
     this.shelf.onTick = onTick;
   }
   /** The legacy single-session view; with concurrent sessions no one environment is the project default. */

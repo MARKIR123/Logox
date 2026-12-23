@@ -1,34 +1,21 @@
 export const AUTOMA_TOOL_NAME = 'Automa';
 export const FINISH_TOOL_NAME = 'Finish';
 
-export const AUTOMA_DESCRIPTION = `Parallel workers start from your brief, project rules and shared context. Verify each result.
+export const AUTOMA_DESCRIPTION = `Dispatch independent jobs together. Use a worker for a broad search or test run when you only need findings; do small, coupled steps yourself.
+Minimal call: {"jobs":[{"brief":"List callers of parseConfig as path:line."}]}
 
-Dispatch independent slices together for parallelism. Delegate repeats with proven steps or a program, checks and stop conditions. A single job can isolate context for distilled findings from four or more calls or more than 15 KB of raw output, such as a broad search, log triage or test run. Handle shorter or tightly coupled steps yourself. Worker reads do not unlock your edits, so ask for path:start-end evidence and Read only the spans you will Edit.
+- Give each job a self-contained brief. Share rules and inputs once in \`context\`. Use \`acceptance\` for checks.
+- \`writes\` lists disjoint workspace paths or globs for Edit/Write. Scratch files need no grant. Your permissions apply to all calls, including Shell; commands aren't confined by writes.
+- Jobs without \`writes\` default to read, others to code. Override with \`route: "code"\` or \`route: "read"\` for model choice only. Use \`vision: true\` for images.
+- \`after\` waits for prerequisites, passes their reports and skips on non-done. Ordered jobs may share files.
+- \`mode: "background"\` delivers results as they finish. {"wait":["T3"]} won't repeat delivered reports.
+- \`fork: true\` copies your context and model; expensive, limited slots.
+- Use an id or name for \`continue\` (new brief, same history and grants), \`after\`, \`wait\`, \`results\` or \`release\`. Workers end with your task.
 
-Minimal call: {"jobs":[{"brief":"List callers of parseConfig under src/ as path:line.","scope":"exact"}]}
+Verify claims. Changed measures workspace edits; changes during Shell may be concurrent. Worker reads don't unlock your edits; request path:line and Read the spans you edit.`;
 
-- \`context\` is written once for all jobs: goals, conventions, interfaces and exclusions.
-- \`brief\` specifies work, location and deliverable. \`acceptance\` sets checks, echoed in full reports.
-- \`scope\` means uncertainty, not size: \`exact\` (fully specified), \`bounded\` (known goal, use judgment), \`open\` (unknown cause or approach). Never mention other jobs or coordination in it.
-- \`writes\` lists workspace paths or globs the job may edit, disjoint across jobs. Leave it out for read-only work: reading, searching, commands and scratch scripts in your scratchpad need no grant.
-- Jobs without \`writes\` default to read, others to code. Override per job with \`route: "code"\` for hard analysis or \`route: "read"\` for routine work. Only \`writes\` grants edits. Continue keeps the model. Rerouting may lose cache. Forks use your model.
-- \`after\` orders jobs: a job starts when the jobs it names (by id \`T1\`…, \`#n\` or title) are done, and receives their results. Jobs without \`after\` run in parallel; a job whose prerequisite does not finish is skipped. Ordered jobs may write the same files.
-- \`mode: "background"\` returns at once and delivers each result as a message when it is ready, so you can act on the first findings while the rest run. Use it when early results let you move on; use the default when you need all results together. \`{"wait": ["T3"]}\` waits for specific background jobs without repeating delivered text.
-- \`fork: true\` gives a slice that needs your full context a copy of this conversation. It costs more than a worker and only a few run at once.
-- \`vision: true\` when the job must look at images (screenshots, mockups, image files); the job then runs on a model that can see images.
-- Your permissions apply to every worker call, including commands.
-- For batches you verify separately, use \`compact: true\` to defer citations. \`{"results":["T3"]}\` reads the last retained report without rerunning.
-- Every finished worker can be continued with \`continue: "<id from the result>"\` and a new \`brief\`; it keeps its context. \`release\` ends workers you no longer need; all of them end with your task.
-- \`name\` is an optional short handle for a worker you may continue or refer to later: lowercase kebab-case, at most 24 characters (\`scout\`, \`api-tests\`), unique among your workers. Wherever an id is accepted (\`continue\`, \`after\`, \`wait\`, \`release\`) its name works too; ids still work.
-
-Unknown fields are ignored with a note; a refused call states its exact fix.`;
-
-export const FINISH_DESCRIPTION = `Hand your result back to your dispatcher with its structure, and end the job. Call it once, alone, as your last action. (A plain reply without a tool call also ends the job, as done, with that text as the summary.)
-
-- \`status\`: \`done\` when the brief is fulfilled; \`blocked\` when a missing fact or decision stops you (put the one question in \`question\`; your dispatcher can answer and let you continue); \`failed\` when the job cannot be done, with the reason in \`summary\`.
-- \`summary\`: the answer or what you did, in one or two sentences. It must follow from your evidence.
-- \`evidence\`: one item per fact: \`path:line\`, or a command you ran with its key output.
-- \`notVerified\`: what you did not check, could not do, or left outside your brief. Empty when nothing.`;
+export const FINISH_DESCRIPTION = `Call once, alone, to end the job. A plain reply also ends it as done.
+Give the answer once in summary. Cite decisive path:line or test output in evidence. In notVerified flag material gaps, not routine exclusions. If blocked, ask the one question you need answered.`;
 
 /** A worker turn with neither a tool call nor a reply: a transient reminder, never a failure by itself. */
 export const AUTOMA_NO_TOOL_REMINDER = 'Your last turn had no tool call and no reply, so your job is still open. Continue the work, call Finish, or reply with your result. Do not invent a reason for stopping.';

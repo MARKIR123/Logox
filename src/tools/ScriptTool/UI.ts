@@ -7,7 +7,8 @@ import {pushCornerText} from '../../tui/timeline/corner-row.js';
 import {expanderId, scriptChildId, scriptCodeId, scriptOutputId, toolGroupFoldId} from '../../tui/timeline/fold-id.js';
 import {foldMark, FOLD_MARK_COLS} from '../../tui/timeline/fold-mark.js';
 import {imageThumbnailLines} from '../../tui/timeline/image-thumb.js';
-import {insetFrame, patchRow, TOOL_MARK, type SceneRow, type SceneSegment} from '../../tui/timeline/scene.js';
+import {callMark, callMarkColor, type CallState} from '../../tui/appearance/call-mark.js';
+import {insetFrame, patchRow, toolMark, type SceneRow, type SceneSegment} from '../../tui/timeline/scene.js';
 import {pushToolBody, resultText} from '../../tui/timeline/tool-card.js';
 import {codeLines} from '../../tui/timeline/tool-code.js';
 import {messageToolCall, renderDefaultTool} from '../../tui/timeline/tool-ui.js';
@@ -109,6 +110,11 @@ function joinSide(context: ToolRenderContext, frame: ToolFrame, start: number, s
   }
 }
 
+/** One mark for a run of calls: held by the person, else running, else all in line, else over. */
+function callsState(calls: readonly ScriptCall[]): CallState {
+  return calls.find(item => item.state === 'waiting') ?? calls.find(item => item.state === 'running') ?? (calls.every(item => item.state === 'queued') ? {state: 'queued'} : {state: 'completed'});
+}
+
 function graph(context: ToolRenderContext, base: ToolFrame, calls: readonly ScriptCall[]) {
   const {builder, message, accent, isOpen} = context;
   const window = base.surfaceColor ?? accent;
@@ -139,10 +145,10 @@ function graph(context: ToolRenderContext, base: ToolFrame, calls: readonly Scri
       continue;
     }
     controls(context, frame, row.nodes.map(node => {
-      const id = key(node), hovered = builder.hoveredFoldId === id;
+      const id = key(node), hovered = builder.hoveredFoldId === id, state = callsState(calls.slice(node.first, node.last + 1));
       const look = hoverStyle(hovered, window, {color: isOpen?.(id) ? window : palette.fg});
       const parts: SceneSegment[] = [
-        {text: TOOL_MARK + ' ', color: node.allFailed ? palette.error : hovered ? window : palette.muted},
+        {text: callMark(state) + ' ', color: node.allFailed ? palette.error : callMarkColor(state, window) ?? (hovered ? window : palette.muted)},
         {text: node.label, ...look},
       ];
       if (node.failure) parts.push({text: node.failure, color: palette.error});
@@ -192,7 +198,7 @@ export const UI: ToolUI = {
     const description = title(call);
     // In narrow panes, keep a short description intact rather than clipping it to fit the type label.
     const width = frame?.innerWidth ?? builder.contentWidth;
-    const showType = description !== 'Script' && (width >= 48 || displayWidth(TOOL_MARK + ' Script · ' + description) + FOLD_MARK_COLS <= width);
+    const showType = description !== 'Script' && (width >= 48 || displayWidth(toolMark() + ' Script · ' + description) + FOLD_MARK_COLS <= width);
     const children = step.script ?? [], failed = children.filter(row => row.state === 'failed').length;
     const done = ['completed', 'cancelled', 'failed'].includes(step.state);
     const saved = children.filter(row => row.facts?.file).length;

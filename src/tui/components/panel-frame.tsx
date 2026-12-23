@@ -4,6 +4,7 @@ import {
   litRuleSegments, stepSlidingTabLights, TAB_GLIDE_MS, TAB_GLIDE_TICK_MS, TAB_SPECULAR_SPREAD,
   type RuleLight, type SlidingTabLightsState,
 } from '../appearance/lighting.js';
+import {pageGround} from '../appearance/page-ground.js';
 import {palette} from '../appearance/theme.js';
 import {clipEllipsis, clipLine, displayWidth, safeText} from '../terminal/text.js';
 import {inRegion, useAccent, useMouse, usePointer, type Pointer, type Region} from '../terminal/mouse.js';
@@ -130,7 +131,7 @@ export function PanelFrame(props: FrameLayoutInput & {
   const bottomRule = !tabDivider && !docked && height >= 4;
   const rule = <Box height={1} flexShrink={0}><Text color={accent} wrap="truncate">{'─'.repeat(width)}</Text></Box>;
   const heading = header ?? <Text bold color={accent} wrap="truncate">{clipLine(safeText(title), titleWidth)}</Text>;
-  return <Box width={width} height={height} flexShrink={0} overflow="hidden" flexDirection="column">
+  return <Box width={width} height={height} flexShrink={0} overflow="hidden" flexDirection="column" {...pageGround()()}>
     {!tabDivider && rule}
     <Box height={1} flexShrink={0} paddingX={padding}>
       {back && <HeaderControl control={back}/>}

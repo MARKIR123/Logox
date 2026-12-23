@@ -93,9 +93,11 @@ export function activate(api) {
 
 - 命令在激活阶段注册。插件按文件名顺序加载，内置命令和别名优先。命令重名会撤销该插件本次注册的所有命令。插件命令优先于同名项目模板。输入补全和执行使用同一份命令表。
 - `api.session()` 取得当前会话。用 `session.pick` 展示选项，`session.collaborate` 投递协作请求。调用方可以等待任务结束，接口不返回答复正文。宿主固定标记来源，工具沿用当前会话权限。切换或回退会话后，旧对象不能再投递。
-- 只想让人看到外部回信时，用 `session.report` 展示可折叠的正文，不启动模型。`session.onToolReceipts` 先回放本会话的命令回执，再推送新增回执；由插件核实与外部回信的对应关系。宿主按插件和消息编号去重，随会话历史恢复。
+- `session.report` 只向人展示。`session.onToolReceipts` 先回放本会话的命令回执，再推送新增回执。插件核对发件人和线程后，将原回执的 `replyTo` 连同来信交给 `session.replies`，不要重复调用 `report`。宿主按插件和消息编号去重，原卡片下引用每封回信；仅实时发信的回复可以继续原工作，重放不唤醒。
 - 用 `api.onDispose` 注册清理操作，激活失败和终端退出都会调用。插件可返回 `sessionChanged`、`snapshot`、`restore` 回调。重载时每个插件最多传递 16 KiB 的 JSON，超限或无法序列化的状态会跳过。恢复外部连接时须重新验证对端。
-- [接口定义](../../src/terminal-plugin.ts) 和 [Orca 插件](../../plugins/logox-link/src/link.ts) 展示了完整用法。
+- 在激活阶段用 `api.registerTool(name, tool)` 提供模型工具。与终端命令一同注册，冲突则整批撤销。仅活动会话的 Director 可直接调用，经过参数校验和扩展权限判断，不供 Script 或临时工调用。`handler` 接收参数、会话和中止信号，返回文本与可选错误标记。插件是可信代码，不是沙箱。
+- 发信时由 `outbound` 提供外部服务、收件人、原文和可选主题，宿主将这一操作独立展示。不要在预览中执行操作。只有处理器返回的 `receipt`（最多 16 KiB）会送回同一插件的回执监听器；部分成功也应保存已完成项，不从展示文案反推结果。
+- 参见 [接口定义](../../src/terminal-plugin.ts)、[注册与执行](../../src/extensions/terminal-tools.ts) 和 [Orca Link 工具](../../plugins/orca-link/src/messaging.ts)。用 [宿主测试](../../tests/plugin-tool.test.ts) 检查权限拒绝、取消和会话恢复。
 
 ## 源码入口
 

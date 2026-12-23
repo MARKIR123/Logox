@@ -14,7 +14,7 @@ import {loadReferencedImages} from '../context/images.js';
 import {summarizeRound, type RoundRecord, type RoundSummary, type RoundStatus} from '../context/contracts.js';
 import {withoutMemoryOnlyText, type TaskDelivery} from '../context/round-memory.js';
 import {storedMessage, type HistoryEntry, type HistoryStore, type RoundPlacement, type TaskCheckpoint} from '../store/journal.js';
-import {inputKind, type InputKind, type RuntimeNotice} from '../runtime/provenance.js';
+import {EXTERNAL_REPLY, inputKind, type InputKind, type RuntimeNotice} from '../runtime/provenance.js';
 import {roundEffect} from '../runtime/round-scope.js';
 import {DeliveryQueue} from './delivery-queue.js';
 import {checkpointOrigin, type RestartDependencies} from './restart.js';
@@ -29,18 +29,19 @@ import {RESUMED_AFTER_STOP, resumePausedPrompt} from '../tools/orchestration/Act
 import {builtinActors} from './builtins.js';
 import {parseSynopsis} from '../context/synopsis.js';
 
-// Fallback roles share the shipped profile colors with builtinActors. Runtime
+// Fallback roles share the shipped profile identities with builtinActors. Runtime
 // prefers the loaded catalog; keep this compatibility shape without card surfaces.
-function builtinColor(id: string): string {
+function builtinIdentity(id: string) {
   const actor = builtinActors.find(actor => actor.id === id);
   if (!actor) throw new Error('Missing shipped actor: ' + id);
-  return actor.color;
+  const {symbol, name, title, color} = actor;
+  return {symbol, name, title, color};
 }
 export const cast = immutable({
-  logox: {symbol: '◈', name: 'Logox', title: 'Director', color: builtinColor('logox')},
-  aletheia: {symbol: '◎', name: 'Aletheia', title: 'Scout', color: builtinColor('aletheia')},
-  techne: {symbol: '⊞', name: 'Techne', title: 'Builder', color: builtinColor('techne')},
-  kalon: {symbol: '✧', name: 'Kalon', title: 'Aesthete', color: builtinColor('kalon')},
+  logox: builtinIdentity('logox'),
+  aletheia: builtinIdentity('aletheia'),
+  techne: builtinIdentity('techne'),
+  kalon: builtinIdentity('kalon'),
 });
 export type ActorId = keyof typeof cast;
 export type StopReason = StopCause;
@@ -200,7 +201,7 @@ export class EnsembleRuntime<Id extends string> {
       status: 'queued', stage: this.waitingStage(origin.after) ?? 'Waiting to enter', detail: prompt,
       ...this.identityOrigin(origin),
     });
-    if (!(isDirector(ownerId) && origin.inputKind === 'actor')) this.store.message(this.sessionId, ownerId, 'user', prompt, {activityId, source, inputKind: origin.inputKind ?? 'unknown', attachments: origin.attachments});
+    if (!(isDirector(ownerId) && (origin.inputKind === 'actor' || origin.inputKind === 'collaboration' && source === EXTERNAL_REPLY))) this.store.message(this.sessionId, ownerId, 'user', prompt, {activityId, source, inputKind: origin.inputKind ?? 'unknown', attachments: origin.attachments});
     const task = this.enqueue(ownerId, prompt, activityId, source, origin, task => this.checkpoint(task, 'queued'));
     // Work waiting on the task being resumed (interrupted by a restart, or ended failed or stopped) now waits on its continuation, so a resumed batch keeps its dependents instead of cancelling them.
     if (origin.resumeTaskId) {
@@ -302,7 +303,7 @@ export class EnsembleRuntime<Id extends string> {
     const write = this.trackWrite((async () => {
       await this.deliveries.enqueue({ownerId: targetOwnerId, targetActivityId: active.activityId,
         source, kind, inputKind: input, text: fullText, attachments: human ? delivery.attachments : undefined, time: Date.now(), ...(delivery.notice ? {notice: delivery.notice} : {})});
-      this.store.message(this.sessionId, targetOwnerId as Id, 'user', fullText, {
+      if (human || source !== EXTERNAL_REPLY) this.store.message(this.sessionId, targetOwnerId as Id, 'user', fullText, {
         activityId: active.activityId, source, inputKind: input, attachments: human ? delivery.attachments : undefined, ...(delivery.notice ? {notice: delivery.notice} : {}),
       });
       if (mode === 'interrupt' && !human && !active.controller.signal.aborted) {

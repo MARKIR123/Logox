@@ -38,7 +38,7 @@ export async function executeEdit(
   ownerId?: string,
   sessionId?: string,
   inScript = false,
-  onSaved?: (bytes: Buffer) => void,
+  onSaved?: (bytes: Buffer, before: Buffer | null) => void,
 ): Promise<ToolResult> {
   return snapshots.withLock(canonicalPath, async () => {
     const size = await stat(canonicalPath).then(info => info.size).catch(error => {
@@ -135,7 +135,7 @@ export async function executeEdit(
     if (after.length > 32 * 1024 * 1024) throw new Error('Content exceeds 32 MiB');
 
     await snapshots.apply(canonicalPath, before, after, activityId, signal, ownerId, sessionId);
-    onSaved?.(after);
+    onSaved?.(after, before);
     const change = recordEdit(canonicalPath, normalized, spans, replacement);
     return {
       facts: {file: inScript ? withScriptStats(change, decoded.text, updated) : change},

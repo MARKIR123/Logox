@@ -61,15 +61,25 @@ test('tab changes, paging, wheel and model clicks only browse; Enter uses the ra
 test('Connect, key and account management are explicit, distinct actions', async t => {
   const ui = await mount(112, undefined, [rows[0]!, {...rows[1]!, account: true}]); t.after(ui.close);
   await ui.mouse('+ Connect'); assert.match(ui.text(), /Open \/login/); assert.deepEqual(ui.actions, []);
+  await ui.key('d'); await ui.key('\r'); assert.deepEqual(ui.actions, []); assert.match(ui.text(), /▸ c Connect/);
   await ui.key('\r'); await ui.key('2'); await ui.key('k'); assert.doesNotMatch(ui.text(), /Replace key/);
   await ui.mouse('l Accounts'); await ui.key('1'); await ui.key('k'); await ui.key('l'); await ui.key('c');
   assert.deepEqual(ui.actions, ['connect', 'login:bravo', 'key:alpha', 'login:alpha', 'connect']);
 });
 
+test('wrapped actions stop at row edges; vertical moves do not dispatch or wrap tabs', async t => {
+  const ui = await mount(38); t.after(ui.close);
+  await ui.key('a'); assert.match(ui.text(), /alpha ↓ 1/);
+  await ui.key('s'); await ui.key('d'); await ui.key('d'); assert.match(ui.text(), /▸ r Refresh/);
+  await ui.key('s'); assert.match(ui.text(), /▸ l Manage/);
+  await ui.key('w'); await ui.key('w'); assert.match(ui.text(), /alpha ↓ 1/);
+  assert.deepEqual(ui.actions, []);
+});
+
 test('compact label steps in both directions; moving focus and returning never dispatch', async t => {
   const ui = await mount(38); t.after(ui.close);
-  await ui.mouse('›'); assert.match(ui.text(), /bravo · 2\/3/);
-  await ui.mouse('‹'); assert.match(ui.text(), /alpha · 1\/3/);
+  await ui.mouse('›'); assert.match(ui.text(), /bravo ↓ 2\/3/);
+  await ui.mouse('‹'); assert.match(ui.text(), /alpha ↓ 1\/3/);
   await ui.key('2'); await ui.key('m'); await ui.key('s');
   assert.ok(ui.text().includes(SELECT_LEAD + 'bravo-model-1 [offline]'));
   await ui.key('\x1b[27u'); assert.match(ui.text(), /bravo\.example/);
@@ -109,7 +119,7 @@ test('ultrawide model columns stay adjacent and align with the heading', async t
 test('compact connections and model details show a thumb only where overflowing', async t => {
   const many = Array.from({length: 24}, (_, i) => ({...rows[0]!, name: 'alpha-' + i, current: i === 0}));
   const ui = await mount(38, undefined, many, 14); t.after(ui.close);
-  assert.match(ui.text(), /alpha-0 · 1\/25/);
+  assert.match(ui.text(), /alpha-0 ↓ 1\/25/);
   assert.match(ui.text(), /Not tested.*┃/);
   await ui.key('\x1b[6~');
   assert.doesNotMatch(ui.text(), /Endpoint/);

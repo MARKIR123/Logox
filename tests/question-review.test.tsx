@@ -102,8 +102,14 @@ test('live: review page after the last question; click a line to change, Enter o
     assert.match(screen(), /Which mode\?/);
     await send('\x1b[B'); await send('\r');
     assert.match(screen(), /→ Careful/);
-    await send('\x1b[D'); // left steps back from the review
+    // ← changes question only while the question bar has the keyboard: ↑ climbs to its first row and one more reaches it.
+    await send('\x1b[A'); await send('\x1b[A'); await send('\x1b[A');
+    await send('\x1b[D');
     assert.match(screen(), /Which mode\?/);
+    assert.doesNotMatch(screen(), /❯ Submit/, '← in the bar reopened the question instead of staying on the review');
+    await send('\r'); // Enter leaves the bar for the content instead of answering
+    assert.match(screen(), /Which mode\?/);
+    assert.doesNotMatch(screen(), /❯ Submit/);
     await send('\r');
     assert.match(screen(), / ← ☒ .*✔ Submit →/);
     await click('☒ Scope'); // a tab jumps straight to its question

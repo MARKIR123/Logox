@@ -42,6 +42,7 @@ export interface SessionStopEvidence {
 
 export interface ProjectReentryBrief {
   readonly latestSession?: SessionStopEvidence | undefined;
+  readonly recent?: readonly {readonly sessionId: string; readonly title: string; readonly status: string; readonly when: string}[];
   readonly otherSessions: number;
   readonly unreadMemories: number;
   readonly unreadSkills: number;
@@ -340,6 +341,9 @@ export async function collectProjectReentry(options: {
     : undefined;
   return {
     ...(latestSession ? {latestSession} : {}),
+    // Only the newest session already has stop evidence. Never inspect extra journals for the start page.
+    recent: prior.slice(0, 3).map(({id, title, updated}) => ({sessionId: id, title, when: formatReentryTime(updated, now),
+      status: latestSession?.id === id ? formatSessionStopHint(latestSession) : ''})),
     otherSessions: prior.length,
     unreadMemories: unread.memories,
     unreadSkills: unread.skills,
@@ -465,6 +469,6 @@ export function formatWelcomeBody(options: {
     lines.push(`  Waiting       ${waitingParts.join(' · ')}`);
   }
 
-  lines.push('  Continue      Ctrl+R Resume · /studio · /skills · Alt+F Echoes · or type to start fresh');
+  lines.push('  Continue      Enter Last session · Ctrl+R All sessions · or type to start fresh');
   return {body: `${header}${WELCOME_DETAIL_MARKER}${lines.join('\n')}`, hasReentry: true};
 }

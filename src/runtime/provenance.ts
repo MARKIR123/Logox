@@ -3,6 +3,8 @@ import {z} from 'zod';
 import type {ImageBlock, ModelMessage} from './messages.js';
 import {TASK_REPORT_CONTRACT} from '../prompts/collaboration/reporting.js';
 
+/** A model-only collaboration input; its original is already visible as an external system event. */
+export const EXTERNAL_REPLY = 'external-reply';
 export const inputKindSchema = z.enum(['human', 'director', 'actor', 'collaboration', 'collaboration_interrupt', 'unknown']);
 export type InputKind = z.infer<typeof inputKindSchema>;
 /**

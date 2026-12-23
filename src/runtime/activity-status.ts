@@ -46,6 +46,34 @@ export function actorAttempts(activities: readonly Activity[]): ReadonlyMap<stri
   return attempts;
 }
 
+const rounds = new WeakMap<readonly Activity[], ReadonlyMap<string, readonly Activity[]>>();
+
+/**
+ * Every round of one task, for a timeline that keeps a task in one block: its attempts (`actorAttempts`), work resumed after it completed, and fresh rework on the
+ * same plan node by the same actor under the same root. Tasks of one dispatch call (`batchId`) are never rounds of each other, so two tasks given to one node at once stay apart.
+ */
+export function taskRounds(activities: readonly Activity[]): ReadonlyMap<string, readonly Activity[]> {
+  const cached = rounds.get(activities);
+  if (cached) return cached;
+  const attempts = actorAttempts(activities), lists = new Map<string, Activity[]>(), nodes = new Map<string, Activity[]>();
+  for (const item of activities) {
+    if (item.kind !== 'actor') continue;
+    const chain = attempts.get(item.activityId) ?? [item];
+    if (chain[0] !== item) continue;
+    const node = item.rootActivityId && item.planNode ? JSON.stringify([item.sessionId, item.rootActivityId, item.planNode, item.ownerId]) : undefined;
+    const prior = item.resumeTaskId ? lists.get(item.resumeTaskId) : node ? nodes.get(node) : undefined, last = prior?.at(-1);
+    const joins = last && last.ownerId === item.ownerId && last.sessionId === item.sessionId && item.inputKind !== 'human' &&
+      (item.resumeTaskId !== undefined || item.batchId !== undefined && last.batchId !== undefined && item.batchId !== last.batchId);
+    const list = joins ? prior! : [];
+    list.push(...chain);
+    for (const round of chain) lists.set(round.activityId, list);
+    if (node) nodes.set(node, list);
+  }
+  const result = new Map([...lists].filter(([, list]) => list.length > 1));
+  rounds.set(activities, result);
+  return result;
+}
+
 export function workingTime(attempts: readonly Activity[]): number {
   return attempts.reduce((total, item) => total + (item.startedAt !== undefined && item.finishedAt !== undefined
     ? Math.max(0, item.finishedAt - item.startedAt) : 0), 0);

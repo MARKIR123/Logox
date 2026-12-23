@@ -393,9 +393,9 @@ test('closing the first snapshot before catch-up cannot redraw it or a replaceme
 
 test('cold workbench refreshes once in place with actor trends and independent team asset totals', async t => {
   const {cwd} = await project(t), home = join(cwd, 'home'), dataDir = await projectData(cwd, home);
-  const ownerId = 'techne', folder = join(cwd, '.logox', 'skills', ownerId), file = join(folder, 'lighting.md');
-  await mkdir(folder, {recursive: true});
-  await writeFile(file, '---\nname: lighting\ndescription: Test lighting\norigin: learned\nlearned_by: kalon\nlearned_at: 2026-12-17\n---\nSteps.');
+  const ownerId = 'techne', folder = join(cwd, '.logox', 'skills', ownerId), file = join(folder, 'lighting', 'SKILL.md');
+  await mkdir(join(folder, 'lighting'), {recursive: true});
+  await writeFile(file, '---\nname: lighting\ndescription: Test lighting\nmetadata:\n  logox-origin: learned\n  logox-learned-by: kalon\n  logox-learned-at: "2026-12-17"\n---\nSteps.');
   const config = await loadConfig(cwd, {tools: {script: true}, provider: {model: 'fixture', context_window: 24000}}, {}, cwd, home);
   const app = await createTestApplication({cwd, config, env: {}, resourceOptions: {home, boundary: cwd}, authPath: join(home, 'auth.json')});
   const {sessionId} = app;

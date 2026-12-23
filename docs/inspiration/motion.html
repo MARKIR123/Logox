@@ -1,0 +1,580 @@
+<!doctype html>
+<!-- Browser-only motion studies adapted from logox_tui_animations.html. Do not import into the Logox runtime. -->
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>终端动效图鉴 · Logox 灵感库</title>
+<style>
+* { box-sizing: border-box }
+:root { color-scheme: dark; --ink:#eaf1f9; --mute:#a5b2c5; --rule:#2c3545; --accent:#5eead4; --mono:Consolas, Menlo, monospace; background:#0e1118; color:var(--ink); font:15px/1.65 system-ui,sans-serif }
+body { margin:auto; width:min(1180px,93%) }
+header { position:relative; padding:42px 0 30px }
+.kicker { color:var(--accent); font:12px var(--mono); letter-spacing:.13em }
+h1 { font-size:clamp(30px,4vw,46px); line-height:1.2; margin:15px 0 9px }
+p { margin:0; color:var(--mute) }
+#print { position:absolute; width:48%; height:80%; top:10%; right:0 }
+section { position:sticky; top:0; background:#0e1118; z-index:1 }
+#controls, .row, label, nav, #colors { display:flex; align-items:center; gap:10px }
+#controls { border-block:1px solid var(--rule); padding:12px 0; flex-wrap:wrap }
+button { cursor:pointer; font:inherit; font-size:14px; color:var(--mute); background:transparent; border:0; border-radius:6px; min-height:36px; padding:0 10px }
+button:hover { color:white; background:#ffffff0d }
+button:focus-visible { outline:2px solid var(--accent) }
+#play { background:var(--accent); color:#101721; min-width:87px; font-weight:650 }
+#step { font:14px var(--mono); border:1px solid var(--rule) }
+label { margin-left:18px; font-size:14px }
+input { width:clamp(100px,14vw,200px); cursor:pointer; accent-color:var(--accent); margin:0 }
+output { font:14px var(--mono); width:4ch }
+#colors { margin-left:auto; gap:4px }
+#colors button { display:grid; place-items:center; border-radius:50%; padding:0; width:36px }
+#colors button:before { content:''; width:19px; height:19px; border-radius:50%; background:var(--chip) }
+#colors [aria-pressed=true]:before { outline:1px solid white; outline-offset:4px }
+nav { gap:24px; padding:5px 0 10px }
+nav button { padding:0; border-radius:0; border-bottom:2px solid transparent }
+nav button:last-child { margin-left:auto }
+nav [aria-pressed=true] { color:var(--accent); border-color:currentColor }
+main { display:grid; gap:18px; grid-template-columns:repeat(auto-fit,minmax(min(310px,100%),1fr)) }
+article { padding:12px 18px 20px; background:#151b26; border-radius:12px; border:1px solid #263042; container-type:inline-size; scroll-margin-top:190px }
+article:has([aria-pressed=true]) { border-color:var(--accent) }
+.row { justify-content:space-between }
+.row span { font:13px var(--mono); color:var(--mute) }
+.row button { font-size:13px }
+.row [aria-pressed=true] { color:var(--accent) }
+.stage { margin:8px 0 16px; background:radial-gradient(circle,#26314480 .7px,transparent 1px) center / 14px 14px,#0a0e15; height:145px; display:grid; place-items:center; border-radius:7px; overflow:hidden }
+.frame { font:clamp(12px,5.4cqw,19px)/1.2 var(--mono); white-space:pre; font-variant-ligatures:none; text-align:center }
+.frame span:only-child { font-size:1.12em }
+.frame svg { vertical-align:middle }
+article:nth-child(-n+6) .frame span:not(:only-child) { display:inline-block; min-width:1ch }
+article:first-child .frame span:not(:last-child), article:nth-child(2) .frame span:first-child, article:nth-child(5) .frame span { width:1ch }
+article:nth-child(3) .frame span { width:1.25ch; color:inherit; height:.35em; background:currentColor; font-size:inherit; overflow:hidden }
+article:nth-child(4) .frame span { width:1.5ch; overflow:hidden; vertical-align:bottom }
+h2 { margin:0 0 4px; font-size:17px; letter-spacing:.03em }
+article p { font-size:14px }
+footer { border-top:1px solid var(--rule); margin:32px 0; padding-top:18px; color:var(--mute); font-size:13px; overflow-wrap:anywhere }
+dialog { background:#151b26; width:min(800px,97%); border:1px solid var(--rule); border-radius:13px; padding:20px; color:inherit }
+dialog::backdrop { background:#000a }
+pre { background:#0a0e15; padding:14px; font:14px/1.6 var(--mono); overflow:auto; max-height:52vh }
+#copy { background:var(--accent); color:#0a0e15; flex:none }
+@media(max-width:790px) {
+  #print { width:38% }
+  #controls { gap:6px }
+  label { margin-left:auto }
+  #colors { width:100%; justify-content:center }
+  nav { gap:16px }
+}
+@media(max-width:615px) {
+  #print { display:none }
+  header { padding:26px 0 18px }
+  header p { font-size:14px }
+  main { gap:12px }
+  nav { justify-content:space-between; gap:0 }
+  nav button:last-child { margin:0 }
+  nav button { font-size:13px }
+  #play { min-width:68px }
+  #step { padding:0 6px }
+  label { font-size:0; gap:4px }
+  input { width:28vw }
+  #controls { padding:8px 0 4px }
+  .stage { height:116px }
+}
+@media(max-height:530px) { section { position:static } }
+</style>
+<header>
+  <div class="kicker">LOGOX　/　灵感库　·　非正式样式</div>
+  <h1>终端动效图鉴</h1>
+  <p>选几张放在一起，换个配色，慢放看节奏。</p>
+  <svg id="print" aria-hidden="true" viewBox="0 0 510 132"></svg>
+</header>
+<section aria-label="播放控制">
+  <div id="controls">
+    <button id="play"></button>
+    <button id="step" title="暂停并前进 80 毫秒">+80 ms</button>
+    <label>速度 <input type="range" min="0.2" max="2.4" step="0.1" value="1" id="speed"><output for="speed">1.0×</output></label>
+    <div id="colors" role="group" aria-label="配色"></div>
+  </div>
+  <nav aria-label="筛选样本"></nav>
+</section>
+<main></main>
+<footer>改编自提供的《Logox TUI 丝滑终端动画图鉴》（logox_tui_animations.html）。仅供探索，不是正式样式，也不代表其他产品的实现。浏览器字形、颜色和更新节奏可能与终端不同。</footer>
+<dialog aria-labelledby="title">
+  <div class="row"><h2 id="title"></h2><button id="close">关闭</button></div>
+  <p>仅供浏览器参考，不要导入 Logox 运行时。示例保留动效算法，直接输出字符，不含图鉴的字形适配。</p>
+  <pre tabindex="0"></pre>
+  <div class="row"><span role="status"></span><button id="copy">复制 JavaScript</button></div>
+</dialog>
+<script>
+(() => {
+  // === Braille 2x4 subpixel encoder ===
+  const BRAILLE_MAP = [
+    [0x01, 0x08],
+    [0x02, 0x10],
+    [0x04, 0x20],
+    [0x40, 0x80],
+  ];
+
+  function makeGrid(rows, cols) {
+    return Array.from({ length: rows }, () => new Uint8Array(cols));
+  }
+
+  function gridToBraille(grid) {
+    const rows = grid.length;
+    const cols = grid[0].length;
+    const charRows = Math.ceil(rows / 4);
+    const charCols = Math.ceil(cols / 2);
+    const lines = [];
+    for (let cr = 0; cr < charRows; cr++) {
+      let line = '';
+      for (let cc = 0; cc < charCols; cc++) {
+        let code = 0x2800;
+        for (let r = 0; r < 4; r++) {
+          const gr = cr * 4 + r;
+          if (gr >= rows) continue;
+          const rowArr = grid[gr];
+          for (let d = 0; d < 2; d++) {
+            const gc = cc * 2 + d;
+            if (gc < cols && rowArr[gc]) code |= BRAILLE_MAP[r][d];
+          }
+        }
+        line += String.fromCodePoint(code);
+      }
+      lines.push(line);
+    }
+    return lines.join('\n');
+  }
+
+  const mod = (n, m) => ((n % m) + m) % m;
+
+  // === Palettes (tuned for crisp high-contrast terminal viewport) ===
+  const PALETTES = {
+    ice:    { main: '#38bdf8', accent: '#5eead4', dim: '#475569', glow: '#e0f2fe', text: '#cbd5e1' },
+    amber:  { main: '#f59e0b', accent: '#fb923c', dim: '#57534e', glow: '#fef3c7', text: '#e7e5e4' },
+    matrix: { main: '#34d399', accent: '#6ee7b7', dim: '#365314', glow: '#ecfdf5', text: '#d1fae5' },
+    cyber:  { main: '#c084fc', accent: '#22d3ee', dim: '#4c1d95', glow: '#f5d0fe', text: '#e2e8f0' },
+    mono:   { main: '#f8fafc', accent: '#94a3b8', dim: '#475569', glow: '#ffffff', text: '#cbd5e1' },
+  };
+  function hexToRgb(h) {
+    const n = parseInt(h.slice(1), 16);
+    return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+  }
+  function mixHex(a, b, t) {
+    const c1 = hexToRgb(a), c2 = hexToRgb(b);
+    const k = Math.max(0, Math.min(1, t));
+    return `rgb(${Math.round(c1[0] + (c2[0] - c1[0]) * k)},${Math.round(c1[1] + (c2[1] - c1[1]) * k)},${Math.round(c1[2] + (c2[2] - c1[2]) * k)})`;
+  }
+
+  // Adapted from logox_tui_animations.html. The visible studies also supply the code viewer.
+  const items = [
+    { name: '往返扫光', note: '亮点沿着十二格往返，在两端短暂停留。', group: 'status',
+      render(t, el, p) {
+        const N = 12;
+        const pos = (Math.sin(t * 3.2) * 0.5 + 0.5) * (N - 1);
+        let html = '';
+        for (let i = 0; i < N; i++) {
+          const d = Math.abs(i - pos);
+          const lum = Math.exp(-d * d * 0.42);
+          const ch = lum > 0.55 ? '■' : lum > 0.2 ? '▪' : '·';
+          const col = mixHex(p.dim, lum > 0.8 ? p.glow : p.main, lum);
+          html += `<span style="color:${col}">${ch}</span>`;
+        }
+        el.innerHTML = `${html} <span style="color:${p.text}">Synthesizing…</span>`;
+      }
+    },
+    { name: '星芒与文字', note: '星芒逐帧开合，高光从字面掠过。', group: 'status',
+      render(t, el, p) {
+        const stars = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
+        const s = stars[mod(Math.floor(t * 8), stars.length)];
+        const label = 'Orchestrating workspace…';
+        const sweep = mod(t * 14, label.length + 10) - 5;
+        let out = `<span style="color:${p.accent}">${s}</span> `;
+        for (let i = 0; i < label.length; i++) {
+          const d = Math.abs(i - sweep);
+          const k = Math.max(0, Math.cos(Math.min(1, d / 4.5) * Math.PI * 0.5));
+          const col = mixHex(p.dim, p.glow, 0.3 + k * 0.7);
+          out += `<span style="color:${col}">${label[i]}</span>`;
+        }
+        el.innerHTML = out;
+      }
+    },
+    { name: '斜光骨架', note: '每行晚亮一点，让光斜穿三行占位符。', group: 'status',
+      render(t, el, p) {
+        const rows = [[7, 15], [5, 17], [8, 12]];
+        const phase = t * 14;
+        const lines = rows.map(([lw, vw], rIdx) => {
+          const drawRun = (w, off) => {
+            const cyc = w + 7;
+            const pos = (((phase - off) % cyc) + cyc) % cyc - 7;
+            let s = '';
+            for (let i = 0; i < w; i++) {
+              const dist = Math.abs(i - (pos + 3.5));
+              const k = Math.max(0, 1 - dist / 4);
+              s += `<span style="color:${mixHex(p.dim, p.accent, k)}">▁</span>`;
+            }
+            return s;
+          };
+          return drawRun(lw, rIdx * 2.5) + ' ' + drawRun(vw, rIdx * 2.5 + lw);
+        });
+        el.innerHTML = lines.join('\n');
+      }
+    },
+    { name: '频谱脉冲', note: '两种频率叠在一起，柱高只取八档。', group: 'status',
+      render(t, el, p) {
+        const BARS = '▁▂▃▄▅▆▇█';
+        const N = 16;
+        let out = '';
+        for (let i = 0; i < N; i++) {
+          const v = 0.5 + 0.32 * Math.sin(t * 5.2 + i * 0.55) + 0.18 * Math.cos(t * 8.4 - i * 0.9);
+          const idx = Math.max(0, Math.min(7, Math.floor(v * 8)));
+          const col = mixHex(p.main, p.accent, idx / 7);
+          out += `<span style="color:${col}">${BARS[idx]}</span>`;
+        }
+        el.innerHTML = out;
+      }
+    },
+    { name: '密度行波', note: '由疏到密换字形，关掉颜色也能看见波峰。', group: 'status',
+      render(t, el, p) {
+        const SHADES = [' ', '░', '▒', '▓', '█'];
+        const N = 22;
+        let out = '';
+        for (let i = 0; i < N; i++) {
+          const w = Math.sin(i * 0.42 - t * 5.5) * 0.5 + 0.5;
+          const idx = Math.min(4, Math.floor(w * 4.99));
+          const col = mixHex(p.dim, idx >= 3 ? p.glow : p.main, w);
+          out += `<span style="color:${col}">${SHADES[idx]}</span>`;
+        }
+        el.innerHTML = out;
+      }
+    },
+    { name: '菱形接力', note: '九枚菱形依次变实，再退成细点。', group: 'status',
+      render(t, el, p) {
+        const SYM = ['·', '◇', '◈', '◆', '◈', '◇'];
+        const N = 9;
+        let out = '';
+        for (let i = 0; i < N; i++) {
+          const v = Math.sin(t * 4.4 - i * 0.65) * 0.5 + 0.5;
+          const idx = Math.floor(v * (SYM.length - 0.01));
+          const col = mixHex(p.dim, v > 0.7 ? p.glow : p.accent, v);
+          out += `<span style="color:${col}">${SYM[idx]} </span>`;
+        }
+        el.innerHTML = out.trim();
+      }
+    },
+    { name: '单格旋钮', note: '一个盲文字符，每 80 毫秒换一次形状。', group: 'dots',
+      render(t, el, p) {
+        const F = ['⠋','⠙','⠹','⠸','⠼','⠴','⠦','⠧','⠇','⠏'];
+        const ch = F[mod(Math.floor(t * 12.5), F.length)];
+        el.innerHTML = `<span style="color:${p.main}">${ch}</span>  <span style="color:${p.text}">Running tool…</span>`;
+      }
+    },
+    { name: '反像满格盲文', note: 'Antigravity / dots2 · 满格挖空一点顺时针绕行，每 80 毫秒一拍。', group: 'dots',
+      render(t, el, p) {
+        const F = ['⣾','⣷','⣯','⣟','⡿','⢿','⣻','⣽'];
+        const ch = F[mod(Math.floor(t * 12.5), F.length)];
+        el.innerHTML = `<span style="color:${p.main}">${ch}</span>  <span style="color:${p.text}">Thinking…</span>`;
+      }
+    },
+    { name: '半实心机械盲文', note: 'Mechanical / dots9 · 满列配一点顺时针换边，每 80 毫秒一拍。', group: 'dots',
+      render(t, el, p) {
+        const F = ['⡏','⡗','⡧','⣇','⣸','⢼','⢺','⢹'];
+        const ch = F[mod(Math.floor(t * 12.5), F.length)];
+        el.innerHTML = `<span style="color:${p.main}">${ch}</span>  <span style="color:${p.text}">Processing…</span>`;
+      }
+    },
+    { name: '三点轨道', note: 'Logox orbit · 默认三点弧顺时针绕行，每 100 毫秒一拍。', group: 'dots',
+      render(t, el, p) {
+        const F = ['⠋','⠙','⠸','⢰','⣠','⣄','⡆','⠇'];
+        const ch = F[mod(Math.floor(t * 10), F.length)];
+        el.innerHTML = `<span style="color:${p.main}">${ch}</span>  <span style="color:${p.text}">Working…</span>`;
+      }
+    },
+    { name: '双螺旋', note: '一对反相的波在八个字符里交织。', group: 'dots',
+      render(t, el, p) {
+        const W = 16, H = 4, g = makeGrid(H, W);
+        for (let c = 0; c < W; c++) {
+          const ph = t * 6.5 + c * 0.65;
+          const y1 = Math.round((Math.sin(ph) * 0.5 + 0.5) * (H - 1));
+          const y2 = Math.round((Math.sin(ph + Math.PI) * 0.5 + 0.5) * (H - 1));
+          g[y1][c] = 1; g[y2][c] = 1;
+        }
+        el.innerHTML = `<span style="color:${p.accent}">${gridToBraille(g)}</span>`;
+      }
+    },
+    { name: '液态波', note: '波峰经过两行之间时，额外点亮一粒。', group: 'dots',
+      render(t, el, p) {
+        const W = 20, H = 4, g = makeGrid(H, W);
+        for (let c = 0; c < W; c++) {
+          const y = (Math.sin(t * 6.0 - c * 0.45) * 0.5 + 0.5) * (H - 1);
+          const r = Math.round(y);
+          g[r][c] = 1;
+          if (r + 1 < H && y - r > 0.15) g[r + 1][c] = 1;
+        }
+        el.innerHTML = `<span style="color:${p.main}">${gridToBraille(g)}</span>`;
+      }
+    },
+    { name: '斜向光幕', note: '一束斜光扫过八格，留一拍空白。', group: 'dots',
+      render(t, el, p) {
+        const W = 16, H = 4, g = makeGrid(H, W);
+        const span = W + H + 4;
+        const off = mod(t * 16, span) - 2;
+        for (let r = 0; r < H; r++)
+          for (let c = 0; c < W; c++)
+            if (Math.abs((c + r) - off) < 1.35) g[r][c] = 1;
+        el.innerHTML = `<span style="color:${p.glow}">${gridToBraille(g)}</span>`;
+      }
+    },
+    { name: '双星轨道', note: '两条相隔半圈的短弧，在一格内追逐。', group: 'dots',
+      render(t, el, p) {
+        const path = [[0,0],[0,1],[1,1],[2,1],[3,1],[3,0],[2,0],[1,0]];
+        const idx = mod(Math.floor(t * 12), 8);
+        const g = makeGrid(4, 2);
+        [0, 1, 4, 5].forEach(o => {
+          const [r, c] = path[mod(idx - o, 8)];
+          g[r][c] = 1;
+        });
+        el.innerHTML = `<span style="color:${p.main}">${gridToBraille(g)}</span>  <span style="color:${p.text}">Orbiting…</span>`;
+      }
+    },
+    { name: '折返蛇', note: '五个亮点排成一列，逐行掉头。', group: 'dots',
+      render(t, el, p) {
+        const W = 6, H = 4, path = [];
+        for (let r = 0; r < H; r++) {
+          if (r % 2 === 0) for (let c = 0; c < W; c++) path.push([r, c]);
+          else for (let c = W - 1; c >= 0; c--) path.push([r, c]);
+        }
+        const i = mod(Math.floor(t * 18), path.length);
+        const g = makeGrid(H, W);
+        for (let k = 0; k < 5; k++) {
+          const [r, c] = path[mod(i - k, path.length)];
+          g[r][c] = 1;
+        }
+        el.innerHTML = `<span style="color:${p.accent}">${gridToBraille(g)}</span>`;
+      }
+    },
+    { name: '错拍微雨', note: '每列错开下落，留三拍空隙再回来。', group: 'dots',
+      render(t, el, p) {
+        const W = 16, H = 4, g = makeGrid(H, W);
+        const offsets = [0, 3, 1, 5, 2, 7, 4, 6, 1, 4, 2, 6, 0, 5, 3, 7];
+        const f = Math.floor(t * 10);
+        for (let c = 0; c < W; c++) {
+          const row = mod(f + offsets[c], H + 3);
+          if (row >= 0 && row < H) g[row][c] = 1;
+        }
+        el.innerHTML = `<span style="color:${p.main}">${gridToBraille(g)}</span>`;
+      }
+    },
+    { name: '同心回波', note: '从中间起波，扩散到边缘后短暂消隐。', group: 'dots',
+      render(t, el, p) {
+        const W = 12, H = 4, g = makeGrid(H, W);
+        const cx = (W - 1) / 2, cy = (H - 1) / 2;
+        const rad = mod(t * 4.8, 7.2);
+        for (let r = 0; r < H; r++)
+          for (let c = 0; c < W; c++) {
+            const d = Math.hypot((c - cx) * 0.72, r - cy);
+            if (Math.abs(d - rad) < 0.75) g[r][c] = 1;
+          }
+        el.innerHTML = `<span style="color:${p.glow}">${gridToBraille(g)}</span>`;
+      }
+    },
+    { name: '聚散呼吸', note: '中心先亮，四角最后填满，随后收拢。', group: 'dots',
+      render(t, el, p) {
+        const W = 8, H = 4, g = makeGrid(H, W);
+        const thresh = Math.sin(t * 2.6) * 0.5 + 0.5;
+        const cx = (W - 1) / 2, cy = (H - 1) / 2;
+        for (let r = 0; r < H; r++)
+          for (let c = 0; c < W; c++) {
+            const norm = Math.hypot((c - cx) / cx, (r - cy) / cy) / 1.42;
+            if (norm <= thresh) g[r][c] = 1;
+          }
+        el.innerHTML = `<span style="color:${p.accent}">${gridToBraille(g)}</span>`;
+      }
+    },
+    { name: '利萨如结', note: '横纵方向分别绕两圈与三圈，交点缓缓移动。', group: 'field',
+      render(t, el, p) {
+        const W = 44, H = 20, g = makeGrid(H, W);
+        const steps = 72;
+        for (let i = 0; i < steps; i++) {
+          const a = (i / steps) * Math.PI * 2;
+          const x = Math.sin(a * 2 + t * 1.4);
+          const y = Math.sin(a * 3 + t * 0.9);
+          const px = Math.round((x * 0.44 + 0.5) * (W - 1));
+          const py = Math.round((y * 0.44 + 0.5) * (H - 1));
+          if (px >= 0 && px < W && py >= 0 && py < H) g[py][px] = 1;
+        }
+        el.innerHTML = `<span style="color:${p.main}">${gridToBraille(g)}</span>`;
+      }
+    },
+    { name: '流体丝带', note: '两道波以不同速度穿行，颜色沿行渐变。', group: 'field',
+      render(t, el, p) {
+        const W = 44, H = 20, g = makeGrid(H, W);
+        for (let x = 0; x < W; x++) {
+          const nx = x / W;
+          const y1 = Math.sin(nx * 8.5 - t * 3.4) * 5.2 + Math.cos(nx * 4 + t * 1.8) * 2.2 + H / 2;
+          const y2 = Math.sin(nx * 6.5 - t * 2.5 + 1.6) * 4.5 + H / 2;
+          [y1, y2].forEach(y => {
+            const py = Math.round(y);
+            if (py >= 0 && py < H) g[py][x] = 1;
+            if (py + 1 >= 0 && py + 1 < H) g[py + 1][x] = 1;
+          });
+        }
+        const rows = gridToBraille(g).split('\n');
+        el.innerHTML = rows.map((line, i) => `<span style="color:${mixHex(p.main, p.accent, i / (rows.length - 1))}">${line}</span>`).join('\n');
+      }
+    },
+    { name: '环绕粒子', note: '十八颗粒子分层旋转，各自拖着一点余光。', group: 'field',
+      render(t, el, p) {
+        const W = 44, H = 20, g = makeGrid(H, W);
+        const cx = (W - 1) / 2, cy = (H - 1) / 2;
+        const breathe = 0.78 + 0.22 * Math.sin(t * 2.2);
+        for (let i = 0; i < 18; i++) {
+          const ang = t * (1.2 + (i % 4) * 0.45) + i * 1.37;
+          const rx = (5 + (i % 5) * 3.4) * breathe;
+          const ry = (2.6 + (i % 4) * 1.9) * breathe;
+          const px = Math.round(cx + Math.cos(ang) * rx);
+          const py = Math.round(cy + Math.sin(ang) * ry);
+          if (px >= 0 && px < W && py >= 0 && py < H) g[py][px] = 1;
+          // 1-step trailing dot for silky velocity perception
+          const px2 = Math.round(cx + Math.cos(ang - 0.16) * rx);
+          const py2 = Math.round(cy + Math.sin(ang - 0.16) * ry);
+          if (px2 >= 0 && px2 < W && py2 >= 0 && py2 < H) g[py2][px2] = 1;
+        }
+        el.innerHTML = `<span style="color:${p.glow}">${gridToBraille(g)}</span>`;
+      }
+    }
+  ];
+  const $ = selector => document.querySelector(selector);
+  let palette = PALETTES.ice, filter = 'all', time = .32;
+  let paused = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const chosen = new Set();
+
+  // Fixed cell spacing even when the local font has no Braille block.
+  function drawDots(frame) {
+    for (const line of frame.children) {
+      const chars = [...line.textContent];
+      if (!chars.length || !/^[\u2800-\u28ff]+$/.test(line.textContent)) continue;
+      let path = '';
+      chars.forEach((char, i) => BRAILLE_MAP.forEach((bits, r) => bits.forEach((bit, c) => {
+        if (char.charCodeAt(0) & bit) path += `M${10*i+5*c+1} ${r*5+2.5}a1.5 1.5 0 1 0 3 0a1.5 1.5 0 1 0 -3 0`;
+      })));
+      line.innerHTML = `<svg width="${chars.length*.55}em" height="1.1em" viewBox="0 0 ${chars.length*10} 20"><path fill="currentColor" d="${path}"/></svg>`;
+    }
+  }
+
+  function showCode(item) {
+    const dots = item.group === 'status' ? '' :
+      `const BRAILLE_MAP = ${JSON.stringify(BRAILLE_MAP)};\n${makeGrid}\n${gridToBraille}\n`;
+    $('#title').textContent = item.name;
+    $('pre').textContent = `// ${item.name} · 仅供浏览器参考，请勿导入 Logox 运行时。\n(() => {\n  const palette = ${JSON.stringify(palette)};\n  const mod = ${mod};\n  ${hexToRgb}\n  ${mixHex}\n  ${dots}  function ${item.render}\n  const el = document.createElement('pre');\n  document.body.append(el);\n  const start = performance.now();\n  function tick(now) {\n    render((now - start) / 1000 * ${$('#speed').value}, el, palette);\n    requestAnimationFrame(tick);\n  }\n  requestAnimationFrame(tick);\n})();`;
+    $('[role=status]').textContent = '';
+    cancelAnimationFrame(raf);
+    $('dialog').showModal();
+    $('pre').scrollTo(0,0);
+  }
+  $('#close').onclick = () => $('dialog').close();
+  $('#copy').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText($('pre').textContent);
+      $('[role=status]').textContent = '已复制';
+    } catch {
+      getSelection().selectAllChildren($('pre'));
+      $('[role=status]').textContent = '已选中，请手动复制';
+    }
+  };
+
+  const cards = items.map((item, i) => {
+    const card = document.createElement('article');
+    card.innerHTML = `<div class="row"><span>${String(i+1).padStart(2,'0')}</span><div>
+      <button aria-pressed="false">＋ 对比</button><button>查看代码</button></div></div>
+      <div class="stage" aria-hidden="true"><div class="frame"></div></div>
+      <h2>${item.name}</h2><p>${item.note}</p>`;
+    const [pin, code] = card.querySelectorAll('button');
+    pin.onclick = () => {
+      if (chosen.has(item)) chosen.delete(item); else chosen.add(item);
+      pin.setAttribute('aria-pressed', chosen.has(item));
+      pin.textContent = chosen.has(item) ? '✓ 已选' : '＋ 对比';
+      update(false);
+    };
+    code.onclick = () => showCode(item);
+    $('main').append(card);
+    return { item, card, frame:card.querySelector('.frame') };
+  });
+  const tabs = { all:'全部', status:'状态', dots:'点阵', field:'画布', chosen:'对比' };
+  for (const key in tabs) {
+    const button = document.createElement('button');
+    button.dataset.key = key;
+    button.onclick = () => { filter = key; update(true); };
+    $('nav').append(button);
+  }
+  function update(jump) {
+    for (const button of $('nav').children) {
+      const key = button.dataset.key;
+      const n = key === 'chosen' ? chosen.size : items.filter(x => key === 'all' || x.group === key).length;
+      button.textContent = `${tabs[key]} ${n}`;
+      button.setAttribute('aria-pressed', key === filter);
+    }
+    for (const { card, item } of cards) {
+      card.hidden = filter === 'chosen' ? !chosen.has(item) : filter !== 'all' && item.group !== filter;
+    }
+    $('#empty').hidden = filter !== 'chosen' || chosen.size > 0;
+    if (jump && scrollY > $('header').offsetHeight) scrollTo(0, $('header').offsetHeight);
+    paint();
+  }
+  $('main').insertAdjacentHTML('beforeend','<p id="empty" hidden>先到「全部」里点卡片上的「＋ 对比」，再来这里一起看。</p>');
+
+  const names = ['冰蓝','琥珀','翡翠','紫青','银白'];
+  Object.values(PALETTES).forEach((colors, i) => {
+    const button = document.createElement('button');
+    button.title = names[i];
+    button.setAttribute('aria-label', names[i]);
+    button.setAttribute('aria-pressed', palette === colors);
+    button.style.setProperty('--chip', `linear-gradient(135deg,${colors.main} 50%,${colors.accent} 50%)`);
+    button.onclick = () => {
+      palette = colors;
+      document.documentElement.style.setProperty('--accent', colors.accent);
+      for (const chip of $('#colors').children) chip.setAttribute('aria-pressed', chip === button);
+      paint();
+    };
+    $('#colors').append(button);
+  });
+  // A static contact print of successive wave phases.
+  for (let r = 0; r < 16; r++) {
+    let path = '';
+    for (let x = 5; x <= 505; x += 5) {
+      const y = 65 + Math.sin(x / 48 + r * .19) * 43 + (r-8)*2;
+      path += `M${x} ${y.toFixed(2)}h2.5`;
+    }
+    $('#print').insertAdjacentHTML('beforeend', `<path d="${path}" stroke="var(--accent)" stroke-width="2.4" opacity="${.12 + r*.052}"/>`);
+  }
+  function paint(visibleOnly = false) {
+    if (!visibleOnly) $('#play').textContent = paused ? '▶ 播放' : 'Ⅱ 暂停';
+    const active = cards.filter(({ card }) => {
+      if (card.hidden) return false;
+      if (!visibleOnly) return true;
+      const rect = card.getBoundingClientRect();
+      return rect.top <= innerHeight && rect.bottom >= 0;
+    });
+    for (const { item, frame } of active) {
+      item.render(time, frame, palette);
+      if (item.group !== 'status') drawDots(frame);
+    }
+  }
+  let last, raf;
+  function tick(now) {
+    if (last != null) time += Math.min(.08, (now-last)/1000) * $('#speed').value;
+    last = now;
+    paint(true);
+    raf = requestAnimationFrame(tick);
+  }
+  function reset() {
+    cancelAnimationFrame(raf);
+    last = null;
+    paint();
+    if (!paused && !$('dialog').open) raf = requestAnimationFrame(tick);
+  }
+  $('#speed').oninput = () => $('output').value = Number($('#speed').value).toFixed(1) + '×';
+  $('#play').onclick = () => { paused = !paused; reset(); };
+  $('#step').onclick = () => { paused = true; time += .08; reset(); };
+  $('dialog').addEventListener('close', reset);
+
+  update(false);
+  reset();
+})();
+</script>
+</html>

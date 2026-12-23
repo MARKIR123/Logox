@@ -1,6 +1,7 @@
 import stringWidth from 'string-width';
 import {contextCategories, type ContextCategory} from '../../context/breakdown.js';
 import type {StatusbarId} from '../../config/statusbar-preferences.js';
+import {uiSettings} from '../../config/ui-settings.js';
 import type {StageStatus} from '../../runtime/stage-status.js';
 import type {ShellJobView} from '../../app/shell-jobs.js';
 import {permissionModes} from '../../runtime/permission-mode.js';
@@ -163,12 +164,13 @@ export function widgetDetail(id: StatusbarId, status: StageStatus, actor: string
     case 'role': return join([[value(status.name, actor)], [dim(status.state)]]);
     case 'state': return join([[dim('run state '), value(status.state)]]);
     case 'session': return join([[dim('session '), value(status.session ?? 'unsaved')]]);
+    case 'critters': return join([[dim('critters '), value(uiSettings().theater === 'off' ? 'off' : 'on')], [click(uiSettings().theater === 'off' ? 'click to bring them back' : 'click to send them away')]]);
     case 'project': return join([[dim('project '), value(status.project ?? 'N/A')]]);
   }
 }
 /** Slash command a click on the widget runs for the window, or undefined when the widget is read-only. */
 export function widgetCommand(id: StatusbarId): string | undefined {
-  return id === 'account' ? '/login openai-auth' : id === 'model' ? '/model' : id === 'permission' ? '/permissions' : id === 'effort' ? '/effort' : undefined;
+  return id === 'account' ? '/login openai-auth' : id === 'model' ? '/model' : id === 'permission' ? '/permissions' : id === 'effort' ? '/effort' : id === 'critters' ? '/critters' : undefined;
 }
 
 export interface PillDetailInput {

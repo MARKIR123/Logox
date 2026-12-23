@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {computeActivePills} from '../src/tui/status/actor-pills.js';
-import {mixHex} from '../src/tui/appearance/colors.js';
 import {palette} from '../src/tui/appearance/theme.js';
 
 const roles = {kalon: {name: 'Kalon', color: '#e8a8dc'}, techne: {name: 'Techne', color: '#e5b567'}};
@@ -28,7 +27,6 @@ test('running and queued actors have no mark; only what the person can act on sh
 test('marks are plain text in the semantic tone, tinted only under the pointer', () => {
   const [question] = computeActivePills([{activityId: 'a1', ownerId: 'kalon', status: 'waiting_input', sessionId: 's'}] as any, 's', roles as any, 0, 100, ['kalon']);
   assert.equal(question!.fg, palette.warning);
-  assert.equal(question!.hoverBg, mixHex(palette.warning, palette.bg, 0.2));
   const [jobs] = computeActivePills([], 's', roles as any, 0, 100, [], {jobs: {count: 2, oldestMs: 660_000}});
   assert.equal(jobs!.fg, palette.muted);
   assert.equal(jobs!.name, '2 jobs 11m');

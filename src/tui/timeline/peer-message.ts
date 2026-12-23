@@ -5,15 +5,37 @@ import {palette} from '../appearance/theme.js';
 import {expandedTint, faintColor, quietRail} from '../appearance/colors.js';
 import {hoverStyle} from '../appearance/hover.js';
 import {foldMark, FOLD_MARK_COLS} from './fold-mark.js';
-import {clipLine, displayWidth} from '../terminal/text.js';
+import {clipEllipsis, clipLine, displayWidth} from '../terminal/text.js';
 import {contentSpan, patchRow, tintHits, SEPARATOR, type createBuilder, type FrameWrap, type SceneAction, type SceneSegment} from './scene.js';
 import {pushExpander, TOOL_BODY_LINES} from './tool-card.js';
-import {lead as cornerLead, pushCornerRow} from './corner-core.js';
+import {LEAD, pushCornerRow} from './corner-core.js';
 import {isWakeBatch, parsePeerEnvelope, parseWakeEnvelope, splitEvents, type PeerEnvelope} from '../../runtime/envelope.js';
 import {inputKind} from '../../runtime/provenance.js';
 import type {ImageAttachment} from '../../context/images.js';
 import {pushImageProse} from './image-links.js';
 import type {Message} from '../../runtime/contracts.js';
+
+/** Reply bodies live at arrival. Give each one a stable click target, even when the request card is closed. */
+export function pushReplyReferences(builder: ReturnType<typeof createBuilder>, replies: readonly Message[], frame?: FrameWrap): void {
+  const room = (frame?.innerWidth ?? builder.contentWidth) - displayWidth(LEAD);
+  const color = frame?.surfaceColor ?? builder.surfaceColor;
+  replies.forEach((reply, index) => {
+    const id = 'reply-link:' + reply.id;
+    const number = String(index + 1) + '. ';
+    const full = reply.externalReport!.sender;
+    const available = room - displayWidth(number + SEPARATOR);
+    // The service is already on the request. Preserve the distinct name before spending cells on a jump label.
+    const sender = displayWidth(full + '→') > available ? full.split(SEPARATOR).at(-1)! : full;
+    const link = available >= displayWidth(sender + 'Go to reply') ? 'Go to reply' : available >= displayWidth(sender + 'Reply →') ? 'Reply →' : '→';
+    const pieces = [{text: number + clipEllipsis(sender, available - displayWidth(link))},
+      {text: SEPARATOR}, {text: link, color, underline: builder.hoveredFoldId === id}];
+    const drawn = pushCornerRow(builder, id, pieces, frame);
+    const at = builder.rows.length - 1, row = builder.rows[at]!;
+    const span = {startCol: row.gutterCols + displayWidth(LEAD), endCol: row.gutterCols + drawn};
+    builder.rows[at] = patchRow(row, {hover: {foldId: id, ...span}, hoverColor: color,
+      hits: [{...span, action: {kind: 'jump_message', value: reply.id, openFold: expanderId(reply.id)}}]});
+  });
+}
 
 /** The incoming text of a message as peer messages: a wake batch (`[Event …]`) yields one peer block per event. Other input yields one block. */
 export function incomingEnvelopes(message: Pick<Message, 'id' | 'text' | 'ownerId' | 'source' | 'inputKind'>): {id: string; peer: PeerEnvelope; interrupt: boolean}[] {
@@ -180,7 +202,7 @@ export function pushPeerMessage(builder: ReturnType<typeof createBuilder>, block
   if (receipt) {
     const sep: SceneSegment = {text: SEPARATOR, color: palette.muted, separator: true};
     // Never leave a jump hit on clipped facts when its label would be off the edge.
-    const room = frame.innerWidth - displayWidth(cornerLead());
+    const room = frame.innerWidth - displayWidth(LEAD);
     const link = block.expanded && goto && room >= displayWidth('Go to card') ? 'Go to card' : '';
     const parts = block.expanded ? [link ? clipLine(receipt.facts, room - displayWidth(link + SEPARATOR)) : receipt.facts] : [receipt.conclusion, receipt.facts];
     const pieces = parts.filter(Boolean).flatMap((part, index): SceneSegment[] => [...index ? [sep] : [], {text: part, color: index === 0 && !block.expanded ? palette.fg : palette.muted}]);

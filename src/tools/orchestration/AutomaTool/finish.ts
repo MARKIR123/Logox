@@ -13,33 +13,44 @@ export const finishSchema = z.strictObject({
     message: '`question` is required when status is "blocked": put the one question there, or use status "done" or "failed"'});
 });
 
-export type FinishArgs = z.infer<typeof finishSchema>;
+export type FinishArgs = z.infer<typeof finishSchema> & {readonly overflow?: string};
 
-const clip = (value: unknown, max: number): unknown => typeof value === 'string' && value.trim().length > max ? value.trim().slice(0, max - 1).trimEnd() + '…' : value;
-const list = (value: unknown, items: number, max: number): unknown => Array.isArray(value)
-  ? value.filter(item => typeof item === 'string' && item.trim()).slice(0, items).map(item => clip(item, max)) : value;
-
-/**
- * What a worker means, not what it typed: only an unusable status or an empty summary is refused. Unknown fields go, over-long text is cut,
- * lists keep their first items, a `question` beside any status but `blocked` is filler (evals t6, 2026-11-17: refusing it looped for 20+ turns),
- * and `blocked` without one asks its summary.
- */
-function lenient(args: Record<string, unknown>): Record<string, unknown> {
-  const status = typeof args.status === 'string' ? args.status.trim().toLowerCase() : args.status;
-  const out: Record<string, unknown> = {status, summary: clip(args.summary, 600)};
-  if (args.evidence !== undefined) out.evidence = list(args.evidence, 20, 300);
-  if (args.notVerified !== undefined) out.notVerified = list(args.notVerified, 12, 300);
-  const question = typeof args.question === 'string' && args.question.trim() ? clip(args.question, 600) : undefined;
-  if (status === 'blocked') out.question = question ?? out.summary;
-  return out;
+/** Keep the bounded receipt, but save a readable answer if it would discard a field or list item.
+ * Never copy unknown arguments or a filler question from a non-blocked result. */
+export function preview(value: string, max: number): string {
+  return value.length > max ? value.slice(0, max - 1).trimEnd() + '…' : value;
 }
 
-/** The parsed call, or the refusal text the worker reads (every issue with its field, then the instruction to retry). */
+/** Only an unusable status or empty summary needs another turn. */
 export function parseFinish(raw: string): {readonly ok: true; readonly value: FinishArgs} | {readonly ok: false; readonly text: string} {
   let args: unknown;
   try {args = JSON.parse(raw);} catch {return {ok: false, text: 'Finish refused: ' + invalidToolJson('Finish')};}
-  if (args && typeof args === 'object' && !Array.isArray(args)) args = lenient(args as Record<string, unknown>);
+  const full: Record<string, unknown> = {};
+  let clipped = false;
+  if (args && typeof args === 'object' && !Array.isArray(args)) {
+    const input = args as Record<string, unknown>;
+    const status = typeof input.status === 'string' ? input.status.trim().toLowerCase() : input.status;
+    const summary = typeof input.summary === 'string' ? input.summary.trim() : input.summary;
+    const out: Record<string, unknown> = {status};
+    const field = (key: string, value: unknown, limit?: number) => {
+      full[key] = value;
+      if (typeof value === 'string' && !limit) {
+        clipped ||= value.length > 600;
+        out[key] = preview(value, 600);
+      } else if (Array.isArray(value) && limit) {
+        const items = value.filter(item => typeof item === 'string' && item.trim());
+        full[key] = items;
+        clipped ||= items.length > limit || items.some(item => item.length > 300);
+        out[key] = items.slice(0, limit).map(item => preview(item.trim(), 300));
+      } else out[key] = value;
+    };
+    field('summary', summary);
+    if (input.evidence !== undefined) field('evidence', input.evidence, 20);
+    if (input.notVerified !== undefined) field('notVerified', input.notVerified, 12);
+    if (status === 'blocked') field('question', typeof input.question === 'string' && input.question.trim() || summary);
+    args = out;
+  }
   const parsed = finishSchema.safeParse(args);
-  if (parsed.success) return {ok: true, value: parsed.data};
+  if (parsed.success) return {ok: true, value: clipped ? {...parsed.data, overflow: JSON.stringify(full, null, 2)} : parsed.data};
   return {ok: false, text: 'Finish refused: ' + argumentFixes('Finish', parsed.error.issues, args) + ' Send Finish again with those fields corrected.'};
 }

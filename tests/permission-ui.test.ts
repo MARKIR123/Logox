@@ -123,15 +123,22 @@ test('/permissions 页：模式草稿标 unsaved，Enter 才保存；说明随�
 test('permission navigation moves without creating or deleting a rule; letters in a text field remain literal', () => {
   const page = data();
   const mixed = {...page, rules: [page.rules[1]!, page.rules[0]!, page.rules[2]!]};
-  assert.equal(selectedRule(mixed, press(mixed, initialPermissionsUi, 's').ui)?.id, 'p2', 'Down follows the next visible row within project');
+  const first = press(mixed, initialPermissionsUi, 's').ui;
+  assert.equal(selectedRule(mixed, first)?.id, 'p1');
+  assert.equal(selectedRule(mixed, press(mixed, first, 's').ui)?.id, 'p2', 'Down follows the next visible row within project');
   const next = press(page, initialPermissionsUi, 'd');
   assert.match(flat(permissionsView(page, next.ui, 34).rows), /creative\s+unsaved/);
   assert.equal(next.ui.draftMode, 'creative');
   assert.equal(next.ui.confirmDelete, undefined);
-  const previous = press(page, next.ui, 'a');
+  const rule = press(page, next.ui, 's').ui;
+  for (const result of [press(page, rule, 'a'), press(page, rule, ' '), press(page, rule, '', {return: true})]) {
+    assert.equal(result.action, undefined);
+    assert.equal(result.ui.draftMode, 'creative');
+  }
+  const previous = press(page, press(page, rule, 'w').ui, 'a');
   assert.equal(previous.ui.form, undefined);
   const down = press(page, previous.ui, 's').ui;
-  assert.equal(selectedRule(page, down)?.id, 'p1');
+  assert.equal(selectedRule(page, down)?.id, 'u1');
   const form = press(page, down, 'n').ui;
   const typed = typeText(page, press(page, form, 's').ui, 'wasd');
   assert.equal(typed.form?.tool, 'wasd');
@@ -140,7 +147,9 @@ test('permission navigation moves without creating or deleting a rule; letters i
 
 test('/permissions 页：删除需要内联确认，y 才执行，其他键取消', () => {
   const page = data();
-  const down = press(page, initialPermissionsUi, '', {downArrow: true}).ui;
+  assert.equal(press(page, initialPermissionsUi, 'x').ui.confirmDelete, undefined);
+  const first = press(page, initialPermissionsUi, '', {downArrow: true}).ui;
+  const down = press(page, first, '', {downArrow: true}).ui;
   assert.equal(selectedRule(page, down)!.id, 'p1');
   const asked = press(page, down, 'x').ui;
   assert.equal(asked.confirmDelete, 'p1');

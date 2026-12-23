@@ -108,7 +108,14 @@ export function erase(draft: Draft, backward: boolean): Draft {
   return removeDraftSelection({...draft, anchor: draft.cursor + (backward ? -1 : 1)});
 }
 
-// Display rows retain source grapheme indices. Soft wraps never change the draft.
+const blank = (part: string | undefined): boolean => part !== undefined && part !== '\n' && /^\s/u.test(part);
+const CLOSES = /^[，。、；：？！…）】》」』”’,.;:?!)\]}]/u, OPENS = /^[（【《「『“‘(\[{]/u;
+/** Whether a row may end between two graphemes: after a space, and around a wide letter unless that parts punctuation from its word. `#` stays with the word before it. */
+const mayBreak = (before: string, after: string): boolean => blank(before) ? after !== '#'
+  : !CLOSES.test(after) && !OPENS.test(before) && (stringWidth(before) === 2 || stringWidth(after) === 2);
+
+// Display rows retain source grapheme indices. Soft wraps never change the draft. A row ends between words where it can; the spaces
+// that no longer fit stay with it unseen, so no row begins with one.
 export function layoutInput(draft: Draft, columns: number): InputLayout {
   const width = Math.max(1, columns);
   const parts = graphemes(draft.text);
@@ -125,8 +132,22 @@ export function layoutInput(draft: Draft, columns: number): InputLayout {
     }
     const size = stringWidth(part);
     if (used > 0 && used + size > width) {
-      lines.push({text, start, end: index});
-      start = index; text = ''; used = 0;
+      let next = index;
+      if (blank(part)) {
+        while (blank(parts[next])) next++;
+        index = next - 1;
+        // At the end of the text or of its line there is nothing to carry over.
+        if (next === parts.length || parts[next] === '\n') continue;
+        text = ''; used = 0;
+      } else {
+        while (next > start && !mayBreak(parts[next - 1]!, parts[next]!)) next--;
+        if (next === start) next = index;
+        text = parts.slice(next, index).join(''); used = stringWidth(text);
+      }
+      const row = parts.slice(start, next).join('');
+      lines.push({text: stringWidth(row) > width ? row.trimEnd() : row, start, end: next});
+      start = next;
+      if (index < next) continue;
     }
     text += part; used += size;
   }
@@ -149,7 +170,7 @@ export function layoutInput(draft: Draft, columns: number): InputLayout {
     if (cursor >= lines[row]!.start) cursorRow = row;
   }
   const line = lines[cursorRow]!;
-  const cursorColumn = stringWidth(parts.slice(line.start, cursor).join(''));
+  const cursorColumn = Math.min(width, stringWidth(parts.slice(line.start, cursor).join('')));
   return {lines, cursorRow, cursorColumn};
 }
 

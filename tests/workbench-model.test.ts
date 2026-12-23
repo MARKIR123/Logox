@@ -20,7 +20,8 @@ test('current public and personal libraries ignore historical lookalikes, preser
   t.after(async () => {await close?.(); await rm(cwd, {recursive: true, force: true});});
   const dir = join(cwd, '.logox', 'skills', 'public', 'craft');
   await mkdir(dir, {recursive: true});
-  await writeFile(join(dir, 'design.md'), '---\norigin: learned\nlearned_by: kalon\nlearned_at: 2026-06-01\ndescription: Design\n---\nBody');
+  await mkdir(join(dir, 'design'));
+  await writeFile(join(dir, 'design', 'SKILL.md'), '---\nname: design\nmetadata:\n  logox-origin: learned\n  logox-learned-by: kalon\n  logox-learned-at: "2026-06-01"\ndescription: Design\n---\nBody');
   await writeFile(join(dir, 'private.md'), '---\nactors: [kalon]\ndescription: Private\n---\nBody');
   const config = await loadConfig(cwd, {provider: {model: 'fixture', context_window: 24000}}, {}, cwd, cwd);
   const app = await createTestApplication({cwd, config, env: {}, resourceOptions: {home: join(cwd, 'isolated-home'), boundary: cwd}, authPath: join(cwd, 'auth.json')});

@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import {mkdtemp, rm} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {PassThrough} from 'node:stream';
+import {AssetHistory} from '../src/store/asset-history.js';
 import test from 'node:test';
 import {act} from 'react';
 import {workbenchBlocks, workbenchFrame} from '../src/commands/workbench.js';
 import {WorkbenchEvals, type WorkbenchEvalActions} from '../src/commands/workbench-evals.js';
 import {displayWidth} from '../src/tui/terminal/text.js';
 import {palette} from '../src/tui/appearance/theme.js';
+import type {WorkbenchProviders} from '../src/commands/workbench-model.js';
 import {WorkbenchPage} from '../src/tui/panels/workbench-page.js';
 import {compactTabStep, tabRow} from '../src/tui/components/tab-row.js';
 import {MouseHost, type SgrMouseEvent} from '../src/tui/terminal/mouse.js';
@@ -17,14 +22,14 @@ Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
 
 async function open(t: test.TestContext, actorId: string | null = null, rows = 15, columns = 84, snapshot = workbenchFixture(),
-  evals?: WorkbenchEvalActions, loading = false, focus: {focusActorId?: string; assetId?: string} = {}) {
+  evals?: WorkbenchEvalActions, loading = false, focus: {focusActorId?: string; assetId?: string} = {}, history?: WorkbenchProviders['history']) {
   const screen = new TerminalScreen(), input = new Input();
   screen.columns = columns; screen.rows = rows;
   const listeners = new Set<(event: SgrMouseEvent) => void>(), reads: string[] = [];
   let instance!: ReturnType<typeof renderTerminal>, closed = false;
   const page = (pending: boolean) =>
     <MouseHost subscribe={fn => {listeners.add(fn); return () => {listeners.delete(fn);};}} color={palette.accent}>
-      <WorkbenchPage view={pending ? {actorId, ...focus} : {actorId, snapshot, ...focus}} width={columns} height={rows} evals={evals} onClose={() => {closed = true;}}
+      <WorkbenchPage history={history} view={pending ? {actorId, ...focus} : {actorId, snapshot, ...focus}} width={columns} height={rows} evals={evals} onClose={() => {closed = true;}}
         telemetry={async window => {
           reads.push(window.label);
           return {...snapshot.telemetry!, window,
@@ -63,6 +68,106 @@ async function open(t: test.TestContext, actorId: string | null = null, rows = 1
   return {text, mouse, point, key, reads, resolve, closed: () => closed};
 }
 
+function editionFixture(reads: string[]) {
+  const s = workbenchFixture();
+  return {snapshot: {...s, tools: [...s.tools, {name: 'Read', assetId: 'tool:Read', current: true, public: true}]},
+    history: async (id: string) => {
+      reads.push(id);
+      const files = ['SKILL.md'];
+      return [
+        {revision: 'ae73be06112', at: Date.UTC(2026, 11, 21, 13, 12), event: 'Updated', actor: 'techne', files,
+          diff: async () => {reads.push('diff'); return '@@ -2 +2 @@\n-Use local time\n+Use UTC\n' + ' context\n'.repeat(32) + ' end of file';}},
+        {revision: '31a99b11288', at: Date.UTC(2026, 11, 20, 11, 42), event: 'Created', actor: 'kalon', files,
+          diff: async () => {reads.push('first'); return 'Use local time';}},
+      ];
+    }};
+}
+
+test('version history reads persisted skill, tool and program patches through the last row', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'logox-editions-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const archive = new AssetHistory(dir), {snapshot} = editionFixture([]);
+  for (const [assetId, kind] of [['skill:project:lighting', 'Skill'], ['tool:Read', 'Tool'], ['program:design/render', 'Program']] as const) {
+    const path = 'src/fixtures/long/path/' + kind + '.txt';
+    await archive.observe(assetId, 'a'.repeat(64), [{path, bytes: Buffer.from('old\n')}], 'Original');
+    await archive.observe(assetId, 'b'.repeat(64), [{path, bytes: Buffer.from('line\n'.repeat(40) + kind + ' final line\n')}], 'Edited\u202e', 'techne');
+    let pending: Promise<unknown> | undefined;
+    function track<T>(job: Promise<T>) {pending = job; return job;}
+    const ui = await open(t, 'techne', 18, 38, snapshot, undefined, false, {assetId}, id =>
+      track(archive.list(id).then(entries => entries.map(item => ({...item, diff: () => track(item.diff())})))));
+    await ui.key('v');
+    await act(async () => {await pending;});
+    await ui.resolve();
+    assert.match(ui.text(), /bbbbbbbbbb[\s\S]*Edited[\s\S]*aaaaaaaaaa/);
+    assert.doesNotMatch(ui.text(), /\u202e/);
+    await ui.key('\r');
+    await act(async () => {await pending;});
+    await ui.resolve();
+    assert.ok(ui.text().split('Index:')[0]!.replace(/[┃\s]/g, '').includes(path), ui.text());
+    assert.doesNotMatch(ui.text(), /final line/);
+    await ui.key('\x1b[F');
+    assert.ok(ui.text().includes('+' + kind + ' final line'), ui.text());
+  }
+});
+
+test('version history opens the selected skill on demand, folds the patch and restores the source card', async t => {
+  const reads: string[] = [];
+  const {snapshot, history} = editionFixture(reads);
+  const ui = await open(t, 'techne', 16, 38, snapshot, undefined, false, {}, history);
+  await ui.key('\t'); await ui.key('\r');
+  assert.match(ui.text(), /v Versions/);
+  assert.deepEqual(reads, []);
+  await ui.key('v');
+  assert.deepEqual(reads, ['skill:project:lighting']);
+  assert.match(ui.text(), /2026-12-21 13:12 +ae73be0611[\s\S]*Updated · techne/);
+  await ui.key('\r');
+  assert.match(ui.text(), /31a99b1128 → ae73be0611[\s\S]*-Use local time\s+\+Use UTC/);
+  await ui.key('\x1b[F');
+  assert.match(ui.text(), /end of file/);
+  await ui.key('\x1b'); await ui.key('\x1b[B'); await ui.key('\r');
+  assert.match(ui.text(), /First record · 31a99b1128[\s\S]*Use local time/);
+  assert.deepEqual(reads, ['skill:project:lighting', 'diff', 'first']);
+  await ui.key('\x1b'); await ui.key('\x1b');
+  assert.match(ui.text(), /v Versions/);
+  await ui.key('\x1b');
+  assert.match(ui.text(), /❯ lighting/);
+});
+
+test('version history is local for a direct tool, accessible from Programs and the split Assets preview', async t => {
+  const reads: string[] = [], {snapshot: s, history} = editionFixture(reads);
+  const tool = await open(t, 'techne', 20, 84, s, undefined, false, {assetId: 'tool:Read'}, history);
+  await tool.mouse('v Versions');
+  assert.match(tool.text(), /Local built-in code and interfaces only. No remote implementation history/);
+  await tool.mouse('2026-12-21');
+  assert.match(tool.text(), /\+Use UTC/);
+  await tool.mouse('Esc Back'); await tool.mouse('Esc Back');
+  assert.match(tool.text(), /Asset · Techne/);
+  const member = await open(t, 'techne', 20, 84, s, undefined, false, {}, history);
+  await member.mouse('Programs'); await member.key('\r'); await member.key('v');
+  assert.match(member.text(), /design\/render · Program · project/);
+  await member.key('\x1b'); await member.key('\x1b');
+  assert.match(member.text(), /changed since check/);
+  const team = await open(t, null, 20, 100, s, undefined, false, {}, history);
+  await team.mouse('Assets'); await team.key('v');
+  assert.match(team.text(), /design\/render · Program · project/);
+  assert.deepEqual(reads, ['tool:Read', 'diff', 'program:design/render', 'program:design/render']);
+});
+
+test('version history distinguishes absent records, failed metadata and failed text reads', async t => {
+  const {snapshot: s, history} = editionFixture([]);
+  const ui = await open(t, 'techne', 18, 62, s, undefined, false, {assetId: 'tool:mcp:demo:render'}, async () => []);
+  await ui.key('v');
+  assert.match(ui.text(), /No versions recorded/);
+  const failed = await open(t, 'techne', 18, 62, s, undefined, false, {assetId: 'tool:Read'}, async () => {throw Error('private');});
+  await failed.key('v');
+  assert.match(failed.text(), /Could not read version history/);
+  const patch = await open(t, 'techne', 18, 62, s, undefined, false, {assetId: 'tool:Read'}, async id => (await history(id)).map(item =>
+    ({...item, diff: async () => {throw Error('private');}})));
+  await patch.key('v'); await patch.key('\r');
+  assert.match(patch.text(), /Could not read this version/);
+  assert.doesNotMatch(patch.text(), /private/);
+});
+
 test('compact tabs step back only on a visible previous arrow', () => {
   const tabs = ['Roster', 'Assets', 'Usage'].map(label => ({id: label, label}));
   for (const width of [6, 10, 11]) {
@@ -86,6 +191,36 @@ test('large team layout uses the resume rail from top to bottom, with a stable k
   assert.match(ui.text(), /Workbench · Logox/);
 });
 
+test('Workbench moves the sole cursor to the tab strip and back without confirming', async t => {
+  const ui = await open(t);
+  await ui.key('\x1b[A');
+  assert.match(ui.text(), /❯ Overview/);
+  assert.equal(ui.text().split('❯').length, 2);
+  await ui.key('\x1b[D');
+  assert.match(ui.text(), /❯ Overview/);
+  await ui.key('\x1b[C');
+  assert.match(ui.text(), /❯ Skills/);
+  await ui.key('\x1b[D');
+  await ui.key('\r');
+  assert.doesNotMatch(ui.text(), /❯ Overview/);
+  assert.match(ui.text(), /Workbench · Team/);
+  await ui.key('\x1b[A');
+  await ui.key('\x1b[B');
+  assert.doesNotMatch(ui.text(), /❯ Overview/);
+});
+
+test('compact Workbench tabs stop at Evals, preserve Tab cycling and hand Enter back to the list', async t => {
+  const ui = await open(t, null, 20, 38);
+  await ui.key('w');
+  assert.match(ui.text(), /Overview ↓ 1\/6/);
+  await ui.key('\x1b[Z');
+  await ui.key('d');
+  assert.match(ui.text(), /Evals ↓ 6\/6/);
+  await ui.key('\t');
+  await ui.key('s');
+  assert.match(ui.text(), /Overview · 1\/6[\s\S]*❯ +◈ Logox/);
+});
+
 test('horizontal arrows never confirm, dismiss or drill into lists and details', async t => {
   const ui = await open(t, null, 55, 213);
   for (const label of ['Workbench · Team', 'Workbench · Logox']) {
@@ -101,7 +236,7 @@ test('horizontal arrows never confirm, dismiss or drill into lists and details',
 test('compact member footer preserves the primary action and back before optional shortcuts', async t => {
   const ui = await open(t, 'techne', 18, 38, measured());
   assert.match(ui.text().split('\n').at(-1)!, /Enter Open · Esc Back/);
-  await ui.key('a');
+  await ui.key('m');
   assert.match(ui.text(), /Choose member/);
   await ui.key('\x1b');
   assert.match(ui.text(), /Workbench · Techne/);
@@ -141,14 +276,14 @@ test('Team roster restores the scrolled card after keyboard drill, horizontal sw
   assert.match(ui.text(), /❯ +◈ Logox/);
   await ui.key('\x1b[B'); await ui.key('\x1b[B');
   const roster = ui.text();
-  assert.match(roster, /❯ +⊞ Techne/);
+  assert.match(roster, /❯ +⬡ Techne/);
   assert.doesNotMatch(roster, /Shared:/);
   await ui.key('\r');
   assert.match(ui.text(), /Workbench · Techne/);
   assert.doesNotMatch(ui.text(), /Telemetry|Evals/);
   await ui.key(']');
   assert.match(ui.text(), /Workbench · Kalon/);
-  await ui.mouse('a Actors');
+  await ui.mouse('m Members');
   await ui.mouse('Aletheia');
   assert.match(ui.text(), /Workbench · Aletheia/);
   await ui.mouse('◀ Team');
@@ -313,7 +448,7 @@ test('compact tab strips cycle by mouse and actor switching keeps the current ta
   assert.match(ui.text(), /Overview · 1\/6/);
   await ui.mouse('Overview');
   assert.match(ui.text(), /Skills · 2\/6/);
-  await ui.key('a');
+  await ui.key('m');
   await ui.key('\x1b[B');
   await ui.key('\r');
   assert.match(ui.text(), /Skills · 2\/6/);
@@ -512,6 +647,10 @@ test('calendar uses cross-session UTC days, hover and keyboard selection while o
   await ui.key('\x1b[B');
   assert.match(ui.text(), /May 20 · 0 calls/);
   await ui.key('\x1b[A');
+  assert.match(ui.text(), /May 19 · 412 calls/);
+  await ui.key('d');
+  assert.match(ui.text(), /May 26 · 0 calls/);
+  await ui.key('a');
   await ui.mouse('Last 30 days');
   assert.equal(calendar(), weeks);
   assert.match(ui.text(), /Active days +: 3/);
@@ -536,7 +675,7 @@ test('live roster preview shows only changes in Growth and ranked loadout, with 
   assert.equal(ui.text().match(/●/g)?.length, 2);
   await ui.mouse('↓ Select');
   await ui.mouse('↓ Select');
-  assert.match(ui.text(), /❯ ● ⊞ Techne/);
+  assert.match(ui.text(), /❯ ● ⬡ Techne/);
   assert.match(ui.text(), /No measured runs · 7d/);
   assert.doesNotMatch(ui.text(), /cache|activity level/i);
   assert.match(ui.text(), /USED · 7D[\s\S]*lighting ×5 · skill · project[\s\S]*render ×2/);
@@ -556,7 +695,7 @@ function measured() {
     outcomes: {succeeded: 1, failed: 0, timeout: 1, denied: 0, unexecuted: 0, skipped: 0},
     latency: {boundsVersion: 1 as const, counts: [2, 0, 0, 0, 0, 0, 0, 0, 0, 0], p50Ms: 50, sampleCount: 2},
     daily: [{day: day - 2, calls: 1, samples: 1, failed: 0, timeout: 0}, {day, calls: 1, samples: 1, failed: 0, timeout: 1}],
-    recent: [{time: Date.parse(t.generatedAt), actorId: 'techne', outcome: 'timeout' as const, sessionId: 'session-a', child: true, callId: 'outer-7'}]};
+    recent: [{time: Date.parse(t.generatedAt), actorId: 'techne', outcome: 'timeout' as const, sessionId: 'session-a', child: true, callId: 'outer-7', revision: '1234abcdef1234'}]};
   const previousWeek = {...stats, tools: {[id]: {...tool, outcomes: {...tool.outcomes, succeeded: 0, denied: 7, skipped: 2}}}};
   return {...s, actors: s.actors.map(a => a.actorId !== 'techne' ? a : {...a, previousWeek,
     changes: ['Reused across sessions · design/render'], telemetry: {...stats, tools: {[id]: tool}}})};
@@ -565,7 +704,7 @@ function measured() {
 for (const width of [38, 100]) test('live growth and scoped trace at ' + width + ' columns', async t => {
   const ui = await open(t, null, 30, width, measured(), undefined, true, {focusActorId: 'techne'});
   await ui.resolve();
-  assert.match(ui.text(), /❯ +⊞ Techne/);
+  assert.match(ui.text(), /❯ +⬡ Techne/);
   assert.match(ui.text(), /Reused across sessions[\s\S]*Error rate 100.0% ↓ 50.0%[\s\S]*Small sample/);
   assert.match(ui.text(), /Errors 1\/1 → 1\/2[\s\S]*····─·█[\s\S]*Lower render 1\/1 → 1\/2/);
   await ui.key('\x1b[B');
@@ -574,7 +713,7 @@ for (const width of [38, 100]) test('live growth and scoped trace at ' + width +
   await ui.key('\r');
   assert.match(ui.text(), /Reused across sessions/);
   await ui.mouse('Lower render');
-  assert.match(ui.text(), /1\/2 · 50.0%[\s\S]*session-a[\s\S]*outer-7/);
+  assert.match(ui.text(), /1\/2 · 50.0%[\s\S]*1234abcdef[\s\S]*session-a[\s\S]*outer-7/);
   assert.doesNotMatch(ui.text(), /kalon|P95/);
   await ui.key('\t');
   assert.match(ui.text(), /P95/);
@@ -605,7 +744,7 @@ test('member library keeps a shared card across actors, scroll, refresh, scope s
   assert.match(ui.text(), /❯ File1 /);
   await ui.key(']');
   assert.match(ui.text(), /Workbench · Techne/);
-  await ui.key('a');
+  await ui.key('m');
   await ui.mouse('Kalon');
   assert.match(ui.text(), /Workbench · Kalon[\s\S]*❯ File1 /);
   assert.doesNotMatch(ui.text(), /File0 /);
@@ -699,7 +838,7 @@ test('team tools are alphabetic including unused entries and open full-width det
   assert.doesNotMatch(ui.text(), /×10|×0|P50/);
   await ui.key(']');
   assert.match(ui.text(), /Workbench · Team/);
-  await ui.key('a');
+  await ui.key('m');
   await ui.mouse('Logox');
   assert.match(ui.text(), /Workbench · Logox/);
   await ui.mouse('Esc Back');
@@ -756,7 +895,7 @@ test('activity links change categories, pin a day, open details and return to th
   await ui.mouse('Tools');
   await ui.mouse('Skills');
   assert.match(ui.text(), /❯ lighting/);
-  await ui.key('a');
+  await ui.key('m');
   await ui.mouse('Logox');
   assert.doesNotMatch(ui.text(), /❯ crafting/);
 });
@@ -770,6 +909,15 @@ test('tool rankings honor effective scope and open the ranked tool rather than i
   await ui.mouse('Tools');
   assert.match(ui.text(), /2 tools +3 calls · 1 error[\s\S]*01 +Read[\s\S]*❯ Edit/);
   assert.doesNotMatch(ui.text(), /Private/);
+  await ui.key('w');
+  assert.match(ui.text(), /❯ Core 1/);
+  await ui.key('a');
+  assert.match(ui.text(), /❯ Core 1/);
+  await ui.key('d');
+  assert.match(ui.text(), /❯ Files 1/);
+  await ui.key('d');
+  assert.match(ui.text(), /❯ Files 1/);
+  await ui.key('a');
   await ui.key('\x1b[A');
   await ui.key('\r');
   assert.match(ui.text(), /❯ Read/);

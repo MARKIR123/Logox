@@ -1,0 +1,29 @@
+import {familyPart} from '../appearance/family.js';
+import type {MenuShell} from '../commands/menu-shell.js';
+import {retroComposer} from '../retro/composer.js';
+import {retroFooter} from '../retro/footer.js';
+import {retroInboxShell, retroTray} from '../retro/inbox.js';
+import {retroMenu} from '../retro/menu.js';
+import {loginWizardRows} from '../login/login-wizard.js';
+import {retroStart} from '../retro/start.js';
+import type {StartShell} from '../timeline/start-shell.js';
+import {classicFooter} from '../status/classic-footer.js';
+import type {FooterShell} from '../status/footer-shell.js';
+import {classicComposer} from './classic-composer.js';
+import type {ComposerShell} from './dock.js';
+import {classicInboxShell, type InboxShell, type InboxTray} from './pending-list.js';
+
+interface DockShell {
+  readonly composer: ComposerShell;
+  readonly inbox: InboxShell;
+  readonly tray?: InboxTray;
+  readonly footer: FooterShell;
+  readonly menu?: MenuShell;
+  readonly loginRows?: typeof loginWizardRows;
+}
+
+export const startShell = familyPart<StartShell | undefined>(undefined, retroStart);
+export const dockShell = familyPart<DockShell>(
+  {composer: classicComposer, inbox: classicInboxShell, footer: classicFooter},
+  {composer: retroComposer, inbox: retroInboxShell, tray: retroTray, footer: retroFooter, menu: retroMenu, loginRows: loginWizardRows},
+);

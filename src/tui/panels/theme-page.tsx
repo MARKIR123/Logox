@@ -1,6 +1,7 @@
 import React, {useRef, useState, type ReactElement} from 'react';
 import {Box, Text, useInput} from 'ink';
 import type {ThemeRow} from '../../runtime/command-surface.js';
+import {activeThemeFamily} from '../../config/theme-palette.js';
 import {themeBackgroundFor} from '../../config/theme-presets.js';
 import {themeBackgroundEnabled} from '../../config/ui-settings.js';
 import {palette} from '../appearance/theme.js';
@@ -48,7 +49,7 @@ export function ThemePage({themes, current, backgrounds = {}, width, height, y =
   const selectedIndex = normalizeSelection(themes, view.current.selected, current);
   const selectedTheme = selectedIndex >= 0 ? themes[selectedIndex] : undefined;
   const bgEnabled = selectedTheme && !selectedTheme.unavailable
-    ? themeBackgroundEnabled(selectedTheme.name, themeBackgroundFor(selectedTheme.name), backgrounds)
+    ? themeBackgroundEnabled(selectedTheme.name, themeBackgroundFor(selectedTheme.name, activeThemeFamily()), backgrounds)
     : false;
   const plan = themeLayout({themes, current, background: bgEnabled, view: view.current, width, height, y, saving, error: error || notice, windowColor});
   view.current = {selected: plan.selected, scroll: plan.scroll, sampleScroll: plan.sampleScroll};

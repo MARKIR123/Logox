@@ -97,6 +97,8 @@ Logox 是让模型持续工作的空间。终端编程助手是当前的交互�
 
 ## 界面与交互
 
+做新界面先看[设计系统实物索引](#设计系统实物索引)，再读下面与这次取舍有关的原则。查用户当前能做什么，见[终端操作](UI-SPEC.md)。
+
 ### 1. 一种东西只有一种画法
 
 同一个概念（汇报、消息、卡片、按钮、列表选择）无论出现在时间线、Inbox、侧栏还是页面里，都由同一个构造函数画。新出现的位置直接复用，不另写一份"差不多的"。
@@ -112,6 +114,7 @@ Logox 是让模型持续工作的空间。终端编程助手是当前的交互�
 - 分组标题用 `Label · qualifier`。名称加粗，数量、范围等限定语用次要色，当前组名称用窗口色。页脚中键名用正文色、动作用次要色；不为着色改动文字与点击区域。
 
 - `»` 表示交给另一个角色的消息或派活说明，`▮` 表示工具执行及其状态。
+- **遮住底栏，不移动鼠标**，仍应能分辨主要控件和只读内容。只标出当前值不足以说明它能换；让备选项、操作符号或就地按键提示说明动作。只读标记放在它所管的区域，不和操作混排。
 - 悬停高亮表示"可以点"，并且只亮能点的那部分；悬停只改颜色和字重，不改背景，也不改布局。
 - 点击和悬停区域来自同一份布局。时间线用来阅读和选文字：折叠的卡片和消息块只有标题行从图标到折叠标记能点，行尾空白不响应；展开后底色就是这张卡片，点标题、正文或空白底色都会收起它，只有按下并原地松开且中间没有拖选才算单击。拖选只复制，悬停正文或空白底色时标题保持原样；嵌套时由最里层的展开卡片响应。菜单和列表（选择器、设置、审批和问题选项、侧栏列表、待发送列表）是来"选一项"的，整行响应。行内控件（`■ Stop`、复制、链接）只占自己的格子，优先于所在行。
 - 折叠标记表示"展开还是折叠"：统一放在一行有效内容的末尾，折叠时 `▸`、展开时 `▾`；折叠状态下只在悬停时出现，展开后常驻。标记的位置始终预留，出现和消失不挤动其他内容。
@@ -122,7 +125,7 @@ Logox 是让模型持续工作的空间。终端编程助手是当前的交互�
 - 方括号 `[✓]` 和 `[ ]` 只表示布尔开关。可点击的动作用 `▸ Action`，不加方括号。
 - 左侧列表和右侧实时预览属于同一个焦点区域，两栏都保持正常亮度。只有两栏都能独立导航的双列表才稍微调暗失焦一栏，用 `dimmed()` 和 `FOCUS_FADE_MS = 220`。分栏线 `│` 始终用 `line` 色。
 - 亮点文案只说实测事实，例如最长连续活跃天数。未经测量的假设性比较（如关闭缓存后会多花多少钱）不写进亮点。
-- 一屏只有一种强调色，就是当前窗口的角色色：悬停、选中、标题、分隔线、菜单等所有强调都用它，在窗口里打开的系统页面（设置、命令菜单等）也跟随窗口。Logox 的颜色就是主题强调色（`palette.accent`）；`palette.accent` 只在不属于任何窗口的地方直接使用（欢迎页、登录向导）。表示含义的颜色（错误、成功、灰色）不受影响。属于某个角色的块（别人发来的消息、汇报、角色卡片）用该角色的颜色，与它的导轨和展开底色一致。
+- 一屏只有一种强调色，就是当前窗口的角色色：悬停、选中、标题、分隔线、菜单等所有强调都用它，在窗口里打开的系统页面（设置、命令菜单等）也跟随窗口。Logox 的颜色就是主题强调色（`palette.accent`）；`palette.accent` 只在不属于任何窗口的地方直接使用（欢迎页、登录向导）。表示含义的颜色（错误、成功、灰色）不受影响。属于某个角色的块（别人发来的消息、汇报、角色卡片，以及 Retro Modern 中由该成员发起的提问）用该角色的颜色，与它的导轨和展开底色一致。
 
 **美学三支柱（留白 · 统一 · 光照塑形）与三层轻盈照亮语法**：
 
@@ -138,7 +141,7 @@ Logox 是让模型持续工作的空间。终端编程助手是当前的交互�
   - 嵌于结构细线的交互控件共用 `src/tui/appearance/lighting.ts` 的非线性高光衰减（零底色，保留角色色相、不漂白成纯白）：底部输入框顶线 `↓ N new · End` 悬停时经 180 ms 缓动沿两侧十格晕开；**凡在标签栏下方带有水平细线的界面**（`PanelFrame` `tabDivider`、`/workbench`、`/anamnesis`、多标签页以及 `AskUserQuestion` 多问题标签栏，未来新增同类带细线的标签栏同样遵守）一律共用 `litRuleSegments` 与 180 ms 三次缓出滑动光轨（`useSlidingTabLights` / `TabDividerRule`），在当前标签下方形成柔和中心高光脊并在切换标签时平滑滑行，悬停其他标签时在对应下方淡入/滑行较轻的次级高光池（~50% 强度），关闭动效时即时到位；启动页头图（徽章、`L O G O X` 字标与下方细线）静息时克制沉静、无循环待机动画，鼠标移入后经 180 ms 缓动化为实时点光源（`pointLightPixelColor`、`pointLightTextSegments`、`pointLightRuleLights`），照亮朝向光标的立体倒角边缘、在背向一侧投下真实阴影、浮雕提亮字标并驱动下方细线随光标横向追光。
   - 直接遮挡滚动正文的悬浮吸顶标题（顶部吸顶回合栏 `↑ Jump` 与展开块吸顶标题）使用单行半透明由暗至亮的混色玻璃带（180 ms 缓动）建立清晰的图底分离，既不与下方滚动表格/导轨粘连，也不多占一行视口高度。
 
-状态栏的小部件和右侧的提醒属于徽章类控件，悬停时可以加淡底色。
+状态栏小部件与右侧角色提醒同样遵循 L1，悬停只变色、加粗，不另铺底。徽记用于辨认对象，不用来提示悬停；当前角色取自角色档案，模型标记不能把兼容协议误当成模型品牌。
 
 一个信号不能在不同地方表示不同的事。
 
@@ -149,10 +152,12 @@ Logox 是让模型持续工作的空间。终端编程助手是当前的交互�
 每个能交互的地方都支持点击、悬停、滚轮，只能用键盘的界面算没做完。绘制和点击区域来自同一份布局计算，两者不会对不上。
 
 - 手柄式导航把四向移动与确认、返回两个动作分开。按方向键，焦点去画面上那个方向可操作的邻项；没有邻项就停在边界。双栏可以左右换栏，二维卡片可以左右换卡。方向键不替人提交、打开隐藏子页或关窗。`Enter` 打开或执行焦点上的主动作，`Esc` 撤销当前未提交的操作或退一层，回到原项与原滚动位置；到顶层才关面板。底栏说明始终跟随键盘焦点。
-- 键盘不必逐字照搬手柄键名。新面板在纯导航区支持 `WASD` 与方向键等价，`Space` 用于就地勾选或切换，`Tab` / `Shift+Tab` 切顶层标签。编辑文字时优先输入和移动光标。次要动作可用不冲突的单键，例如 `r` 重放。旧页面的 `a` 选成员、`s` 置顶等不能被全局映射截走；改版时先安置冲突动作并更新提示。现行键位见 [界面规格](UI-SPEC.md)。
+- **整个工作空间遵循同一条焦点路径。** 区内先找邻项，边缘再去同方向紧邻的可操作区域。例如从内容首行按 ↑ 到上方标签栏，只有焦点在栏上时 ←→ 才换标签，连续切换时留在栏上；↓ 或 Enter 回到内容，不顺便改值。夹在中间的分类、图表不能跳过。窄屏按重排后的位置导航，隐藏的栏和只读预览不是焦点站。点击与键盘操作同一对象，悬停不夺焦点。选值可以有多个，操作光标只有一个。
+- 编辑文字时输入与光标移动优先，即使到了行首行尾也不切页。纯导航区可以使用 `WASD`，`Space` 就地切换，`Tab` / `Shift+Tab` 快速换页。不要全局拦截字母或提交、删除等动作。次要动作有冲突时就地提示新键位。现行键位见 [界面规格](UI-SPEC.md)。
+- 改动一类交互时，检查共用组件和所有使用入口。按同一条路径验证至少两种不同页面，遮住底栏检查焦点，再验证边界、文字编辑、鼠标与窄屏。示例页不是规则的适用范围。
 - 每个全屏面板和浮层面板右上角都留可点击的 `×`，子页左上角留可点击的 `◀ Back` 或 `◀ Team`。鼠标悬停提示的内容也要在键盘选中时出现在页脚说明行。
 
-落地：`src/tui/terminal/mouse.ts`，`src/tui/status/statusbar.ts`（同一份计划产出绘制与点击区域）。
+落地：`src/tui/components/tab-row.ts` 的 `tabNavigation` 与 `tabRow`（键盘焦点和选值分开），`src/tui/terminal/mouse.ts`、`src/tui/status/statusbar.ts`（同一份计划产出绘制与点击区域）。
 
 ### 5. 同一时间只有一个焦点
 
@@ -204,6 +209,74 @@ Logox 是让模型持续工作的空间。终端编程助手是当前的交互�
 - **卡片。** 一卡对应一个能独立打开的对象，先标题、后短用途。共用信息移出，长文、调用记录和版本细节进详情；不要把表格行或长段落装进卡片。参照 [USWDS Card](https://designsystem.digital.gov/components/card/) 和 [PatternFly Card view](https://www.patternfly.org/patterns/card-view/design-guidelines/)。
 
 落地检查：`src/tui/components/panel-frame.tsx` 管页边距与可用高度，`src/tui/terminal/text.ts` 量显示宽度。对照同一窗口的相邻页，再看窄屏、短屏与宽屏；验证整卡可读、焦点可见、空白不误触、返回不丢位置。以上是改版要求，不代表旧页面已逐一达标。
+
+### 设计系统实物索引
+
+**先找一个要做的动作，再找一个已经把它做对的界面。** 同样是选择，改一个设置、浏览一组模型、打开一份技能，后果不同。它们应当共享焦点、按键与反馈的语言，不必共享同一种构图。
+
+打开 `/gallery`，或从源码构建后运行 `npm run ui:cases -- gallery`。两者使用[同一个终端样册](../src/tui/gallery/gallery.tsx)。这里展示的是正式组件配合示例数据，不是在修改项目。**想尝试的风格放在独立的灵感库，不能从收录推断已经采用。**
+
+**给同一个状态一个名字。** 例如，输入 `/gallery components/cards/edit`，或在 Cards 里点 Edit。按 `c` 或点击页首的地址，把可重开的命令交给同事。组件和动效按名称与状态定位；颜色按令牌定位（如 `colors/composerBorder`），不记可能换页的页码。Timeline 的行号只在相同宽度和版本下有可比性。地址不含个人主题、动效相位和窗口大小。讨论排版时另报终端列行数及主题；样册标题标的是内容区，终端可能预留一列。
+
+- **Components**：上下选样例，Enter 在状态之间切换。打开开关再移到文本框，确认光标不是勾选标记。空间足够时并排比较状态。Cards 直接调用[工作台网格](../src/tui/panels/workbench-grid.ts)，点卡片之间的空白不应改变焦点；这里只选样例，不运行工具。
+- **Colors**：从[主题键与实时色板](../src/config/theme-palette.ts)读取名称、色样与数值。点选令牌或按 Enter 逐个查看，↑↓ 翻页。各页都可用 `f` 在 Classic 与 Retro Modern 之间保持明暗切换，`t` 对比当前风格的明暗配色。样例、焦点和宽度不变，退出时还原原始风格和色板。终端未绘制背景时，色板里的 `bg` 并不等于使用者桌面的实际底色。
+- **Motion**：对照历史输入、标签光轨和成员活动。按 `m` 切到静态，再看状态能否辨认。动效原本关闭时不自动启动。节奏取自[实际实现](../src/tui/gallery/foundations.tsx)依赖的常量。
+- **Timeline**：与主题页共用[示例会话](../src/tui/panels/theme-sample.ts)，上下翻页。要测试点击、折叠或审批，转到相应的离线场景。
+- **Patterns**：上下选择练习，按 Enter 把输入权交给真正的页面。退出练习后回到原起点。地址记录的是可以重做的起点，不包含练习中的输入或结果。
+- **Composition**：样例、宽度和顶栏都保留当前选择，方向键只在焦点所在区域生效。宽屏从首项上移到顶栏、右移到宽度；改为上下排列时，纵向换行、横向选项。移动到另一区域不改变其选值。每次只展示一个只读视口，样例中的主题列表不显示导航光标。宽度用一组可点的单选项，就地提示 Enter 循环；`[`、`]` 也可前后切换。Fit 用预览区可用空间，Narrow 与 Tight 收窄可用空间；小窗口不会被偷偷放大。比较的是同一对象在不同空间的处境，不是几组不同内容的截图。
+
+#### 做一个新页面时，先试一次取舍
+
+| 你要决定什么 | 亲手试 | 看哪一处 |
+|---|---|---|
+| 一行里改，还是另开一页？ | `/gallery patterns/settings/focus` 进入练习，鼠标移到 Speed，不点击，按 Enter | [设置页](../src/tui/panels/settings-page.tsx)只改 Motion。值和说明都短时就地展开，保留相邻项；需要阅读历史、对比版本才进入独立详情。悬停不接管键盘。 |
+| Esc 是取消提问还是放弃修改？ | `/gallery patterns/settings/discard` 进入后按一次 Esc，再按一次 | 先回到有改动的草稿，再次询问是否丢弃。不要把离开一层和确认损失绑到同一按键。[练习](../src/tui/gallery/settings-practice.tsx)不接真实保存回调。 |
+| 选中就执行，还是交还给人？ | `/gallery patterns/echoes/quote` 进入后按 →、Enter | [Echoes](../src/tui/panels/echoes-page.tsx) 交出原话和出处；[练习](../src/tui/gallery/patterns.tsx)用正式的[追加逻辑](../src/tui/input/quote.ts)保留原草稿，只展示结果，不发送。 |
+| 分栏还是标签？ | `/gallery composition/theme` 切换三种宽度，再把窗口拉矮 | [主题列表和预览](../src/tui/panels/theme-layout.ts)回答同一个问题，并排有助比较；放不下先上下排，再只保留选择。不要让一条预览变成另一个要往返的标签。独立的同级内容如多个供应商才用标签。 |
+| 缩小卡片还是减少列数？ | `/gallery composition/cards` 看 Edit 和上下两张卡的位置 | [网格](../src/tui/panels/workbench-grid.ts)先换行，行数也不够时保住当前项，不把全部说明硬塞到第一屏。 |
+
+每个新范例应能回答一个具体取舍，指出容易误会的后果，并有[按键或取景对照](../tests/tui-cases.test.tsx)。只改变外观的状态仍放在 Components，不需要为每个命令另做演示页。
+
+| 读者正在做什么 | 到哪里看，试哪一步 | 复用什么 | 哪个误解最要紧 |
+|---|---|---|---|
+| 修改一个值 | `/settings` 选中 Theme，鼠标移到 Cursor，再点进 Cursor | [设置布局](../src/tui/panels/settings-layout.ts) 组合 [分组标题](../src/tui/components/group-header.ts)、[选项行](../src/tui/components/option-row.ts) 和 [开关](../src/tui/components/toggle-marker.ts) | 悬停不是选中。[说明跟着选中行](../tests/settings-page.test.tsx)，不能因为鼠标路过就换内容、挤走下一行。 |
+| 比较几个来源 | `/providers` 切到另一个来源，浏览模型，再返回 | [供应商页](../src/tui/panels/providers-page.tsx) 复用 [标签命中区与光轨位置](../src/tui/components/tab-row.ts)、[页框和分隔线](../src/tui/components/panel-frame.tsx) | 浏览不是切换当前模型。[紧凑标签也能往返](../tests/providers-panel.test.tsx)，[取消登录回到刚才浏览的位置](../tests/providers-login-return.test.tsx)。 |
+| 从活动中找一项能力 | `/workbench` 浏览 Skills，打开一项，返回原位置 | [活动概览](../src/tui/panels/workbench-insights.ts) 使用 [热力图](../src/tui/components/activity-heatmap.ts) 与 [量条](../src/tui/components/meter-bar.ts)；下方用 [目录网格](../src/tui/panels/workbench-grid.ts) | 统计分区不必套框，能打开的对象才需要一张卡。试点[卡片之间的空白和最后一排的空位](../tests/workbench-grid.test.ts)，不能打开邻项。 |
+| 确认下一步会做什么 | 运行下方审批场景，先看操作对象，再选允许或拒绝 | [审批目的与目标](../src/tui/interactions/approval-view.ts)、[交互卡](../src/tui/interactions/interaction-card.tsx) | 待确认和已执行是两回事。窄屏先保留对象、后果和能读完的动作名。 |
+| 阅读与展开证据 | 在 Timeline 离线场景中点开工具结果 | [时间线](../src/tui/timeline/stage.ts)与[工具卡](../src/tui/timeline/tool-card.ts) | 折叠只改变阅读范围，不改变执行结果。 |
+| 检索、浏览与返回 | 输入斜杠，试用建议列表，再用 `/resume` 浏览会话 | [浮动列表](../src/tui/components/list-frame.tsx)、[分栏](../src/tui/components/split-pane.ts)、[滚动条](../src/tui/components/scroll-thumb.ts) | 预览不打开会话，退回不丢选择。 |
+| 看提示、认出操作 | 在会话浏览器中悬停，再移开指针；对照状态栏和输入框边线 | [悬浮提示](../src/tui/components/hover-tooltip.ts)、[边线](../src/tui/components/rule-row.ts)、[状态栏](../src/tui/status/statusbar.ts) | 提示不是唯一入口。不用动效或鼠标，仍应识别当前目标。 |
+
+**同一处样式只改一个地方。** 设计稿表达方向，实际组件回答现在长什么样，这里解释何时选它。改颜色查[主题与角色配置](COLORS.md)，不要从截图取色。改交互先找共享实现，再改使用它的页面；只有选择依据变了才改这段说明。
+
+- **谁在操作，谁在说话？** [窗口强调色](../src/tui/appearance/colors.ts) 指出交互归属；[角色档案](../src/actors/profiles/) 给出身份色和徽记。切换主题再看同一张角色卡。核对[颜色来源](../tests/color-literals.test.ts)、[可读性](../tests/theme-legibility.test.ts)和[身份取值](../tests/actor-color-source.test.ts)，不在这里另抄一份色值表。
+- **现在按键会影响谁？** 一个焦点对应一组[按键提示](../src/tui/components/key-hints.tsx)。用页框的 `footerParts` 和 `hitFooter` 让可见文字与点击范围一致。鼠标移开后，键盘仍应能从原处继续。
+- **去掉光效还看得懂吗？** [光照](../src/tui/appearance/lighting.ts) 从控件的实际位置计算，不靠另一张坐标表。关掉动效再看标签、活动状态和焦点；不能只凭亮度变化或动画方向判断状态。
+
+#### 同一个场景，两种看法
+
+从[同一份状态目录](../src/commands/gallery.ts)列出地址，再用离线终端查看指定样本。这里指定的是终端大小，不是卡片可用宽度。
+
+```sh
+npm run --silent ui:cases -- gallery --list
+npm run --silent ui:cases -- gallery components/cards/edit --frame 144x34
+npm run --silent ui:cases -- gallery components/cards/edit --frame 38x16 --theme antigravity-light
+```
+
+离线帧默认静态，输出纯文字。它能核对内容、换栏和焦点，不能证明配色或动效正确。省略 `--frame` 在交互终端里查看；`--style` 选择风格，`--theme` 仅选该风格随包的配色，不读写用户主题。例如 `npm run ui:cases -- gallery components/settings/editing --style retro-modern --theme morning --frame 80x24`。
+
+源码构建后，在交互终端运行 `npm run ui:cases -- approval`。选择、取消、改宽度；它只改变样例状态。做文字审查或由模型复现时，直接比较同一场景的首屏：
+
+```sh
+npm run --silent ui:cases -- approval --frame 80x24
+npm run --silent ui:cases -- approval --frame 38x16
+```
+
+[其他离线场景与操作](ADVANCED.md#在终端复现界面场景)。纯文本帧可以检查文字是否完整、动作有没有掉出视口；颜色、字形、动画和鼠标命中要看实际渲染或做交互测试。上表中的产品页面并非都能用离线场景打开。
+
+**新增共享组件时**，把它接入一个可操作的样例；只能随宿主体验时，在[样册检查](../tests/gallery.test.tsx)中列明理由和真实入口。检查追踪组件模块依赖，不能证明视觉正确。另用[状态对照](../tests/gallery-specimens.test.tsx)检查无色状态、用[实景测试](../tests/tui-cases.test.tsx)验证窄屏点击和操作完整性。
+
+参考 [Hermes Desktop 的设计系统](https://github.com/NousResearch/hermes-agent/blob/main/apps/desktop/DESIGN.md#source-of-truth)：让规则指向真实组件，让例外可见。跨界面保留的是动作含义和状态区别。桌面浮层可以借阴影表达高度，终端要用有限的字符格区分前后层；不把像素值、阴影或圆角半径当作跨端约定。
 
 ## 团队协作
 

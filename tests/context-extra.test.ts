@@ -83,6 +83,13 @@ test('手动扬弃运行期间阻止新输入和切换，取消/关闭解除汇�
       assert.equal(app.surfaces.getSnapshot()?.id, jobs?.id);
       assert.deepEqual(switches, ['usage/show', 'team/hide']);
       unsubscribe();
+      await app.submit('/gallery');
+      assert.equal(app.surfaces.getSnapshot()?.kind, 'gallery');
+      await app.submit('/gallery components/context/near-limit');
+      const example = app.surfaces.getSnapshot();
+      assert.ok(example?.kind === 'gallery' && example.address === 'components/context/near-limit');
+      await assert.rejects(app.submit('/gallery extra'), /Context is compacting/);
+      assert.equal(app.surfaces.getSnapshot()?.id, example.id);
       await app.submit('/notices');
       assert.equal(app.surfaces.getSnapshot()?.kind, 'notices');
       for (const command of ['/ensemble', '/skills']) {

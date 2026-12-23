@@ -11,8 +11,35 @@ import type {DemoSceneState, DemoSceneUi} from '../../demo/scene.js';
 import {getInteractionUI} from '../../tools/ui-registry.js';
 import {ownerHeader, type ActorStyles} from '../appearance/actor-style.js';
 import type {NoticeTone} from '../status/notification-line.js';
-import {approvalModel, type ApprovalDecision} from './approval-view.js';
+import {APPROVAL_SETTLE_MS, approvalModel, type ApprovalDecision} from './approval-view.js';
+import type {ShellContext} from '../input/shell-context.js';
 import {initialResponse, interactionState, reduceResponse, type ResponseDraft} from './response-draft.js';
+
+/** Mouse choices in a card and in a floating sheet answer the same pending request. */
+export function selectAnswer(ctx: ShellContext, requestId: string, index: number) {
+  const clicked = ctx.pending.find(item => item.requestId === requestId);
+  if (!clicked) return;
+  ctx.setSelectedRequestId(requestId);
+  ctx.setResponses(prev => {
+    const current = prev[requestId] ?? initialResponse(clicked);
+    return {...prev, [requestId]: clicked.kind === 'permission'
+      ? {...current, selected: index, error: ''}
+      : reduceResponse(clicked, current, {kind: 'select', index})};
+  });
+  ctx.setFocus('question');
+  if (clicked.kind !== 'permission') return;
+  ctx.setApprovalExplicit(true);
+  const option = approvalModel(clicked, ctx.actorNameOf(clicked)).options[index];
+  if (option) ctx.choosePermission(clicked, option.id);
+}
+
+export function moveApproval(ctx: ShellContext, request: Extract<Interaction, {kind: 'permission'}>, delta: number) {
+  if (ctx.response?.noting) return;
+  ctx.setFocus('question');
+  ctx.setApprovalExplicit(true);
+  const count = approvalModel(request, '').options.length;
+  ctx.changeResponse(current => current.noting ? current : {...current, selected: (current.selected + delta + count) % count, error: ''});
+}
 
 type Setter<T> = Dispatch<SetStateAction<T>>;
 export interface AnswerDeps {
@@ -22,6 +49,7 @@ export interface AnswerDeps {
   scene: DemoSceneState;
   request: Interaction | undefined;
   response: ResponseDraft | undefined;
+  approvalReadyAt: {current: number};
   setResponses: Setter<Record<string, ResponseDraft>>;
   setScene: Setter<DemoSceneUi>;
   setFocus: Setter<'input' | 'question' | 'stop' | 'plan'>;
@@ -30,7 +58,7 @@ export interface AnswerDeps {
   setNotice(text: string, tone?: NoticeTone): void;
 }
 
-export function createAnswerActions({store, roles, scenario, scene, request, response, setResponses, setScene, setFocus, setEditingCustom, setDetailOffset, setNotice}: AnswerDeps) {
+export function createAnswerActions({store, roles, scenario, scene, request, response, approvalReadyAt, setResponses, setScene, setFocus, setEditingCustom, setDetailOffset, setNotice}: AnswerDeps) {
   const changeResponse = (update: (current: ResponseDraft) => ResponseDraft) => {
     if (request) setResponses(previous => ({...previous, [request.requestId]: update(previous[request.requestId] ?? initialResponse(request))}));
   };
@@ -63,7 +91,7 @@ export function createAnswerActions({store, roles, scenario, scene, request, res
     setResponses(previous => ({...previous, [item.requestId]: update(previous[item.requestId] ?? initialResponse(item))}));
   /** Sends an approval answer; Deny first opens the inline note and only a second confirmation sends it. */
   const choosePermission = (item: Interaction, decision: ApprovalDecision, note?: string) => {
-    if (item.kind !== 'permission') return;
+    if (item.kind !== 'permission' || Date.now() < approvalReadyAt.current) return;
     if (decision === 'deny' && note === undefined) {
       const at = approvalModel(item, actorNameOf(item)).options.findIndex(option => option.id === 'deny');
       patchResponse(item, current => ({...current, selected: at, noting: true, error: ''}));
@@ -72,7 +100,11 @@ export function createAnswerActions({store, roles, scenario, scene, request, res
     }
     const text = note?.trim();
     const result = store.interactions.respond(answerEnvelope(item, {kind: 'permission', decision, ...(decision === 'deny' && text ? {note: text} : {})}));
-    if (result.ok) { setFocus('input'); setDetailOffset(0); }
+    if (result.ok) {
+      // A click may answer a different visible card without changing the selected request.
+      approvalReadyAt.current = Date.now() + APPROVAL_SETTLE_MS;
+      setFocus('input'); setDetailOffset(0);
+    }
     else patchResponse(item, current => ({...current, error: result.reason}));
   };
   const commitAnswer = () => {

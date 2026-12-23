@@ -9,6 +9,7 @@ import type {ActorContext} from '../src/actors/ensemble.js';
 import {PermissionEngine} from '../src/permissions/engine.js';
 import {projectDataDir} from '../src/config/project-data.js';
 import {Resources} from '../src/resources/manager.js';
+import {readSkillPackage} from '../src/resources/skill-package.js';
 import {SkillUsage, activeDaysSince, dayOf} from '../src/resources/skill-usage.js';
 import {Tools} from '../src/tools/tools.js';
 
@@ -40,9 +41,40 @@ async function setup(now: () => number = () => NOON) {
     await usage.idle();
     return result;
   };
-  return {root, home, cwd, dataDir, usage, tools, read, context, errors, userDir, projectDir,
+  return {root, home, cwd, dataDir, resources, usage, tools, read, context, errors, userDir, projectDir,
     async done() {await rm(root, {recursive: true, force: true});}};
 }
+
+test('Read counts the package revision, never its Markdown attachments, before and after reload', async t => {
+  const f = await setup(); t.after(f.done);
+  const folder = join(f.projectDir, 'bundle'), path = join(folder, 'SKILL.md'), attachment = join(folder, 'references', 'example.md');
+  await mkdir(join(folder, 'references'), {recursive: true});
+  await writeFile(attachment, skillText('example'));
+  await f.resources.reload(); // This was a free-standing skill before SKILL.md appeared.
+  await writeFile(path, skillText('bundle'));
+  const observed: string[] = [];
+  f.resources.onSkillScanned = async (_, pkg) => {observed.push(pkg.revision);};
+  assert.equal((await f.read(attachment)).isError, false);
+  assert.deepEqual(observed, []);
+  const first = await readSkillPackage(path);
+  assert.equal((await f.read(path)).isError, false);
+  assert.deepEqual(observed, [first.revision]);
+  assert.deepEqual(await f.usage.projectDeliveries('bundle', first.revision), ['s']);
+  assert.deepEqual(await f.usage.projectDeliveries('bundle', first.entryRevision), []);
+  await f.resources.reload();
+  await writeFile(attachment, 'New example');
+  observed.length = 0;
+  assert.equal((await f.read(attachment)).isError, false);
+  assert.deepEqual(observed, []);
+  assert.equal((await f.read(path)).isError, false);
+  const second = await readSkillPackage(path);
+  assert.deepEqual(observed, [second.revision]);
+  assert.deepEqual(await f.usage.projectDeliveries('bundle', second.revision), ['s']);
+  const {project} = await f.usage.usage();
+  assert.equal(project.bundle?.count, 1);
+  assert.equal(project.example, undefined);
+  assert.deepEqual(f.errors, []);
+});
 
 test('only a complete delivery from this project qualifies; old revisions without a range remain observations', async () => {
   const f = await setup();

@@ -6,6 +6,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {PassThrough} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
+import {APPROVAL_SETTLE_MS} from '../src/tui/interactions/approval-view.js';
 import {act, type ReactElement} from 'react';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {NoticeBoard, mainAction, type NoticeTone, pendingNotices, persistentNotices, type NoticeInput, type PersistentNotice} from '../src/runtime/notices.js';
@@ -107,6 +108,7 @@ test('a click on a pending notice from another window opens the Director window,
     await f.click(cellOf(f.note(), 'Kalon') + 1, 23);
     await f.flush();
     assert.match(f.screen(), /Awaiting approval/);
+    await delay(APPROVAL_SETTLE_MS + 10);
     await f.key('y');
     const outcome = await Promise.race([ticket.result, delay(1500).then(() => undefined)]);
     assert.ok(outcome?.status === 'answered' && outcome.response.kind === 'permission' && outcome.response.decision === 'allow_once', 'the click focused the card: y allowed it once');
@@ -190,14 +192,16 @@ test('the +N badge opens the Notices page: pending first, keyboard and mouse run
     assert.ok(text.indexOf('Needs you') < text.indexOf('Techne waiting for approval') && text.indexOf('Techne waiting for approval') < text.indexOf('Kept until dismissed'), 'pending first');
     assert.ok(text.indexOf('Second notice') < text.indexOf('First notice'), 'newest first within a kind');
     assert.match(f.lines().find(line => line.includes('Techne waiting'))!, /^ +❯ ▲ Techne waiting for approval/, 'the first row is selected');
-    // Keyboard: down to the second notice, d dismisses it, D dismisses the rest, Esc leaves.
-    await f.key('\x1b[B');
+    await f.key('w');
+    assert.match(f.lines().find(line => line.includes('Techne waiting'))!, /^ +❯/);
+    await f.key('s');
     assert.match(f.lines().find(line => line.includes('Second notice'))!, /❯/);
-    await f.key('d');
+    await f.key('d'); assert.equal(f.board.getSnapshot().length, 2, 'moving right never dismisses a notice');
+    await f.key('x');
     assert.equal(f.board.getSnapshot().length, 1); assert.doesNotMatch(f.screen(), /Second notice/);
-    await f.key('\x1b[A'); await f.key('d');
-    assert.equal(f.board.getSnapshot().length, 1, 'd on a pending notice dismisses nothing');
-    await f.key('D');
+    await f.key('\x1b[A'); await f.key('x');
+    assert.equal(f.board.getSnapshot().length, 1, 'x on a pending notice dismisses nothing');
+    await f.key('X');
     assert.equal(f.board.getSnapshot().length, 0); assert.match(f.screen(), /Techne waiting for approval/);
     await f.key('\x1b');
     assert.equal(f.surfaces.getSnapshot(), null);
@@ -206,6 +210,7 @@ test('the +N badge opens the Notices page: pending first, keyboard and mouse run
     await f.flush();
     await f.key('\r');
     assert.equal(f.surfaces.getSnapshot(), null);
+    await delay(APPROVAL_SETTLE_MS + 10);
     await f.key('y');
     const outcome = await Promise.race([ticket.result, delay(1500).then(() => undefined)]);
     assert.ok(outcome?.status === 'answered', 'Enter jumped to the approval and y allowed it');
@@ -232,8 +237,8 @@ test('Notices page mouse: click runs a part, `×` dismisses, the footer label di
     assert.equal(f.surfaces.getSnapshot(), null); assert.deepEqual(f.submitted, ['/anamnesis']);
     await f.change(() => f.surfaces.openNotices()); await f.flush();
     const footer = f.lines().length - 2;
-    assert.match(f.lines()[footer]!, /D Dismiss all/);
-    await f.click(cellOf(f.lines()[footer]!, 'D Dismiss all') + 1, footer);
+    assert.match(f.lines()[footer]!, /X Dismiss all/);
+    await f.click(cellOf(f.lines()[footer]!, 'X Dismiss all') + 1, footer);
     assert.equal(f.board.getSnapshot().length, 0);
     assert.match(f.screen(), /No notices/);
   } finally {await f.close();}

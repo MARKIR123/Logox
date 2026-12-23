@@ -31,20 +31,28 @@ import {ownerColor, type ActorStyles} from '../appearance/actor-style.js';
 import {faintColor} from '../appearance/colors.js';
 import {palette} from '../appearance/theme.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
-import type {PlaneSide, SideSegment} from '../terminal/terminal-plane.js';
+import {familyPart} from '../appearance/family.js';
+import {scrollerReserveWidth} from '../timeline/scroller-geometry.js';
+import {classicSidebar, sidebarPane, type SidebarDrawing} from './sidebar-shell.js';
+import type {PlanePane, PlaneSide, SideSegment} from '../terminal/terminal-plane.js';
 import {CONTENT_X, DOCK_MIN_COLUMNS, DOUBLE_CLICK_MS, SIDEBAR_MAX, SIDEBAR_MIN, dragWidth, sideLine, sidebarWidth} from './sidebar-frame.js';
-import {HEADER_ROWS, TOGGLE_GUTTER, TOGGLE_ICON, activateTab, buildTabMenu, closeTab, cycleTab, headerTargetAt, initialTabMenu, normalizeTabs, openTab, overlayTabMenu, parseTabId, sameTabs, sameTarget, stepTabMenuKey, stepTabMenuMouse, tabHeader, targetKey, type HeaderTarget, type PlanHint, type SidebarTabId,
+import {HEADER_ROWS, TOGGLE_GUTTER, TOGGLE_ICON, activateTab, adjacentTab, buildTabMenu, closeTab, cycleTab, headerTargetAt, initialTabMenu, normalizeTabs, openTab, overlayTabMenu, parseTabId, sameTabs, sameTarget, stepTabMenuKey, stepTabMenuMouse, tabHeader, targetKey, type HeaderTarget, type PlanHint, type SidebarTabId,
   type SidebarTabsState, type TabMenuState} from './sidebar-tabs.js';
+import {tabNavigation} from '../components/tab-row.js';
 import {FADE_TICK_MS, FadeSet, lerpColor} from './hover-fade.js';
 import {changeDetail, type FileChange} from './changes-model.js';
 import {SCROLL_BAR_COLS} from '../components/scroll-thumb.js';
-import {MARKER, PLAN_EXECUTION, PLAN_WORK_PREFIX, PLAN_ACT_PREFIX, PLAN_PROGRAMME_ID, PLAN_TASK_PREFIX, changesModel, clampView, emptyListView, listOverflows, paintList, planModel, stepListKey, stepListMouse, usageModel, type ListModel, type ListStep, type ListView, type UsageEntry} from './sidebar-pages.js';
+import {MARKER, PLAN_EXECUTION, PLAN_WORK_PREFIX, PLAN_ACT_PREFIX, PLAN_PROGRAMME_ID, PLAN_TASK_PREFIX, changesModel, clampView, emptyListView, listAtTop, listOverflows, paintList, planModel, stepListKey, stepListMouse, usageModel, type ListModel, type ListStep, type ListView, type UsageEntry} from './sidebar-pages.js';
 import {actorDetail} from '../../runtime/team-stage.js';
-import {PLAY_STEP_MS, arrived, buildTeamLayout, currentAct, emptyTeamView, jumpToAct, paintTeam, selectedId, stepPlay, stepTeamKey, stepTeamMouse, teamGeometryFor, teamLabeler, teamWidth, type TeamEffect,
+import {PLAY_STEP_MS, arrived, buildTeamLayout, currentAct, emptyTeamView, jumpToAct, paintTeam, selectedId, stepPlay, stepTeamKey, stepTeamMouse, teamAtTop, teamGeometryFor, teamLabeler, teamWidth, type TeamEffect,
   type TeamLayout, type TeamStep, type TeamView} from './team-sidebar.js';
 import {PULSE_MS} from './team-stage.js';
 
+import {retroSidebar} from '../retro/sidebar.js';
+const sidebarShell = familyPart(classicSidebar, retroSidebar);
+
 export interface TeamSidebarInput {
+  overlayPlane?: boolean | undefined;
   /** The viewed window's colour (`windowAccent` of the current view): what a hovered header control, list row or stage control takes. Default the theme accent. */
   windowColor?: string | undefined;
   board: Pick<PlanBoard, 'peek' | 'forRoot' | 'subscribe' | 'refresh'> & {readonly revision: number} | undefined;
@@ -144,6 +152,13 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     tabMenuRef.current = next; setTabMenuState(next);
   };
   const [edgeHover, setEdgeHover] = useState(false);
+  // The tab bar holds the keyboard (the sidebar's top focus stop): ↑ on the content's first row reaches it, ↓ returns to the content.
+  const [headerFocused, setHeaderFocusedState] = useState(false);
+  const headerFocusedRef = useRef(false);
+  const setHeaderFocused = (next: boolean) => {
+    if (headerFocusedRef.current === next) return;
+    headerFocusedRef.current = next; setHeaderFocusedState(next);
+  };
   // The pointer is over the toggle icon in the top-right gutter (sidebar closed).
   const [toggleHover, setToggleHover] = useState(false);
   const [views, setViews] = useState<Readonly<Record<'plan' | 'changes' | 'usage', ListView>>>({plan: emptyListView, changes: emptyListView, usage: emptyListView});
@@ -163,7 +178,11 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   const [dragging, setDragging] = useState(false);
   const dragRef = useRef(false);
   const dockWidth = sidebarWidth(width, preferred);
-  const overlayWidth = Math.max(Math.min(columns, SIDEBAR_MIN), Math.min(width, SIDEBAR_MAX));
+  const shell = sidebarShell();
+  const available = width - TOGGLE_GUTTER - scrollerReserveWidth(width - TOGGLE_GUTTER, !welcome);
+  const floatable = overlay && input.overlayPlane && shell !== classicSidebar && available >= SIDEBAR_MIN;
+  const overlayWidth = Math.max(Math.min(columns, SIDEBAR_MIN), Math.min(floatable ? available : width, SIDEBAR_MAX));
+  const paneX = useRef<number | undefined>(undefined);
   const panelWidth = overlay ? overlayWidth : dockWidth;
   const dockX = width - dockWidth, overlayX = Math.max(0, width - overlayWidth);
   // Without a docked sidebar the timeline leaves a gutter of `TOGGLE_GUTTER` columns at the right, where the toggle icon sits on row 0 in its own cells (also under an overlay or
@@ -243,6 +262,9 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   }, [boardPlan?.id, boardPlan?.status, wide]);
   // The keyboard cannot stay in a sidebar that is not there.
   useEffect(() => {if (focus === 'plan' && !docked && !overlay) setFocus('input');}, [focus, docked, overlay]);
+  // The tab bar holds the keyboard only while the sidebar owns it: hiding it, closing the overlay or another region's focus returns to the content.
+  const keyboardOwner = overlay || docked && focus === 'plan';
+  useEffect(() => {if (!keyboardOwner) setHeaderFocused(false);}, [keyboardOwner, sessionId]);
 
   // ------------------------------------------------------------------------------------------------------------------------------ interaction
   const applyTeam = (step: TeamStep) => {
@@ -415,7 +437,12 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     }
   };
 
-  const keyboardOwner = overlay || docked && focus === 'plan';
+  /** The content stands at its top (the Team feed's first post, or the page's first row): ↑ from here reaches the tab bar. */
+  const contentAtTop = (layout: TeamLayout | undefined): boolean => {
+    if (layout) return teamAtTop(layout, teamViewRef.current, teamGeometryFor(layout, heightRef.current));
+    const model = pageRef.current;
+    return !model || listAtTop(model, clampView(model, pageView(), bodyHeight()));
+  };
   const handleKey = (typed: string, key: Key): boolean => {
     if (!panelVisible) return false;
     if (key.tab) return false;
@@ -436,6 +463,19 @@ export function useTeamSidebar(input: TeamSidebarInput) {
       setTabs(activateTab(tabsRef.current, tabsRef.current.open[Number(typed) - 1]!)); return true;
     }
     if (typed === 'w' && tabsRef.current.open.length > 1) {setHeaderHover(undefined); setTabs(closeTab(tabsRef.current, tabsRef.current.active)); return true;}
+    const layout = teamActive ? teamLayoutFor() : undefined;
+    // The tab bar is the sidebar's top focus stop (`tabNavigation`): ↑ on the content's first row reaches it, ← → change the tab only while it
+    // holds the keyboard and never wrap, ↓ or Enter return to the content. The bar consumes those keys, so no arrow reaches the blurred composer;
+    // any other key leaves the bar again, so typing, the single keys and Esc keep their meaning.
+    const barFocused = headerFocusedRef.current;
+    const nav = key.escape ? undefined : tabNavigation({upArrow: key.upArrow, downArrow: key.downArrow, leftArrow: key.leftArrow, rightArrow: key.rightArrow, return: key.return}, barFocused, contentAtTop(layout));
+    if (nav === 'tabs') {setHeaderFocused(true); return true;}
+    if (barFocused) {
+      if (nav === 'body') {setHeaderFocused(false); return true;}
+      if (nav === 'prev' || nav === 'next') {setTabs(adjacentTab(tabsRef.current, nav === 'prev' ? -1 : 1)); return true;}
+      if (nav === 'stay') return true;
+      setHeaderFocused(false);
+    }
     if (!teamActive) {
       if (tabsRef.current.active === 'plan' && typed === 'p') {
         if (overlay) setOverlay(false);
@@ -451,10 +491,11 @@ export function useTeamSidebar(input: TeamSidebarInput) {
         if (step.consumed) {applyList(step); return true;}
       }
       if (overlay) return true;
+      // The arrows belong to the sidebar while it has the keyboard: one the page has no use for never edits the blurred composer.
+      if (key.upArrow || key.downArrow || key.leftArrow || key.rightArrow) return true;
       if (typed) setFocus('input');
       return false;
     }
-    const layout = teamLayoutFor();
     if (!layout) return false;
     const mapped = {up: key.upArrow, down: key.downArrow, left: key.leftArrow, right: key.rightArrow, enter: key.return, escape: key.escape,
       pageUp: key.pageUp, pageDown: key.pageDown, home: key.home, end: key.end, programme: typed === 'p', actPrev: typed === '[', actNext: typed === ']', filter: typed === 'f',
@@ -462,6 +503,7 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     const step = stepTeamKey(layout, teamViewRef.current, teamGeometryFor(layout, heightRef.current), mapped, Date.now());
     if (step.consumed) {applyTeam(step); return true;}
     if (overlay) return true;
+    if (key.upArrow || key.downArrow || key.leftArrow || key.rightArrow) return true;
     // A typing key returns the keyboard to the composer and is typed there.
     if (typed) setFocus('input');
     return false;
@@ -488,7 +530,9 @@ export function useTeamSidebar(input: TeamSidebarInput) {
       if (over && event.action === 'press' && event.button === 0 && !busy) {setToggleHover(false); request('show'); return true;}
       return over && event.action !== 'wheel_up' && event.action !== 'wheel_down';
     }
-    const x0 = overlay ? overlayX : dockX;
+    const x0 = overlay ? paneX.current ?? overlayX : dockX;
+    // A press gives the keyboard to the content it lands in, never to the tab bar.
+    if (event.action === 'press') setHeaderFocused(false);
     if (dragRef.current) {
       // The border is held: the sidebar follows the pointer wherever it goes (and the timeline starts no selection); anything but a drag ends it.
       if (event.action === 'drag') {
@@ -592,10 +636,13 @@ export function useTeamSidebar(input: TeamSidebarInput) {
   };
 
   // ------------------------------------------------------------------------------------------------------------------------------ painting
-  const paintCache = useRef<{deps: readonly unknown[]; lines: SideSegment[][]; side?: PlaneSide} | undefined>(undefined);
+  const paintCache = useRef<{deps: readonly unknown[]; lines: SidebarDrawing['lines']; side?: PlaneSide; pane?: PlanePane | undefined} | undefined>(undefined);
   const gutterCache = useRef<{deps: readonly unknown[]; side: PlaneSide} | undefined>(undefined);
   /** The lines of the panel for `height` rows (the timeline's when docked, the screen's as an overlay): the header bar, then the page of the active tab. */
-  const render = (height: number): {readonly lines: readonly (readonly SideSegment[])[]; readonly side?: PlaneSide} | undefined => {
+  const render = (height: number, timeline?: {width: number; height: number}): {readonly lines: SidebarDrawing['lines']; readonly side?: PlaneSide; readonly pane?: PlanePane | undefined} | undefined => {
+    const target = floatable && timeline && timeline.width >= panelWidth && timeline.height > HEADER_ROWS ? timeline : undefined;
+    if (target) height = target.height;
+    paneX.current = undefined;
     fullHeightRef.current = height;
     const bodyRows = Math.max(0, height - HEADER_ROWS);
     heightRef.current = bodyRows;
@@ -619,11 +666,11 @@ export function useTeamSidebar(input: TeamSidebarInput) {
     const layout = teamActive ? teamLayoutFor() : undefined;
     const focused = overlay || focus === 'plan';
     const view = page ? clampView(page, pageView(), bodyRows) : emptyListView;
-    const deps = [tabs, headerHover, tabMenu, planHint?.done, planHint?.total, edgeHover, teamActive ? layout : page, teamActive ? teamView : view, panelWidth, height, focused, themeVersion, dragging, windowColor, fades.signature()];
+    const deps = [shell, target?.width, overlay, graph, selectedPlan, teamView, tabs, headerHover, tabMenu, planHint?.done, planHint?.total, edgeHover, teamActive ? layout : page, teamActive ? teamView : view, panelWidth, height, focused, headerFocused, themeVersion, dragging, windowColor, fades.signature()];
     const paint = (pulseMs?: number): SideSegment[][] => {
       const focusLevel = fades.level('focus');
       const frame = {width: panelWidth, hoveredEdge: edgeHover ? 'handle' as const : undefined, accent: dragging, level: focusLevel, windowColor};
-      const header = tabHeader(tabs, content, headerHover, focused, fades.level, focusLevel, {menuOpen: tabMenu !== undefined, planHint, windowColor});
+      const header = tabHeader(tabs, content, headerHover, focused, fades.level, focusLevel, {menuOpen: tabMenu !== undefined, planHint, windowColor, barFocused: headerFocused});
       const head = [sideLine(frame, header.strip), sideLine(frame, header.rule)];
       if (height <= HEADER_ROWS) return head.slice(0, height);
       let body: SideSegment[][];
@@ -642,13 +689,20 @@ export function useTeamSidebar(input: TeamSidebarInput) {
       }
       return [...head, ...body];
     };
-    if (!paintCache.current || !shallow(paintCache.current.deps, deps)) paintCache.current = {deps, lines: paint()};
-    const lines = paintCache.current.lines;
-    if (!docked) return {lines};
+    const draw = (pulseMs?: number) => shell({tabs, graph, plan: selectedPlan, teamView, view, focused, focusLevel: fades.level('focus'), headerFocused, headerHover, tabMenu},
+      {width: panelWidth, height, overlay, windowColor, classic: paint(pulseMs), layout, page: page && listOverflows(page, bodyRows) ? narrowPage : page});
+    if (!paintCache.current || !shallow(paintCache.current.deps, deps)) {
+      const drawing = draw();
+      const pane = target && sidebarPane(drawing, {overlay, width: panelWidth, height}, target.width);
+      paintCache.current = {deps, lines: drawing.lines, pane};
+    }
+    const {lines, pane} = paintCache.current;
+    paneX.current = pane?.x;
+    if (!docked) return {lines, pane};
     // The pulse of a post that just began: the terminal plane asks for the lines again every animation frame until it has travelled (docked only; the overlay shows the stage at rest).
     const pulse = teamActive && layout ? teamView.pulse : undefined;
     const animate = pulse && layout && Date.now() - pulse.at < PULSE_MS && selectedId(layout, teamView) === pulse.id
-      ? (now: number, motion: boolean) => {const ms = now - pulse.at; return motion && ms >= 0 && ms < PULSE_MS ? {lines: paint(ms), busy: true} : {lines: paintCache.current?.lines ?? lines, busy: false};}
+      ? (now: number, motion: boolean) => {const ms = now - pulse.at; return motion && ms >= 0 && ms < PULSE_MS ? {lines: draw(ms).lines, busy: true} : {lines: paintCache.current?.lines ?? lines, busy: false};}
       : undefined;
     if (animate) return {lines, side: {x: dockX, width: dockWidth, lines, animate}};
     const cached = paintCache.current.side;

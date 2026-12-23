@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {StatusbarPreferences} from '../src/config/statusbar-preferences.js';
 import {PassThrough} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {act} from 'react';
@@ -72,10 +73,26 @@ test('hovering the model shows facts, and clicking it opens /model for the windo
     assert.match(f.lines()[23]!, /claude-opus-5-5.*anthropic.*window 200k.*max out 64k.*click to change/);
     await f.mouse(at, 23, 0, 'M'); await f.mouse(at, 23, 0, 'm');
     assert.deepEqual(f.submitted, ['/model']);
-    const perm = columnOf(f.lines()[22]!, 'Permission auto') + 3;
+    const perm = columnOf(f.lines()[22]!, 'Auto: rarely asks') + 3;
     await f.mouse(perm, 23); assert.match(f.lines()[23]!, /auto — /);
     await f.mouse(perm, 23, 0, 'M'); await f.mouse(perm, 23, 0, 'm');
     assert.deepEqual(f.submitted, ['/model', '/permissions']);
+  } finally {await f.close();}
+});
+
+test('both cells of the whale open the model and the next widget remains aligned', async () => {
+  const statusbar = new StatusbarPreferences('unused');
+  const brand = {...statusbar.getSnapshot(), modelMarks: 'brand' as const};
+  statusbar.getSnapshot = () => brand;
+  const f = await mount({statusbar, getStatus: id => ({...status(id), model: {provider: 'openai', model: 'deepseek-chat'}})});
+  try {
+    const row = f.lines()[22]!;
+    assert.match(row, /🐋 deepseek-chat/);
+    const whale = columnOf(row, '🐋');
+    for (const x of [whale, whale + 1, row.indexOf('Auto: rarely asks') + 1]) {
+      await f.mouse(x, 23, 0, 'M'); await f.mouse(x, 23, 0, 'm');
+    }
+    assert.deepEqual(f.submitted, ['/model', '/model', '/permissions']);
   } finally {await f.close();}
 });
 

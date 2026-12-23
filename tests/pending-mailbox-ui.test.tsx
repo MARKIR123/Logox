@@ -216,7 +216,7 @@ test('the Inbox title lights up when a report arrives in an empty inbox and sett
 
 test('pure layout: the list takes the rule plus up to five lines; the rule stays pinned while the lines scroll', () => {
   const entries = pendingEntries([{id: 'q1', time: 1, ownerId: 'logox', text: 'queued'}], [item('a'), item('b'), item('c'), item('d'), item('e'), item('f')]);
-  const input = {entries, width: 80, currentView: 'logox', roles: cast, hover: null, windowColor: '#88aaff', status: 'x', summaries: new Map<string, string>(), open: new Set<string>()};
+  const input = {entries, width: 80, currentView: 'logox', roles: cast, hover: null, windowColor: '#88aaff', status: 'x', summaries: new Map(), open: new Set<string>()};
   const list = pendingList(input);
   assert.equal(list.edge?.kind, 'edge'); assert.equal(list.lines.length, 6 + 1 + 1, 'six inbox rows, the plain rule and the queued row');
   assert.equal(pendingHeight(list, 30, 20), 6, 'folded: the rule plus five lines');
@@ -234,7 +234,7 @@ test('pure layout: the list takes the rule plus up to five lines; the rule stays
 
 test('a queued row folds like a mailbox row: hover lights the title and shows the mark, a click anywhere on it toggles, open it carries the band; its controls never toggle', () => {
   const entries = pendingEntries([{id: 'q1', time: 1, ownerId: 'logox', text: 'first line of it\nsecond line of it'}], []);
-  const base = {entries, width: 80, currentView: 'logox', roles: cast, hover: null as {id: string; control: 'open' | 'send' | 'edit'} | null, windowColor: '#88aaff', status: 'x', summaries: new Map<string, string>(), open: new Set<string>()};
+  const base = {entries, width: 80, currentView: 'logox', roles: cast, hover: null as {id: string; control: 'open' | 'send' | 'edit'} | null, windowColor: '#88aaff', status: 'x', summaries: new Map(), open: new Set<string>()};
   const text = (line: {segments: readonly {text: string}[]}) => line.segments.map(segment => segment.text).join('');
   const folded = pendingList(base).lines;
   assert.equal(folded.length, 1);

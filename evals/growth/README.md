@@ -13,7 +13,7 @@ node evals/growth/run.mjs check
 这条命令只给初始文件和参考答案打分，不访问模型，也不会写入个人记录。默认不传子命令也执行这项检查。运行下面的回归测试前先用 `npm run build` 生成 CLI 和角色文件。
 
 ```sh
-node --test evals/growth/growth.test.mjs
+node --test evals/growth/growth.test.mjs evals/growth/edition.test.mjs
 ```
 
 测试包括空白答案、部分修复、跨会话留档、版本变化，以及在本机模拟接口上运行 CLI、对照两套环境并复核旧答案。
@@ -42,9 +42,21 @@ node evals/growth/run.mjs live --provider deepseek --model deepseek-chat --tier 
 ```
 
 - `--tier quick` 跑 T04、T09，每组四次会话。`--tier full` 是默认档，跑全部四题，每组六次会话。`--tasks` 可覆盖选题。
-- `--project` 和 `--user` 分别指向项目和用户的 `.logox` 文件夹，可以同时指定。CLI 未选目录时只测 fresh。选定后会在开考前读入 memory 和 skills 中的 Markdown，另测 personal。带入的资料可能发给所选模型。
+- `--project` 和 `--user` 分别指向项目和用户的 `.logox` 文件夹，可以同时指定。CLI 未选目录时只测 fresh。选定后会在开考前读入 memory 中的 Markdown、skills 中的独立 Markdown 和**完整技能包**，另测 personal。`SKILL.md` 连同包内的参考文件、二进制附件和脚本按一个生产修订冻结，保留原字节和相对路径；附件不单列技能，不自动执行。带入的资料可能发给所选模型，请先检查包内文件。
 - `--include-programs` 额外导入 programs 下的 `.js` 文件。每段名称只允许小写英文字母、数字、下划线和短横线。两处的程序都放进临时项目供 Script 调用，同名、点文件、非法扩展名、链接或越界会中止。报告按来源列出资产 ID、名称和 SHA-256。
 - `--reasoning-effort` 设置思考档位。`--seed` 和 `--budget` 用作实验条件标签，参与指纹比对。
+
+## 单独测一个历史技能版本
+
+不必回滚项目。在开发仓库用 `--workspace` 指定 `~/.logox/projects/` 下的项目目录名（含可能的消歧后缀），用 `--edition` 指定 `skill:<范围>:<名称>@<版本号>`。范围为 `built-in`、`user` 或 `project`。可直接使用 Workbench → Versions 显示的 10 位短版本号；只有唯一匹配才会展开为完整 SHA-256 并校验。别拿入口文件摘要代替整包摘要。以下命令只预估，不调用模型：
+
+```sh
+node evals/growth/run.mjs estimate --provider deepseek --model deepseek-chat --tasks t02 --workspace <key> --edition skill:project:<name>@<revision>
+```
+
+确认输出的 `edition` 后再将 `estimate` 换成 `live` 并追加 `--expected-estimate <estimateFingerprint>`。换另一版时重新预估，最后用 `compare` 比较两次运行的 `personal` 目录。每次仍保留 fresh 对照。若题目与技能无关，分数不能说明它解决领域问题的能力。
+
+这个选项只读一份归档，不和 `--user`、`--project`、`--include-programs` 混用。只恢复内容，不还原原目录分类或成员分配：两版都放在临时项目的 `skills/logox/`，显式 `actors:` 仍有效。内容损坏、路径不安全、修订不符或对考场 Director 不可见都会在调用模型前停止。版本选择目前仅在 CLI 提供。
 
 ## 考场隔离
 

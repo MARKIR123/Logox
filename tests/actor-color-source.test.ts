@@ -23,6 +23,8 @@ test('builtin and fallback colors share shipped YAML without changing builtin be
     const config = parseDocument(await readFile(new URL(id + '/config.yaml', shipped), 'utf8'));
     assert.equal(actor.color, config.get('color'), id);
     assert.equal(cast[id].color, config.get('color'), id);
+    assert.equal(actor.symbol, config.get('symbol'), id);
+    assert.equal(cast[id].symbol, actor.symbol, id);
     assert.equal(actor.cardClosed, config.get('card_closed'), id);
     assert.equal(actor.cardOpen, config.get('card_open'), id);
     assert.deepEqual(Object.keys(cast[id]).sort(), ['color', 'name', 'symbol', 'title']);

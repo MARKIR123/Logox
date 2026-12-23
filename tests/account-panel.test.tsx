@@ -35,7 +35,7 @@ test('account widget, keyboard, mouse, editing and back share focus without send
   const until = async (re: RegExp) => waitFor(async () => {await flush(); return screen();}, s => re.test(s), {label: String(re), timeoutMs: 2200});
   const key = async (text: string) => {await act(async () => {input.write(text); await delay(text === '\x1b' ? 48 : 15);}); await flush();};
   const mouse = async (text: string, button = 0, footer = false) => {
-    const at = output.lines.findIndex(l => l.includes(text) && (!footer || l.includes('Permission'))); assert.ok(at >= 0, text + '\n' + screen());
+    const at = output.lines.findIndex(l => l.includes(text) && (!footer || l.includes('rarely asks'))); assert.ok(at >= 0, text + '\n' + screen());
     const line = output.lines[at]!, x = displayWidth(line.slice(0, line.indexOf(text))) + 1;
     const move = '\x1b[<' + button + ';' + x + ';' + (at + 1);
     await key(move + 'M'); if (!button) await key(move + 'm');

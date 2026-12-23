@@ -1,17 +1,19 @@
 import {useEffect, useRef, useState} from 'react';
-import {Box, Text, useCursor, useInput, usePaste} from 'ink';
+import {Box, Text, useInput, usePaste} from 'ink';
 import stringWidth from 'string-width';
+import {familyPart} from '../appearance/family.js';
 import {accentFor} from '../appearance/accent.js';
 import type {RuleLight} from '../appearance/lighting.js';
 import {palette} from '../appearance/theme.js';
 import {TabDividerRule} from '../components/panel-frame.js';
 import {ruleRow} from '../components/rule-row.js';
-import {pointerOnRow} from '../appearance/selection.js';
+import {chosenInk, pointerOnRow} from '../appearance/selection.js';
 import {safeText, clipLine, wrapCells} from '../terminal/text.js';
 import {useAccent, useMouse, usePointer} from '../terminal/mouse.js';
+import {Caret} from '../terminal/caret.js';
 import {toggleColor, toggleMarker} from '../components/toggle-marker.js';
 import {graphemes, insert, erase, move, moveToLineEdge, type Draft} from '../input/editor.js';
-import {tabHeaderRows, type QuestionTab, type RowTarget} from './tab-bar.js';
+import {questionTabNavigation, tabHeaderRows, type QuestionTab, type RowTarget} from './tab-bar.js';
 export type {QuestionTab} from './tab-bar.js';
 
 /** A status badge right-aligned on the option's first row; each segment is drawn in the colour of its tone. */
@@ -74,6 +76,8 @@ export interface QuestionRowsInput {
   readonly text: string;
   readonly cursor: number;
   readonly attached?: string | null;
+  /** Masked parts retain grapheme boundaries for the one-row editor. */
+  readonly displayParts?: readonly string[];
   readonly error?: string;
   readonly bodyOffset?: number;
   readonly canNavigate?: boolean;
@@ -83,6 +87,8 @@ export interface QuestionRowsInput {
   readonly windowColor?: string | undefined;
   /** One tab per question of a multi-question form; the tab bar replaces the title line when there are two or more. */
   readonly tabs?: readonly QuestionTab[] | undefined;
+  /** The tab bar owns the keyboard: its active tab takes the `❯ ` cursor (never shown while the bar is not drawn). */
+  readonly tabFocused?: boolean | undefined;
   /** Pointer column over the tab bar row, for secondary specular hover highlight. */
   readonly hoveredTabX?: number | undefined;
 }
@@ -100,6 +106,10 @@ const badgeColors = {success: () => palette.success, warning: () => palette.warn
 function optionRow(lead: string, text: string, color: string, action: number): QuestionRow {
   return {segments: [{text: lead, color, lead: true}, {text, color}], action};
 }
+/** Where words start: Classic beside its rule, Retro Modern on the column after the `❯`, title and keys included. */
+const textInset = familyPart(1, 2);
+/** What an option means: Classic lights it with its label; Retro Modern lights the label alone. */
+const detailInk = familyPart((label: string) => label, () => palette.muted);
 function badgedRow(option: PanelOption, marker: string, color: string, width: number, action: number): QuestionRow {
   let badge: Segment[] = option.badge!.map(part => ({text: safeText(part.text), color: badgeColors[part.tone]()}));
   const measure = (parts: readonly Segment[]) => parts.reduce((sum, part) => sum + stringWidth(part.text), 0);
@@ -124,37 +134,44 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
   const fullTitle = ` ${title} · Question ${counter} `;
   const compactTitle = ` ${title} ${counter} `;
   const heading = stringWidth(fullTitle) + 2 <= width ? fullTitle : stringWidth(compactTitle) + 2 <= width ? compactTitle : ` ${counter} `;
-  const header: QuestionRow = {segments: ruleRow({width, color: accentFor(input.windowColor), title: heading.trim()}).segments, ...(input.foldAction === false ? {} : {action: 'fold' as const})};
+  const inset = textInset(), head = accentFor(input.windowColor);
+  const header: QuestionRow = {segments: inset > 1 ? [{text: clipLine(' '.repeat(inset) + heading.trim(), width), color: head, bold: true}] : ruleRow({width, color: head, title: heading.trim()}).segments, ...(input.foldAction === false ? {} : {action: 'fold' as const})};
   if (height === 1) return {rows: [row('─'.repeat(width), palette.line)], bodyMaxOffset: 0};
   // A click on the tab bar outside every tab folds the panel, like a click on the title line.
-  const headerRows: QuestionRow[] = input.tabs && input.tabs.length > 1 && height >= 5
-    ? tabHeaderRows(input.tabs, input.position - 1, width, input.windowColor, input.hoveredTabX).map((item, at) => at === 1 && input.foldAction !== false ? {...item, action: 'fold' as const} : item) : [header];
+  const tabs = input.tabs;
+  const tabBarShown = !!tabs && tabs.length > 1 && height >= 5;
+  const inBar = tabBarShown && input.tabFocused;
+  const headerRows: QuestionRow[] = tabBarShown
+    ? tabHeaderRows(tabs, input.position - 1, width, input.windowColor, input.hoveredTabX, input.tabFocused === true).map((item, at) => at === 1 && input.foldAction !== false ? {...item, action: 'fold' as const} : item) : [header];
   const body = [question.question, question.detail, question.link].filter((value): value is string => !!value).flatMap(value => wrapCells(value, Math.max(1, width - 2)));
+  const chosen = chosenInk()(input.windowColor) ?? accentFor(input.windowColor);
   const optionRows = options.map((option, index) => {
-    const active = focus === index;
-    const color = toggleColor(checked.includes(index), active, false, input.windowColor);
+    const active = !inBar && focus === index;
+    const color = toggleColor(checked.includes(index), active, false, chosen);
     const marker = `${active ? '❯' : ' '} ${toggleMarker(checked.includes(index))} `;
     return {
       label: option.badge?.length ? [badgedRow(option, marker, color, width, index)]
         : wrapCells(option.label, Math.max(1, width - 6)).map((line, at) => optionRow(at ? '      ' : marker, clipLine(line, Math.max(1, width - 6)), color, index)),
-      detail: option.description ? wrapCells(option.description, Math.max(1, width - 6)).map(line => optionRow('      ', clipLine(line, Math.max(1, width - 6)), color, index)) : [],
+      detail: option.description ? wrapCells(option.description, Math.max(1, width - 6)).map(line => optionRow('      ', clipLine(line, Math.max(1, width - 6)), detailInk()(color), index)) : [],
     };
   });
-  const hint = input.error || input.hint || `${question.multiSelect ? 'Space Toggle · ' : ''}Enter Submit${input.canNavigate ? ' · ←/→ Question' : ''} · Ctrl+K Fold · Esc ${question.escLabel ?? 'Cancel'}`;
+  // A drawn tab bar moves the question keys there, so the hint names the bar instead of implying ← / → work in the text.
+  const navigate = input.canNavigate ? (tabBarShown ? ' · ↑ Bar · ←/→ Question' : ' · ←/→ Question') : '';
+  const hint = input.error || input.hint || `${question.multiSelect ? 'Space Toggle · ' : ''}Enter Submit${navigate} · Ctrl+K Fold · Esc ${question.escLabel ?? 'Cancel'}`;
   const inputName = question.inputLabel ?? (question.secret ? 'Input' : 'My view');
   const attachment = input.attached ? ` (${safeText(input.attached)})` : '';
   // The input is a one-row, cursor-following viewport. Newlines remain intact in its draft.
-  let prefix = `${focus === options.length ? '❯' : ' '} ${inputName}${attachment}: `;
-  if (stringWidth(prefix) >= width) prefix = `${focus === options.length ? '❯' : ' '} ${inputName}: `;
+  const editing = !inBar && focus === options.length;
+  let prefix = `${editing ? '❯' : ' '} ${inputName}${attachment}: `;
+  if (stringWidth(prefix) >= width) prefix = `${editing ? '❯' : ' '} ${inputName}: `;
   prefix = clipLine(prefix, Math.max(0, width - 1));
-  const originalParts = graphemes(input.text);
-  const displayParts = originalParts.map(part => question.secret ? '•'.repeat(Array.from(part).length) : part.replace(/\n/g, ' '));
+  const displayParts = input.displayParts ?? graphemes(input.text).map(part => question.secret ? '•'.repeat(Array.from(part).length) : part.replace(/\n/g, ' '));
   const cursor = Math.max(0, Math.min(displayParts.length, input.cursor));
   const textBudget = Math.max(0, width - stringWidth(prefix));
   let first = 0;
   while (first < cursor && stringWidth(displayParts.slice(first, cursor).join('')) >= textBudget && textBudget > 0) first++;
   const text = clipLine(displayParts.slice(first).join(''), textBudget);
-  const inputRow = row(prefix + text, focus === options.length ? accentFor(input.windowColor) : palette.fg, 'input');
+  const inputRow = row(prefix + text, editing ? chosen : palette.fg, 'input');
   const targetOption = Math.max(0, Math.min(options.length - 1, focus < options.length ? focus : checked[0] ?? 0));
 
   // Roomy surfaces retain the section rhythm before spending rows on secondary text.
@@ -181,28 +198,20 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
   const bodyMaxOffset = Math.max(0, body.length - bodyCount);
   const bodyOffset = Math.max(0, Math.min(bodyMaxOffset, input.bodyOffset ?? 0));
   const rows: QuestionRow[] = [...headerRows];
-  for (const line of body.slice(bodyOffset, bodyOffset + bodyCount)) rows.push(row(clipLine(' ' + line, width), palette.fg));
+  for (const line of body.slice(bodyOffset, bodyOffset + bodyCount)) rows.push(row(clipLine(' '.repeat(inset) + line, width), palette.fg));
   const blank = () => {if (spacing) rows.push(row('', palette.muted));};
   for (let index = selectedStart(); index < selectedStart() + optionCount; index++) {blank(); rows.push(...optionBlock(index));}
   let caret: {x: number; y: number} | undefined;
   if (hasInput && rows.length < height - 1) {
     blank();
-    if (focus === options.length) caret = {x: Math.min(width - 1, stringWidth(prefix) + stringWidth(displayParts.slice(first, cursor).join(''))), y: Math.max(0, input.y + rows.length)};
+    if (editing) caret = {x: Math.min(width - 1, stringWidth(prefix) + stringWidth(displayParts.slice(first, cursor).join(''))), y: Math.max(0, input.y + rows.length)};
     rows.push(inputRow);
   }
-  if (height >= 4 && rows.length < height - 1) {blank(); rows.push(row(clipLine(hint, width), input.error ? accentFor(input.windowColor) : palette.muted, 'submit'));}
+  if (height >= 4 && rows.length < height - 1) {blank(); rows.push(row(clipLine((inset > 1 ? ' '.repeat(inset) : '') + hint, width), input.error ? accentFor(input.windowColor) : palette.muted, 'submit'));}
   // A caller may offer fewer rows than the minimum editing surface; never exceed it.
   const trimmed = rows.slice(0, height - 1);
   trimmed.push(row('─'.repeat(width), palette.line));
   return {rows: trimmed, ...(caret && caret.y < input.y + trimmed.length - 1 ? {caret} : {}), bodyMaxOffset};
-}
-
-export function AnswerCaret({position}: {position: {x: number; y: number}}): null {
-  const {setCursorPosition} = useCursor();
-  // Ink consumes the requested caret while committing this render, before layout effects.
-  // Register it with the rendered rows rather than leaving the next frame a stale request.
-  setCursorPosition({x: Math.max(0, position.x), y: Math.max(0, position.y)});
-  return null;
 }
 
 interface LocalAnswer {draft: Draft; checked: number[]; focus: number; error: string; bodyOffset: number}
@@ -219,6 +228,8 @@ function initialAnswer(question: PanelQuestion, initial?: QuestionSelection): Lo
 export function QuestionPanel({question, position, total, width, height, y = 0, initialDraft, onAnswer, onDraftChange,
   onCancel, onBack, onForward, collapsed = false, onToggleFold, readClipboard, tabs, onJump, motion = true}: QuestionPanelProps) {
   const [local, setLocal] = useState(() => initialAnswer(question, initialDraft));
+  /** The tab bar owns the keyboard: set by ↑ on the content's first row, cleared by ↓, Enter or any other key. */
+  const [tabFocus, setTabFocus] = useState(false);
   const current = useRef(local); current.current = local;
   const identity = useRef({question, position});
   const clipboardEpoch = useRef(0);
@@ -226,18 +237,21 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
   const options = question.options ?? [];
   const hasInput = !question.hideCustomInput || !options.length;
   const inputIndex = options.length;
+  /** A host that offers two or more tabs navigates between questions through the bar, never with the caret's arrows. */
+  const hasTabs = !!tabs && tabs.length > 1;
   const selection = (state = current.current): QuestionSelection => ({selected: state.checked.map(index => options[index]!.label),
     ...(state.draft.text || !options.length || question.allowEmpty ? {custom: state.draft.text} : {})});
   const change = (state: LocalAnswer) => {current.current = state; setLocal(state); onDraftChange?.(selection(state));};
   useEffect(() => {
     if (identity.current.question !== question || identity.current.position !== position) {
+      // The tab bar keeps the keyboard across its own tabs, as it does in the docked host; only a bar that disappears drops it.
       clipboardEpoch.current++; live.current = true;
       identity.current = {question, position};
       const next = initialAnswer(question, initialDraft); current.current = next; setLocal(next);
     }
   }, [question, position, initialDraft]);
   useEffect(() => () => {live.current = false; clipboardEpoch.current++;}, []);
-  useEffect(() => {if (collapsed) clipboardEpoch.current++;}, [collapsed]);
+  useEffect(() => {if (collapsed) {clipboardEpoch.current++; setTabFocus(false);}}, [collapsed]);
   const invalidate = () => {clipboardEpoch.current++;};
   const submit = () => {
     const value = selection();
@@ -271,8 +285,16 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
       }).catch(() => {if (live.current && epoch === clipboardEpoch.current) change({...current.current, error: 'Clipboard unavailable'});});
       return;
     }
-    if (key.return) {submit(); return;}
     const state = current.current;
+    // The question bar is a focus stop only while it is drawn: ↑ on the first row reaches it, ↓ or Enter returns to the
+    // content, and ← / → change question only there. Any other key leaves it, so typing, Tab, Enter and Esc keep working.
+    const step = tabBar ? questionTabNavigation(key, tabFocus, state.focus === 0) : undefined;
+    if (step === 'tabs') {setTabFocus(true); return;}
+    if (step === 'body') {setTabFocus(false); return;}
+    if (step === 'stay') return;
+    if (step === 'prev' || step === 'next') {navigate(step === 'next'); return;}
+    if (tabFocus) setTabFocus(false);
+    if (key.return) {submit(); return;}
     if (key.tab) {
       if (hasInput && state.focus < options.length) change({...state, focus: inputIndex});
       else if (options.length) focusOption(state.checked[0] ?? 0);
@@ -287,10 +309,13 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
     }
     if (key.leftArrow || key.rightArrow) {
       const forward = !!key.rightArrow;
-      if (state.focus < options.length || (forward ? state.draft.cursor === graphemes(state.draft.text).length : state.draft.cursor === 0)) {
+      // A tabbed form changes question in the bar only, so ← / → stay in the text and never leave a draft mid-edit.
+      // A host without tabs (the login wizard, a single question) keeps its boundary shortcut.
+      if (!hasTabs && (state.focus < options.length || (forward ? state.draft.cursor === graphemes(state.draft.text).length : state.draft.cursor === 0))) {
         navigate(forward); return;
       }
-      change({...state, draft: move(state.draft, forward ? 1 : -1)}); return;
+      if (state.focus === inputIndex) change({...state, draft: move(state.draft, forward ? 1 : -1)});
+      return;
     }
     if (key.home || key.end) {
       change({...state, draft: key.ctrl ? {...state.draft, cursor: key.end ? graphemes(state.draft.text).length : 0} : moveToLineEdge(state.draft, !!key.end, Math.max(1, width - 12))}); return;
@@ -304,7 +329,11 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
   const hoveredTabX = pointer && pointer.y === y + 1 ? pointer.x : undefined;
   const layout = buildQuestionRows({question, position, total, width, height, y, tabs, focus: state.focus, checked: state.checked,
     text: state.draft.text, cursor: state.draft.cursor, attached: !question.multiSelect && state.focus < options.length && state.draft.text ? options[state.focus]?.label ?? null : null,
-    error: state.error, bodyOffset: state.bodyOffset, canNavigate: !!onBack || !!onForward, windowColor: hoverColor, hoveredTabX});
+    error: state.error, bodyOffset: state.bodyOffset, canNavigate: !!onBack || !!onForward, windowColor: hoverColor, hoveredTabX,
+    tabFocused: tabFocus});
+  // The bar is a keyboard stop only while its row is drawn (two or more tabs and enough rows for it).
+  const tabBar = hasTabs && layout.rows.some(line => line.targets !== undefined && line.targets.length > 0);
+  useEffect(() => {if (!tabBar && tabFocus) setTabFocus(false);}, [tabBar, tabFocus]);
   useMouse(event => {
     if (event.x < 0 || event.x >= width || event.y < y || event.y >= y + (collapsed ? 1 : layout.rows.length)) return;
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
@@ -336,6 +365,6 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
         ? line.segments.map((segment, at) => <Text key={at} color={hovered && !segment.lead ? hoverColor : segment.color} bold={!!segment.bold || hovered && !segment.lead}>{segment.text}</Text>)
         : ' '}</Text>
     </Box>;})}
-    {layout.caret && <AnswerCaret position={layout.caret}/>}
+    {layout.caret && <Caret at={layout.caret}/>}
   </Box>;
 }

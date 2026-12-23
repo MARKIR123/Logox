@@ -1,10 +1,11 @@
-import {mkdir, realpath, readFile, readdir, rm, stat, writeFile, rename} from 'node:fs/promises';
+import {lstat, mkdir, realpath, readFile, readdir, rm, stat, writeFile, rename} from 'node:fs/promises';
 import {homedir} from 'node:os';
 import {basename, dirname, join} from 'node:path';
 import {createHash, randomUUID} from 'node:crypto';
 import {parse as parseYaml, stringify as stringifyYaml} from 'yaml';
 import {z} from 'zod';
 import {normalizeForHash} from '../config/project-data.js';
+import type {LearningSource} from '../store/asset-history.js';
 import type {Snapshots} from '../tools/snapshots.js';
 
 export const memoryTypeSchema = z.enum(['user', 'feedback', 'project', 'reference']);
@@ -112,7 +113,8 @@ export interface MemorySnapshot {
   readonly records: readonly MemoryRecord[];
   readonly revisions: ReadonlyMap<string, string>;
 }
-export interface MemoryGuard {readonly snapshot: MemorySnapshot; readonly written: ReadonlySet<string>}
+export interface MemoryGuard {readonly snapshot: MemorySnapshot; readonly written: ReadonlySet<string>; readonly source?: LearningSource | undefined}
+type MemoryHistory = (name: string, before: Buffer | null, after: Buffer | null, source?: LearningSource) => Promise<void>;
 /** A guarded write refused because the record changed since the snapshot (or the actor wrote it itself): the newer version wins. */
 export class MemoryConflictError extends Error {}
 /** What a record file holds after a write whose receipt was lost: exactly that draft, still the snapshot's version, something else, or unknown. */
@@ -126,7 +128,8 @@ export class MemoryStore {
   readonly projectDir: string;
   readonly userDir: string;
 
-  constructor(projectDir: string, userDir: string = homedir(), private readonly locks?: Pick<Snapshots, 'withLock'>) {
+  constructor(projectDir: string, userDir: string = homedir(), private readonly locks?: Pick<Snapshots, 'withLock'>,
+    private readonly history?: MemoryHistory) {
     this.projectDir = projectDir;
     this.userDir = userDir;
   }
@@ -180,19 +183,65 @@ export class MemoryStore {
   }
 
   /** Commit only against the version used to compose the request. Missing is not the same as unreadable. */
-  private async commit(path: string, guard: MemoryGuard | undefined, change: () => Promise<void>): Promise<void> {
+  private async commit(path: string, guard: MemoryGuard | undefined, change: () => Promise<void>, after: Buffer | null): Promise<void> {
     if (!guard) return change();
     const canonical = join(await realpath(dirname(path)), basename(path));
     if (guard.written.has(normalizeForHash(path)) || guard.written.has(normalizeForHash(canonical))) throw new MemoryConflictError('Already written');
     const checked = async () => {
-      const current = await readFile(path).then(revision, error => {
+      const current = await readFile(path).catch(error => {
         if (error.code !== 'ENOENT') throw error;
         return undefined;
       });
-      if (current !== guard.snapshot.revisions.get(path)) throw new MemoryConflictError('Memory changed');
+      if ((current && revision(current)) !== guard.snapshot.revisions.get(path)) throw new MemoryConflictError('Memory changed');
+      const project = dirname(path) === this.dirFor('project') && normalizeForHash(this.dirFor('project')) !== normalizeForHash(this.dirFor('user'));
+      if (project) await this.checkProjectPath(path, Boolean(current));
       await change();
+      if (project && guard.source) await this.history?.(basename(path, '.md'), current ?? null, after, guard.source);
     };
     return this.locks ? this.locks.withLock(canonical, checked) : checked();
+  }
+
+  private async checkProjectPath(path: string, existing: boolean): Promise<void> {
+    const dir = this.dirFor('project');
+    if (!(await lstat(dirname(dir))).isDirectory() || !(await lstat(dir)).isDirectory() ||
+        normalizeForHash(await realpath(dir)) === normalizeForHash(await realpath(this.dirFor('user')).catch(() => this.dirFor('user')))) {
+      throw new MemoryConflictError('Unsafe project memory folder');
+    }
+    if (existing) {
+      const info = await lstat(path);
+      if (!info.isFile() || info.nlink !== 1) throw new MemoryConflictError('Unsafe memory file');
+    }
+  }
+
+  /** Restore only an existing project record, verbatim. A preview path is a comparison, never a write target. */
+  async restore(expected: {scope: 'project'; name: string; path: string; revision: string}, previous: Buffer): Promise<void> {
+    const {name} = expected;
+    if (expected.scope !== 'project' || !memoryNameSchema.safeParse(name).success || name === 'memory') throw new Error('Invalid project memory');
+    const path = join(this.dirFor('project'), name + '.md');
+    if (expected.path !== path) throw new MemoryConflictError('Memory moved');
+    const validate = (bytes: Buffer) => {
+      if (bytes.length > 65536) throw new Error('Oversized memory record');
+      const raw = new TextDecoder('utf8', {fatal: true}).decode(bytes);
+      const parsed = parseMemoryFile(raw);
+      const header = /^---\r?\n([\s\S]*?)\r?\n---/.exec(raw.trim());
+      const fields = header && parseYaml(header[1]!, {maxAliasCount: 0});
+      if (!parsed || fields?.name !== name || parsed.type === 'user' || (fields.scope !== undefined && fields.scope !== 'project') || raw.includes('\0')) {
+        throw new Error('Invalid project memory content');
+      }
+      validRecord({...parsed, name}, 'project');
+    };
+    validate(previous);
+    const checked = async () => {
+      await this.checkProjectPath(path, true);
+      const current = await readFile(path);
+      if (revision(current) !== expected.revision) throw new MemoryConflictError('Memory changed since preview');
+      validate(current);
+      await this.atomicWrite(path, previous);
+      await this.history?.(name, current, previous);
+    };
+    if (this.locks) await this.locks.withLock(await realpath(path), checked);
+    else await checked();
+    await this.rebuildIndex('project').catch(() => {}); // The authoritative file was already restored.
   }
 
   /** Validates the record, then writes its file and the derived index. Throws on an invalid record. */
@@ -231,7 +280,7 @@ export class MemoryStore {
     const targetFile = join(this.dirFor(scope), `${name}.md`);
     try {
       if (!(await stat(targetFile)).isFile()) return false;
-      await this.commit(targetFile, guard, () => rm(targetFile, {force: true}));
+      await this.commit(targetFile, guard, () => rm(targetFile), null);
     } catch (error) {
       if (error instanceof MemoryConflictError) throw error;
       return false;
@@ -282,12 +331,12 @@ export class MemoryStore {
     await this.atomicWrite(this.indexPathFor(scope), lines.length > 0 ? `${lines.join('\n')}\n` : '');
   }
 
-  private async atomicWrite(path: string, content: string, guard?: MemoryGuard): Promise<void> {
+  private async atomicWrite(path: string, content: string | Buffer, guard?: MemoryGuard): Promise<void> {
     await mkdir(dirname(path), {recursive: true});
     const temp = `${path}.${randomUUID()}.tmp`;
     try {
       await writeFile(temp, content, 'utf8');
-      await this.commit(path, guard, () => rename(temp, path));
+      await this.commit(path, guard, () => rename(temp, path), guard ? Buffer.from(content) : null);
     } finally {
       await rm(temp, {force: true}).catch(() => {});
     }

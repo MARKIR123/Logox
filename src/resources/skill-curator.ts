@@ -2,7 +2,8 @@
  * The skill curator: skills nobody uses for a long time are moved out of the way instead of crowding the prompt, and are never deleted.
  * Idle time counts active days (days with a session, `SkillUsage.recordDay`), not calendar days: after `STALE_ACTIVE_DAYS` without a use a
  * skill is stale (shown as such in `/skills` only), after `ARCHIVE_ACTIVE_DAYS` it moves to `<skill root>/.archive/<same relative path>`.
- * A skill that was never used starts its clock the day it is first seen; pinned and package-owned skills are exempt.
+ * A skill that was never used starts its clock the day it is first seen; pinned, package-owned and command-bound skills are exempt from
+ * automatic archiving (never from the person's own retirement or restore).
  */
 import {relative, isAbsolute} from 'node:path';
 import type {Resources, SkillResource} from './manager.js';
@@ -77,14 +78,19 @@ export class SkillCurator {
     const scopeOf = (path: string): SkillScope | undefined => inside(roots.user, path) ? 'user' : inside(roots.project, path) ? 'project' : undefined;
     const seen: Record<SkillScope, string[]> = {user: [], project: []};
     const toArchive: {skill: SkillResource; scope: SkillScope; root: string}[] = [], stale: string[] = [];
-    for (const skill of resources.snapshot().skills) {
+    // A live command names its skill (`skill:` in `.logox/commands/`) and resolves it by name, so archiving the skill would silently drop
+    // the command from help and completion. The binding guards automatic archiving only: the idle clock runs on, and the person's
+    // explicit retirement or restore is untouched.
+    const snapshot = resources.snapshot();
+    const bound = new Set(snapshot.commands.flatMap(command => command.skill ? [command.skill] : []));
+    for (const skill of snapshot.skills) {
       const scope = scopeOf(skill.path);
       if (!scope || skill.pinned) continue;
       const entry = stored[scope][skill.name];
       const since = later(entry?.lastUsedDay, stored.seen[scope][skill.name]);
       if (since === undefined) {seen[scope].push(skill.name); continue;}
       const idle = activeDaysSince(stored.activeDays, since);
-      if (idle >= ARCHIVE_ACTIVE_DAYS) toArchive.push({skill, scope, root: roots[scope]});
+      if (idle >= ARCHIVE_ACTIVE_DAYS && !bound.has(skill.name)) toArchive.push({skill, scope, root: roots[scope]});
       else if (idle >= STALE_ACTIVE_DAYS) stale.push(skill.name);
     }
     for (const scope of ['user', 'project'] as const) {

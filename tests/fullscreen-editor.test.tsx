@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {act, useState} from 'react';
-import {useCursor, useWindowSize} from 'ink';
+import {useWindowSize} from 'ink';
 import stringWidth from 'string-width';
 import {FullscreenEditor, fullscreenEditorLayout} from '../src/tui/input/fullscreen-editor.js';
 import type {Draft} from '../src/tui/input/editor.js';
@@ -30,8 +30,7 @@ async function editorFixture(initial: Draft = {text: '', cursor: 0}, columns = 6
     const [value, setValue] = useState(initial);
     const [scrollOffset, setScrollOffset] = useState<number | null>(null);
     const size = useWindowSize();
-    const {setCursorPosition} = useCursor();
-    return <FullscreenEditor draft={value} width={size.columns - 1} height={size.rows} onCursor={setCursorPosition}
+    return <FullscreenEditor draft={value} width={size.columns - 1} height={size.rows}
       scrollOffset={scrollOffset} onScroll={setScrollOffset}
       onEdit={update => setValue(current => {draft = update(current); return draft;})}
       onCollapse={() => {collapsed++;}} onSubmit={() => {submitted.push(draft);}}

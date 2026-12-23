@@ -4,9 +4,8 @@ import {isOpen} from '../../runtime/activity-status.js';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {isDirector} from '../../runtime/director-id.js';
 import type {RuntimeSnapshot} from '../../runtime/contracts.js';
-import type {ActorStyles} from '../appearance/actor-style.js';
 import type {ShellJobView} from '../../app/shell-jobs.js';
-import {computeActivePills, FAILED_PILL_MS} from './actor-pills.js';
+import {attentionFacts, FAILED_PILL_MS} from './pill-facts.js';
 import {useFooterClock} from './use-footer-clock.js';
 
 /** What the jobs pill and its hover detail need of the session's background Shell jobs (the views come from `src/app/shell-jobs.ts`). */
@@ -30,7 +29,7 @@ export function useShellJobs(source: ShellJobsSource | undefined) {
   return {jobs, running: running.length, pill: running.length ? {count: running.length, oldestMs: Math.max(0, now - oldest)} : undefined};
 }
 
-export function useActivePills({snapshot, sessionId, roles, width, themeVersion, jobs}: {snapshot: RuntimeSnapshot; sessionId: string; roles: ActorStyles; width: number; themeVersion: number; jobs?: {readonly count: number; readonly oldestMs: number} | undefined}) {
+export function useAttentionFacts(snapshot: RuntimeSnapshot, sessionId: string) {
   const activeOwners = useMemo(() => {
     const live = snapshot.activities.filter(a => a.sessionId === sessionId && isOpen(a.status) && a.ownerId && !isDirector(a.ownerId) && a.kind !== 'anamnesis');
     return new Set(live.map(a => a.ownerId));
@@ -49,7 +48,7 @@ export function useActivePills({snapshot, sessionId, roles, width, themeVersion,
     if (!live.length) return;
     const timer = setTimeout(() => setPillTick(value => value + 1), Math.min(...live) + FAILED_PILL_MS - Date.now() + 20);
     return () => clearTimeout(timer);
-  }, [failedSince, pillTick]);
+  }, [failedSince, snapshot.activities, pillTick]);
   const {askingOwners, askingCount} = useMemo(() => {
     const owners = new Map<string, 'question' | 'permission'>();
     const counts = new Map<string, number>();
@@ -74,14 +73,7 @@ export function useActivePills({snapshot, sessionId, roles, width, themeVersion,
     activationOrderRef.current = current;
   }, [activeOwners]);
 
-  const activePills = useMemo(() => computeActivePills(
-    snapshot.activities,
-    sessionId,
-    roles,
-    0,
-    width,
-    activationOrderRef.current,
-    {asking: askingOwners, askingCount, failedSince, maxWidth: Math.max(0, width - Math.min(width, 14)), ...(jobs ? {jobs} : {})}
-  ), [themeVersion, snapshot.activities, sessionId, roles, width, askingOwners, askingCount, failedSince, pillTick, jobs?.count, jobs ? Math.floor(jobs.oldestMs / 1000) : 0]);
-  return {activePills};
+  return useMemo(() => attentionFacts(snapshot.activities, sessionId, activationOrderRef.current,
+    {asking: askingOwners, askingCount, failedSince}, Date.now()),
+  [snapshot.activities, sessionId, askingOwners, askingCount, failedSince, pillTick]);
 }

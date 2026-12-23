@@ -13,7 +13,11 @@ import type {CommandContextDeps} from './command-context.js';
 import {skillScope} from './ensemble-model.js';
 import {rate} from './workbench-format.js';
 
+import type {Edition} from '../store/asset-history.js';
+export type {Edition};
+
 export interface WorkbenchProviders {
+  history?: (assetId: string) => Promise<readonly Edition[]>;
   telemetry?: (window: TelemetryWindowV1, skills?: readonly WorkbenchSkill[],
     onRefresh?: (pending: Promise<TelemetrySummaryV1 | undefined>) => void) => Promise<TelemetrySummaryV1 | undefined>;
   evalReports?: () => Promise<readonly EvalReportSummaryV1[]>;
@@ -56,6 +60,8 @@ export interface WorkbenchSkill extends Asset {
   readonly scope: SkillTelemetryV1['scope'];
   readonly revision?: string;
   readonly visibleActors: readonly string[];
+  /** Whose skill it is: the first member its file or folder names. Others may be allowed to use it. */
+  readonly owner?: string;
   readonly pinned?: boolean;
   readonly stale?: boolean;
   readonly triggerScope?: string;
@@ -206,6 +212,7 @@ export async function workbenchSnapshot(deps: Inputs, scan = listPrograms): Prom
         visible.set(assetId, ids);
         localSkills.set(assetId, {assetId, name: skill.name, scope, visibleActors: ids, description: skill.description,
           current: true, public: skill.public === true, category: skill.category ?? 'core',
+          ...(!skill.public && skill.actors?.[0] ? {owner: skill.actors[0]} : {}),
           ...(skill.learnedBy ? {learnedBy: skill.learnedBy} : {}), ...(skill.learnedAt ? {learnedAt: skill.learnedAt} : {}),
           ...(skill.revision ? {revision: skill.revision} : {}),
           ...(skill.pinned ? {pinned: true} : {}), ...(stale ? {stale: stale.has(skill.name)} : {})});

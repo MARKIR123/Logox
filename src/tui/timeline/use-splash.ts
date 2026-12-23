@@ -9,12 +9,12 @@ import type {ActorStyles} from '../appearance/actor-style.js';
 import {splashLines, taglineFor} from '../appearance/emblem.js';
 import {stepSplashLight, TAB_GLIDE_MS, TAB_GLIDE_TICK_MS, type SplashLightState} from '../appearance/lighting.js';
 import {palette} from '../appearance/theme.js';
-import {safeText} from '../terminal/text.js';
+import {startModel, startSurface, type StartShell, type StartRecent} from './start-shell.js';
 
 /** The package version for the splash; resolves both from dist/src/tui/timeline/ (4 levels) and dist/bundle/ (2 levels). */
 const APP_VERSION = (() => {
   const req = createRequire(import.meta.url);
-  for (const rel of ['../../../../package.json', '../../package.json']) {
+  for (const rel of ['../../../../package.json', '../../package.json', '../../../package.json']) {
     try {
       const version = (req(rel) as {version?: string}).version;
       if (typeof version === 'string') return version;
@@ -42,16 +42,25 @@ export function useSplash({welcome, width, timelineHeight, roles, themeVersion, 
   return useMemo(() => {
     // `Start page` off keeps the plain welcome text.
     if (!active || !welcome) return undefined;
-    const raw = safeText(welcome.text).replace(/\t/g, '  ');
-    const splitAt = raw.indexOf('\n\n');
-    const info = (splitAt >= 0 ? raw.slice(0, splitAt) : raw).split('\n');
-    const details = splitAt >= 0 ? raw.slice(splitAt + 2).split('\n') : undefined;
+    const {title, info, details, version} = startModel(welcome, APP_VERSION);
     const light = lightX !== undefined && lightY !== undefined && lightIntensity !== undefined
       ? {x: lightX, y: lightY, intensity: lightIntensity}
       : undefined;
-    return splashLines({width, height: timelineHeight, title: welcome.systemTitle, info, ...(details ? {details} : {}), version: APP_VERSION,
+    return splashLines({width, height: timelineHeight, title, info, ...(details ? {details} : {}), version,
       emblem: uiSettings().emblem, tagline: taglineFor(uiSettings().tagline),
       colors: {blue: roles.logox?.color ?? palette.accent, bone: palette.fg, title: palette.accent, muted: palette.muted, line: palette.line},
       ...(light ? {light} : {})});
   }, [active, welcome, width, timelineHeight, roles, themeVersion, lightX, lightY, lightIntensity]);
+}
+
+/** A plane-owned start page. Inactive means a still, not a missing page. */
+export function useStartSurface({welcome, width, timelineHeight, themeVersion, pointer = null, motion = true, shell, recent, pick, active}:
+  Omit<Parameters<typeof useSplash>[0], 'roles'> & {
+    roles?: ActorStyles; shell: StartShell | undefined; recent?: readonly StartRecent[] | undefined; pick?: string | null | undefined; active: boolean;
+  }) {
+  const enabled = !!shell && !!welcome && uiSettings().startPage;
+  const model = useMemo(() => enabled && welcome ? startModel(welcome, APP_VERSION, recent) : undefined, [enabled, welcome, recent]);
+  return useMemo(() => model && shell ? startSurface(shell, model, {
+    width, height: timelineHeight, pointer, now: Date.now(), motion, pick,
+  }, active) : undefined, [model, shell, width, timelineHeight, themeVersion, pointer, motion, pick, active]);
 }

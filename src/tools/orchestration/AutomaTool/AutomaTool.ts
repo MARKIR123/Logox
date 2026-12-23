@@ -1,4 +1,6 @@
 import {defineTool} from '../../metadata.js';
+import {inside, ownsPath} from '../../ownership.js';
+import {SHELL_CHANGED_SHOWN} from '../../ShellTool/prompt.js';
 import {createHash, randomUUID} from 'node:crypto';
 import {appendFile, mkdir, readFile} from 'node:fs/promises';
 import {dirname, relative} from 'node:path';
@@ -28,7 +30,7 @@ import {maxProgramPins, programName} from '../../../store/program-usage.js';
 import {grantTools, titleFrom, type JobGrant, type PlannedJob} from './grant.js';
 import {AUTOMA_RETAINED_INPUT_LIMIT, type IdleWorker, type WorkerShelf} from './workers.js';
 import {Semaphore} from '../../../kernel/semaphore.js';
-import {finishSchema, parseFinish, type FinishArgs} from './finish.js';
+import {finishSchema, parseFinish, preview, type FinishArgs} from './finish.js';
 import {WORKER_ROUTES, type AutomaModelChoice, type AutomaRoute} from './preset.js';
 import {AUTOMA_DESCRIPTION, AUTOMA_FINISH_ACCEPTED, AUTOMA_FINISH_ALONE, AUTOMA_FINISH_REFUSED_SUMMARY, AUTOMA_NO_TOOL_REMINDER, AUTOMA_STALLED_SUMMARY, FINISH_DESCRIPTION, FINISH_TOOL_NAME, FORK_PLAIN_END_NOTE, forkCacheNote, queuedForksLine, queuedJobsLine} from './prompt.js';
 import {forkOpening, type ForkBase} from './fork.js';
@@ -47,12 +49,11 @@ const automaJobSchema = z.strictObject({
   brief: z.string().trim().min(1).describe('Self-contained task and expected result; only the next step when continuing'),
   title: z.string().trim().min(1).max(80).optional().describe('Short label for the stage; omit to use the start of the brief'),
   name: z.string().trim().min(1).max(64).optional().describe('Unique lowercase kebab-case handle, at most 24 characters'),
-  scope: z.enum(AUTOMA_SCOPES),
+  scope: z.enum(AUTOMA_SCOPES).optional().describe('Uncertainty: exact steps, bounded goal (default), or open investigation'),
   acceptance: z.array(z.string().min(1).max(300)).min(1).max(8).optional().describe('Checks that define done'),
   writes: z.array(z.string().min(1)).min(1).max(64).optional().describe('Workspace paths or globs the job may edit'),
   pins: z.array(z.strictObject({name: z.string().max(160).regex(programName), revision: z.string().regex(/^[a-f0-9]{64}$/)}))
     .min(1).max(maxProgramPins).optional().describe('Use the trial Script’s use.pins() to restrict program loads. Continues inherit pins.'),
-  keep: z.boolean().optional().describe('No longer needed and ignored: every finished worker can be continued'),
   continue: z.string().min(1).optional().describe('Finished worker id from this task'),
   vision: z.boolean().optional().describe('True when the job needs to inspect images'),
   after: z.array(z.string().min(1).max(80)).min(1).max(8).optional().describe('Prerequisite jobs by id, #n position or exact title'),
@@ -72,7 +73,7 @@ export const automaArgs = z.strictObject({
   wait: z.array(z.string().min(1)).min(1).max(64).optional().describe('Alone: wait for background jobs; already delivered jobs return only their status'),
   compact: z.boolean().optional().describe('For batches you verify separately: shorten done reports, keeping summaries, unchecked items and measured changes. Errors stay full.'),
   results: z.array(z.string().trim().min(1)).min(1).max(32).optional().describe('Alone: latest full reports by retained worker id or name, without running again. Read before continuing or releasing.'),
-  continueAct: z.boolean().optional().describe('Rare, Director only: true when this first dispatch of a new round is the same piece of work as the last act on the team stage (a follow-up fix, the next step the user asked for in discussion): the act reopens instead of a new one starting. Ignored mid-act and for other callers'),
+  continueAct: z.boolean().optional().describe('Director only: this round’s first dispatch is the same piece of work as the last act'),
 });
 
 export type AutomaArgs = z.infer<typeof automaArgs>;
@@ -91,7 +92,7 @@ function cleanList(value: unknown, keep?: RegExp): unknown {
 
 /**
  * Forgiving front door for what models naturally write: `tasks` or bare strings for `jobs`, `task` for `brief`, `files` for `writes`,
- * a missing title, a missing or unknown `scope` (read as `bounded`, with a note) and the placeholders ("n/a", "none", "new", "default") they
+ * a missing title, an optional `scope` (only warn on unknown values) and the placeholders ("n/a", "none", "new", "default") they
  * put in optional fields. Retired fields (`read`, `commands`, `output`, `preset`) and unknown ones are dropped; each drop is reported
  * through `notes`. Real values pass through untouched.
  */
@@ -108,7 +109,6 @@ export function normalizeAutomaInput(input: unknown, notes: string[] = []): unkn
     if (value === undefined || key === 'output' || empty(value) || (Array.isArray(value) && value.every(empty))) return;
     dropped.add(key);
   };
-  let scopeMissing = false;
   const scopeInvalid = new Set<string>();
   if (Array.isArray(raw.jobs)) {
     raw.jobs = raw.jobs.map(item => {
@@ -127,22 +127,18 @@ export function normalizeAutomaInput(input: unknown, notes: string[] = []): unkn
       const scope = typeof job.scope === 'string' ? job.scope.trim().toLowerCase() : undefined;
       if (scope && (AUTOMA_SCOPES as readonly string[]).includes(scope)) job.scope = scope;
       else {
-        if (scope && !PLACEHOLDER.test(scope)) scopeInvalid.add(scope); else scopeMissing = true;
+        if (scope && !PLACEHOLDER.test(scope)) scopeInvalid.add(scope);
         job.scope = 'bounded';
       }
       const acceptance = cleanList(job.acceptance);
       job.acceptance = Array.isArray(acceptance) ? acceptance.map(check => (check as string).trim()) : undefined;
-      // Old names stay accepted: files -> writes, persistence -> keep, instance -> continue.
+      // Old names stay accepted: files -> writes, instance -> continue.
       if (job.writes === undefined && job.files !== undefined) job.writes = job.files;
       delete job.files;
       job.writes = cleanList(job.writes, /^[./]$/);
-      if (job.keep === undefined && job.persistence !== undefined) job.keep = job.persistence;
       if (job.continue === undefined && job.instance !== undefined) job.continue = job.instance;
-      delete job.persistence; delete job.instance;
-      if (job.keep === 'true' || job.keep === 'false') job.keep = job.keep === 'true';
-      if (typeof job.keep !== 'boolean') delete job.keep;
+      delete job.instance;
       if (typeof job.continue !== 'string' || PLACEHOLDER.test(job.continue.trim())) delete job.continue; else job.continue = job.continue.trim();
-      if (job.keep === false && !job.continue) delete job.keep;
       if (job.vision === 'true' || job.vision === 'false') job.vision = job.vision === 'true';
       if (job.vision !== true) delete job.vision;
       if (job.fork === 'true' || job.fork === 'false') job.fork = job.fork === 'true';
@@ -187,7 +183,6 @@ export function normalizeAutomaInput(input: unknown, notes: string[] = []): unkn
   for (const key of Object.keys(raw)) {
     if (!TOP_KEYS.has(key)) {drop(key, raw[key]); delete raw[key];}
   }
-  if (scopeMissing) notes.push('scope was missing; treated as bounded.');
   if (scopeInvalid.size) notes.push(`scope ${[...scopeInvalid].map(value => `"${value}"`).join(', ')} is not exact, bounded or open; treated as bounded.`);
   if (dropped.has('preset')) {dropped.delete('preset'); notes.push('`preset` is retired and was ignored: the runtime picks the worker style; workers can run commands under your permission rules.');}
   if (dropped.has('commands')) {dropped.delete('commands'); notes.push('`commands` was ignored: workers run commands without a grant, judged by the same permission rules as yours.');}
@@ -200,18 +195,9 @@ export function normalizeAutomaInput(input: unknown, notes: string[] = []): unkn
 /** Characters of a plain reply kept as the job's summary. */
 const PLAIN_RESULT_CHARS = 2000;
 
-export const AUTOMA_SYSTEM_PROMPT = `You are an Automa worker in LOGOX: a stateless worker that one member of the ensemble dispatched for one job. You have no personality and nobody to talk to. The brief, the project rules and the shared context are everything you know; the result you hand back is the only thing your dispatcher reads.
+export const AUTOMA_SYSTEM_PROMPT = `You are an Automa worker in Logox. Follow the brief, project rules and grant. Your dispatcher's permissions apply; report refusals, never work around them. Use judgment within the goal. Leave unrelated issues untouched.
 
-Do exactly what the brief asks. You may read anything your dispatcher can read and run commands; you may write only the paths your grant lists, plus your scratchpad. Every call is judged by your dispatcher's permission rules: when one is refused, report it, do not look for a way around it.
-
-How to work:
-- Start doing, not planning. Read what the brief points at, then act.
-- Verify by running things when you can. Report only what you saw or did; never claim a check you did not run.
-- When the brief leaves something open, decide within its scope and say what you decided. When a missing fact blocks you, stop and ask through Finish with status "blocked".
-- Something that matters but lies outside your brief: leave it and name it under notVerified.
-- Run the acceptance checks the brief lists, if any, before you finish.
-
-End with your result: call Finish once (status, summary, evidence, notVerified; "blocked" with the one question you need answered), or reply in plain text, which ends the job as done with that text as your summary. Until then every turn calls a tool: a reply without one is your result.`;
+Act directly and run the acceptance checks. Report only what you observed. Your dispatcher sees the result, not the transcript. Finish with a concise answer and decisive evidence; flag material gaps, not routine exclusions. Call Finish alone (blocked with a question if necessary) or give a plain reply to end as done. Until then, call a tool each turn.`;
 
 /** The part of a worker's definition that comes from the project: the contract and the rules, as they are now. Stored with a worker, compared when it is continued. */
 export function workerPromptHash(rules: string): string {
@@ -246,7 +232,6 @@ export {AUTOMA_RETAINED_INPUT_LIMIT};
 const LARGE_CONTEXT_NOTE = "this worker's context is large; a fresh job with a short brief is cheaper.";
 const CALLS_SHOWN_PER_JOB = 20;
 const DIFF_COUNT_LIMIT = 512 * 1024;
-export const TRUST_LINE = 'Trust: The runtime measures Changed and Ran. Act on cited evidence. Read the spans you must Edit or the evidence behind conflicting claims.';
 /** The heading of the section that carries the results of the jobs a job follows. */
 const PRIOR_RESULTS_HEADING = 'Results of the jobs this one follows:';
 
@@ -354,7 +339,7 @@ function took(ms: number): string {
 function changeLine(files: ReadonlyMap<string, {before: Buffer | null; after: Buffer}>, root: string): string {
   const parts: string[] = [];
   for (const [path, {before, after}] of files) {
-    if (before && before.equals(after)) continue;
+    if (!inside(root, path) || before?.equals(after)) continue;
     const name = relative(root, path).replaceAll('\\', '/') || path;
     if ((before?.length ?? 0) > DIFF_COUNT_LIMIT || after.length > DIFF_COUNT_LIMIT) {parts.push(name + ' (rewritten)'); continue;}
     let added = 0, removed = 0;
@@ -371,7 +356,7 @@ function changeLine(files: ReadonlyMap<string, {before: Buffer | null; after: Bu
 function jobMessage(planned: PlannedJob, scratch: string, resumed: boolean, prior: readonly string[] = []): string {
   const {job, grant} = planned;
   // The results of the jobs this one follows (summary, evidence, not verified, changed, ran): their reports, never their transcripts.
-  const followed = prior.length ? ['', PRIOR_RESULTS_HEADING, ...prior.map(block => block.split('\n').filter(line => !line.startsWith('Trust:')).join('\n'))] : [];
+  const followed = prior.length ? ['', PRIOR_RESULTS_HEADING, ...prior] : [];
   return [job.brief, ...followed, '', 'Scope: ' + SCOPE_GLOSS[job.scope ?? 'bounded'],
     ...(grant.pins ? ['Script use() limited to pinned files: ' + grant.pins.map(pin => pin.name).join(', ') + '. Revisions checked automatically.'] : []),
     ...(job.acceptance?.length ? ['', 'Acceptance:', ...job.acceptance.map(check => '- ' + check)] : []),
@@ -396,21 +381,22 @@ function callTitle(call: ToolCall): string {
 /** Preserve exit information separately: clipping an arbitrary command must never hide its outcome. */
 function ranEntry(command: string, result: ToolResult) {
   const code = result.facts?.command?.exitCode;
-  return {command, outcome: code !== undefined ? 'exit ' + code : result.isError ? 'failed' : 'no exit code'};
+  return {command, outcome: code !== undefined ? 'exit ' + code : result.isError ? 'failed' : result.facts?.command?.state ?? 'no exit code'};
 }
 
 /** Keep short commands inline; move long scripts and long command lists to the dispatcher's usual Read-able output directory. */
 async function ranLine(ran: readonly ReturnType<typeof ranEntry>[], options: DispatchOptions): Promise<string> {
   const full = ran.map(({command, outcome}) => command + ' (' + outcome + ')');
   if (ran.length <= 6 && full.every(line => line.length <= 160 && !/[\r\n]/.test(line))) return full.join(', ');
-  const preview = ran.slice(0, 6).map(({command, outcome}) => {
-    const first = command.slice(0, 120).split(/[\r\n]/, 1)[0]!.trimEnd();
-    return first + (first === command ? '' : '…') + ' (' + outcome + ')';
-  });
-  if (ran.length > preview.length) {
-    const rest = ran.slice(preview.length);
-    const failures = rest.filter(r => r.outcome === 'failed' || r.outcome.startsWith('exit ') && r.outcome !== 'exit 0');
-    preview.push('+' + rest.length + ' more (' + failures.length + ' failed)');
+  // Show the last problem and the final outcome, not six startup commands. The log keeps execution order.
+  const problem = ran.findLast(r => r.outcome === 'failed' || (r.outcome.startsWith('exit ') && r.outcome !== 'exit 0'));
+  const last = ran.at(-1)!;
+  const preview = [ran.length + ' commands, ' + ran.filter(r => r.outcome === 'exit 0').length + ' exited 0'];
+  for (const entry of problem && problem !== last ? [problem, last] : [last]) {
+    const {command, outcome} = entry;
+    const flat = command.replace(/\s+/g, ' ');
+    const snippet = flat.length <= 120 ? flat : flat.slice(0, 55) + '…' + flat.slice(-64);
+    preview.push((entry === last ? 'last: ' : 'last failure: ') + snippet + ' (' + outcome + ')');
   }
   try {
     const file = await persistToolOutput(full.join('\n\n'), options.cwd, options.sessionId, options.principal);
@@ -418,6 +404,20 @@ async function ranLine(ran: readonly ReturnType<typeof ranEntry>[], options: Dis
   } catch {
     return preview.join(', ') + ' (full command log unavailable)';
   }
+}
+
+/** A time window, not attribution or a claim that the path still exists. Quote filenames as data. */
+async function shellObservations(paths: ReadonlySet<string>, grant: JobGrant, options: DispatchOptions): Promise<string> {
+  if (!paths.size) return '';
+  const outside: string[] = [], within: string[] = [];
+  for (const path of paths) (ownsPath(grant.writes, path, options.root) ? within : outside).push(path);
+  const label = 'During Shell (workspace changes, source uncertain): ';
+  const group = (files: string[], scope: string, limit: number) => files.length
+    ? files.length + ' ' + scope + ' writes' + (limit > 0 ? ': ' + JSON.stringify(files.slice(0, limit)) : '') : '';
+  const preview = [group(outside, 'outside', SHELL_CHANGED_SHOWN), group(within, 'within', SHELL_CHANGED_SHOWN - outside.length)].filter(Boolean).join('; ');
+  if (paths.size <= SHELL_CHANGED_SHOWN && preview.length <= 640) return label + preview;
+  const file = await persistToolOutput(JSON.stringify({outside, within}, null, 2), options.cwd, options.sessionId, options.principal).catch(() => undefined);
+  return label + preview.slice(0, 640) + '… ' + (file ? 'Full list: ' + file : 'Full list unavailable.');
 }
 
 /** Worker text never closes (or fakes) the block around it. */
@@ -431,6 +431,7 @@ interface ResultParts {
   question?: string | undefined;
   acceptance?: readonly string[] | undefined;
   changed?: string | undefined;
+  observed?: string | undefined;
   ran?: string | undefined;
   denied?: string | undefined;
   /** One runtime line after the measured ones; for what the dispatcher should know about the worker itself. */
@@ -452,6 +453,7 @@ export function resultBlock(head: ResultHead, parts: ResultParts, compact = fals
   const detail = compact ? ` status="done" model="${attribute(head.model)}" compact="true"`
     : `${kind} title="${attribute(head.title)}" status="${head.status}"${stop} took="${took(head.elapsedMs)}" model="${attribute(head.model)}"${cache}`;
   return [`<automa-result id="${attribute(head.id)}"${named}${detail}>`,
+    ...(parts.observed ? [escapeBlock(parts.observed)] : []),
     'Summary: ' + escapeBlock(parts.summary),
     ...list('Evidence', compact ? undefined : parts.evidence), ...list('Not verified', parts.notVerified),
     ...(parts.question ? ['Question: ' + escapeBlock(parts.question)] : []),
@@ -630,13 +632,15 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
     const stopTracking = options.trackWrites(workerId, file => {
       written.set(file.path, {before: written.has(file.path) ? written.get(file.path)!.before : file.before, after: file.after});
     });
+    const observed = new Set<string>();
     const ran: ReturnType<typeof ranEntry>[] = [], refused: string[] = [];
     let succeeded = 0, lastInput = 0, modelName = '', route: AutomaRoute | undefined;
     states[index] = {...states[index]!, state: 'running', startedAt: started};
     publish();
     await journal(index, 'start', {id, ...(planned.job.name ? {name: planned.job.name} : {}), title: planned.job.title, brief: planned.job.brief, grant, workerId, ...(planned.job.route ? {requestedRoute: planned.job.route} : {}), ...(idle ? {continued: id} : {})});
     let toolError = false;
-    const measured = async () => ({toolError: toolError || ran.some(r => r.outcome !== 'exit 0'), changed: changeLine(written, options.root), ran: await ranLine(ran, options), denied: refused.join(', ')});
+    const measured = async () => ({toolError: toolError || ran.some(r => r.outcome !== 'exit 0'), changed: changeLine(written, options.root),
+      observed: await shellObservations(observed, grant, options), ran: await ranLine(ran, options), denied: refused.join(', ')});
     let change: string | undefined, fingerprint: string | undefined;
     try {
       // A fork never routes: it runs on its dispatcher's own model and effort, and sees images when that model did.
@@ -671,13 +675,15 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
       const finishDeclared = forkBase?.frame.tools.some(tool => tool.name === FINISH_TOOL_NAME) ?? true;
       let plainEnd = false;
       const observe = (call: ToolCall, result: ToolResult) => {
+        // Script children and the parent may report the same files, even on failure.
+        for (const path of result.changedFiles ?? []) observed.add(path);
         if (result.isError) toolError = true;
         if (result.isError && result.disposition === 'denied') refused.push(callTitle(call));
-        if (/^(?:shell|bash)$/i.test(call.name) && result.disposition !== 'denied') {
-          let command = '';
-          try {command = (JSON.parse(call.arguments) as {command?: string}).command ?? '';} catch {}
-          ran.push(ranEntry(command, result));
-        }
+        if (!result.facts?.command || result.disposition === 'denied' || result.disposition === 'skipped') return;
+        const key = /^(?:shell|bash)$/i.test(call.name) ? 'command' : result.fileWritten ? 'run' : undefined;
+        if (!key) return;
+        const command: unknown = JSON.parse(call.arguments)[key];
+        if (typeof command === 'string') ran.push(ranEntry(command, result));
       };
       const end = await runWorker<FinishArgs>({
         provider: resolved.provider, model: resolved.model, vision: resolved.vision, system: planned.system, tools: forkBase ? forkBase.frame.tools : automaToolDefinitions(grant, options.webSearch, options.script), messages, signal,
@@ -692,7 +698,10 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
         onOffload: () => options.onOffload?.(),
         terminal: {name: FINISH_TOOL_NAME, reminder: AUTOMA_NO_TOOL_REMINDER, alone: AUTOMA_FINISH_ALONE, accepted: AUTOMA_FINISH_ACCEPTED, settle: call => parseFinish(call.arguments),
           // A plain reply is a worker's answer: kept far longer than a Finish summary, so the answer is not cut.
-          plain: (reply: string): FinishArgs => {plainEnd = isFork && !finishDeclared; return {status: 'done', summary: reply.length > PLAIN_RESULT_CHARS ? reply.slice(0, PLAIN_RESULT_CHARS - 1).trimEnd() + '…' : reply};}},
+          plain: (reply: string): FinishArgs => {
+            plainEnd = isFork && !finishDeclared;
+            return {status: 'done', summary: preview(reply, PLAIN_RESULT_CHARS), ...(reply.length > PLAIN_RESULT_CHARS ? {overflow: reply} : {})};
+          }},
         ...(options.readOnly ? {readOnly: options.readOnly} : {}), concurrency: options.readonlyConcurrency,
         executeCall: async call => {
           const title = callTitle(call);
@@ -702,7 +711,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
           publish();
           const result = await options.executeTool({workerId, grant, ...(isFork ? {fork: true} : {})}, call, async (child, outcome, elapsedMs) => {
             observe(child, outcome);
-            await journal(index, 'script-child', {parent: call.id, call: child, elapsedMs, isError: outcome.isError, disposition: outcome.disposition});
+            await journal(index, 'script-child', {parent: call.id, call: child, elapsedMs, isError: outcome.isError, disposition: outcome.disposition, toolRevision: outcome.toolRevision});
           });
           const outcome = result.isError ? 'failed' as const : 'completed' as const;
           const {tool: _shown, ...rest} = states[index]!;
@@ -729,7 +738,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
           await journal(index, 'message', {message: turn.message, ...(priced ? {usage: priced} : {})});
         },
         onResult: (call, result, output, timing) => journal(index, 'tool', {call, isError: Boolean(result.isError), disposition: result.disposition,
-          ...timing, programRuns: result.programRuns, text: output}),
+          ...timing, toolRevision: result.toolRevision, programRuns: result.programRuns, text: output}),
       });
       stopTracking();
       const notes: string[] = end.imagesOmitted ? [imagesOmittedNote(modelName)] : [];
@@ -753,6 +762,10 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
         return;
       }
       const result = end.value;
+      if (result.overflow) {
+        const file = await persistToolOutput(result.overflow, options.cwd, options.sessionId, options.principal).catch(() => undefined);
+        notes.push('Worker answer truncated. ' + (file ? 'Read full answer: ' + file : 'Full answer could not be saved.'));
+      }
       const allDenied = result.status === 'done' && refused.length > 0 && succeeded === 0 && written.size === 0;
       await finish(index, allDenied ? 'denied' : result.status, started, modelName, {summary: result.summary, evidence: result.evidence, notVerified: [...(result.notVerified ?? []), ...notes],
         question: result.question, ...await measured(), note}, route, {}, shelve);
@@ -816,7 +829,7 @@ export function startAutomaDispatch(options: DispatchOptions): DispatchRun {
     // Said once per dispatch, never per job: how many of its jobs had to wait for a running slot, and the limit behind it.
     const limits = [...queuedForSlot > 0 && options.slots?.capacity ? [queuedJobsLine(queuedForSlot, jobs.length, options.slots.capacity)] : [],
       ...queuedForFork > 0 && options.fork?.slots.capacity ? [queuedForksLine(queuedForFork, jobs.filter(planned => planned.fork).length, options.fork.slots.capacity)] : []];
-    return {text: [header, ...limits, ...replies, TRUST_LINE].join('\n\n'), isError: done === 0 && count('blocked') === 0, ...(count('denied') === jobs.length ? {disposition: 'denied' as const} : {})};
+    return {text: [header, ...limits, ...replies].join('\n\n'), isError: done === 0 && count('blocked') === 0, ...(count('denied') === jobs.length ? {disposition: 'denied' as const} : {})};
   };
   return {initial, done: run(), markDelivered: ids => {
     let changed = false;

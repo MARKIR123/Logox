@@ -4,7 +4,8 @@ import assert from 'node:assert/strict';
 import stringWidth from 'string-width';
 import {RuntimeStore} from '../src/runtime/store.js';
 import {Steps} from '../src/runtime/steps.js';
-import {buildStageRows} from '../src/tui/timeline/stage.js';
+import {buildStageDocument, buildStageRows} from '../src/tui/timeline/stage.js';
+import {viewport} from '../src/tui/timeline/viewport.js';
 import {decorateRow, railCell} from '../src/tui/timeline/row-presentation.js';
 import type {SceneRow} from '../src/tui/timeline/scene.js';
 import {palette} from '../src/tui/appearance/theme.js';
@@ -43,6 +44,27 @@ function fixture(owner: 'logox' | 'techne' = 'logox') {
     buildStageRows(store.getSnapshot(), 's', 'logox', width, {b: true, ...folds}, hovered, {}, roles);
   return {store, steps, call, reply, think, rows, advance: (ms: number) => {now += ms;}, now: () => now};
 }
+
+test('hovering in and out of an expanded actor card keeps the nested reading anchor', () => {
+  const f = fixture('techne');
+  f.reply('Reading here.');
+  f.store.message('s', 'logox', 'assistant', 'Further down.\n'.repeat(30), {activityId: 'main'});
+  const snapshot = f.store.getSnapshot();
+  const doc = buildStageDocument(snapshot, 's', 'logox', 100, {b: true}, null);
+  const start = doc.findIndex(row => row.text.includes('Reading here.'));
+  assert.ok(start >= 0);
+  const {messageId, line} = doc.rowAt(start)!;
+  const anchor = {messageId, line};
+  assert.equal(viewport(doc, 5, anchor).start, start);
+  const host = doc.blockFor('b')!;
+  const normal = doc.blockRows(host);
+  for (const hover of ['b', null]) {
+    assert.equal(buildStageDocument(snapshot, 's', 'logox', 100, {b: true}, hover, {}, cast, {}, doc), doc);
+    assert.equal(viewport(doc, 5, anchor).start, start);
+    if (hover) assert.notDeepEqual(doc.blockRows(host), normal);
+    else assert.deepEqual(doc.blockRows(host), normal);
+  }
+});
 
 // --- Thinking body ---
 
@@ -144,7 +166,7 @@ test('only a folded card shows current tool activity after the title, never repl
   f.call('Shell', {command: 'sleep 9'}, {run: true});
   const lines = f.rows().map(text);
   assert.ok(lines.some(line => /Rig(?: ▾)?\s+Running/.test(line)), 'an open card has no subtitle: ' + lines.join('|'));
-  assert.ok(!lines.some(line => /^⊞ Techne .*(Tracing the pedal phase|Shell\(sleep 9\))/.test(line)), 'the open card title row repeats nothing');
+  assert.ok(!lines.some(line => /^⬡ Techne .*(Tracing the pedal phase|Shell\(sleep 9\))/.test(line)), 'the open card title row repeats nothing');
   const folded = f.rows(100, {b: false}).map(text);
   assert.ok(folded.some(line => /Rig · Shell\(sleep 9\)/.test(line)), 'a folded card shows the subtitle: ' + folded.join('|'));
   const header = f.rows(100, {b: false}).find(row => row.segments?.some(s => s.selectionKey?.endsWith(':live')))!;
@@ -229,7 +251,7 @@ test('the outer rail always keeps the round speaker colour next to an open actor
   f.store.message('s', 'kalon', 'user', '[Message from kalon · hi]\nbody', {activityId: 'b', inputKind: 'collaboration'});
   const group = f.store.getSnapshot().messages.find(m => m.kind === 'tool')!.id + '-run';
   const rows = f.rows(100, {[group]: true});
-  const start = rows.findIndex(row => /^⊞ Techne/.test(plain(row)));
+  const start = rows.findIndex(row => /^⬡ Techne/.test(plain(row)));
   assert.ok(start > 0, rows.map(text).join('\n'));
   const inner = rows.slice(start).filter(row => row.railColor !== undefined && row.gutterCols > 0 && !row.messageId.startsWith('spacer'));
   assert.ok(inner.length > 6);

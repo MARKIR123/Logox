@@ -8,6 +8,7 @@ import {commandCatalog} from '../commands.js';
 import {parseDocument} from 'yaml';
 import type {SkillCurator} from './skill-curator.js';
 import {ARCHIVE_DIR, collectSkillFiles, describeSkill, metadata, forbiddenPath} from './skill-archive.js';
+import {readSkillPackage, type SkillPackage} from './skill-package.js';
 import {isPackageCopy, skillRevision} from './skill-provenance.js';
 import {actorIdSchema} from '../actors/definitions.js';
 
@@ -21,7 +22,10 @@ export interface SkillResource {
   readonly learnedAt?: string;
   readonly path: string;
   readonly source?: 'built-in' | 'user' | 'project';
-  /** SHA-256 of the file at discovery, not proof of what a later read returned. */
+  /** Skill root, not the directory of the entry. Used to check links on subsequent loads. */
+  readonly root?: string;
+  readonly entryRevision?: string;
+  /** Full package identity at discovery, not proof of what a later read returned. */
   readonly revision?: string;
   readonly actors?: readonly string[];
   readonly public?: true;
@@ -105,6 +109,7 @@ function categoryListing(skills: readonly SkillResource[], ranks: Readonly<Recor
     ...(ordered.length > shown.length ? [`  - +${ordered.length - shown.length} more`] : [])];
 }
 export class Resources {
+  onSkillScanned?: (skill: SkillResource, pkg: SkillPackage) => Promise<void>;
   private readonly assignments = new Map<string, Set<string>>();
   private readonly categoriesMap = new Map<string, Map<string, string>>();
   private value: ResourceSnapshot = Object.freeze({guidelines: [], skills: [], categories: [], commands: [], issues: [], ranks: {}, archivedSkills: []});
@@ -332,11 +337,28 @@ export class Resources {
 
     this.categoriesMap.clear();
 
+    const winners = new Map<string, SkillPackage>();
+    const budget = {remaining: 64 * 1024 * 1024};
+    const report = (path: string, reason: string) => issue('skills', path, reason);
+    const scan = async (root: string, path: string) => {
+      try {
+        if (forbidden(path)) throw new Error('legacy material is not loaded');
+        const canonical = await realpath(path);
+        if (forbidden(canonical)) throw new Error('legacy material is not loaded');
+        if (seen.has(key(canonical))) return;
+        const pkg = await readSkillPackage(path, root, budget);
+        const text = new TextDecoder('utf-8', {fatal: true}).decode(pkg.entry).trim();
+        if (!text) throw new Error('Empty skill entry');
+        seen.add(key(canonical));
+        return {path: canonical, text, pkg, revision: pkg.revision, entryRevision: pkg.entryRevision};
+      } catch (error) {report(path, error instanceof Error ? error.message : 'Read failed'); return;}
+    };
+
     // 1. Scan hierarchical skill tree (Path as Prompt / Semantic Signposts)
     for (const directory of skillRoots) {
       const source = directory === builtinSkillsDir ? 'built-in' : directory === userSkillsDir ? 'user' : 'project';
-      for (const filePath of await collectSkillFiles(directory)) {
-        const resource = await read(filePath, 'skills');
+      for (const filePath of await collectSkillFiles(directory, report)) {
+        const resource = await scan(directory, filePath);
         if (!resource) continue;
         const rel = relative(directory, filePath).replaceAll('\\', '/');
         if (source === 'built-in') packaged.set(rel, resource.revision!);
@@ -371,7 +393,8 @@ export class Resources {
         }
         try {
           const item = describeSkill(directory, filePath, resource);
-          const skill = Object.freeze({...item, source, revision: resource.revision!});
+          const skill = Object.freeze({...item, source, root: directory, revision: resource.revision, entryRevision: resource.entryRevision});
+          if (this.onSkillScanned) winners.set(item.name, resource.pkg);
           skills.set(item.name, skill);
           byPath.set(key(skill.path), skill);
         } catch (error) {
@@ -384,9 +407,9 @@ export class Resources {
     const archivedSkills = new Map<string, SkillResource>();
     for (const root of new Set([userSkillsDir, join(this.cwd, '.logox', 'skills')])) {
       const archive = join(root, ARCHIVE_DIR);
-      for (const filePath of await collectSkillFiles(archive)) {
+      for (const filePath of await collectSkillFiles(archive, report)) {
         if (basename(filePath).toLowerCase() === 'agent.md') continue;
-        const resource = await read(filePath, 'skills');
+        const resource = await scan(archive, filePath);
         if (!resource) continue;
         try {
           const source = root === userSkillsDir ? 'user' : 'project';
@@ -395,7 +418,7 @@ export class Resources {
           const item = describeSkill(archive, filePath, resource);
           // Keep an archived customization recoverable instead of masking it with the package.
           if (skills.get(item.name)?.source === 'built-in') skills.delete(item.name);
-          archivedSkills.set(item.name, Object.freeze({...item, source, revision: resource.revision!}));
+          archivedSkills.set(item.name, Object.freeze({...item, source, root, revision: resource.revision, entryRevision: resource.entryRevision}));
         } catch (error) {
           issue('skills', filePath, error instanceof Error ? error.message : 'Invalid archived skill');
         }
@@ -444,6 +467,12 @@ export class Resources {
       }
     }
     const loaded = Object.freeze([...skills.values()]);
+    if (this.onSkillScanned) for (const skill of loaded) {
+      const pkg = winners.get(skill.name);
+      if (!pkg) continue;
+      try {await this.onSkillScanned(skill, pkg);}
+      catch (error) {report(skill.path, error instanceof Error ? error.message : 'Skill observation failed');}
+    }
     this.value = Object.freeze({guidelines: Object.freeze(guidelines),
       skills: loaded, categories: Object.freeze(categoriesList), commands: Object.freeze([...commands.values()]), issues: Object.freeze(issues),
       ranks: Object.freeze(await usageRanks(loaded, this.usage)), archivedSkills: Object.freeze([...archivedSkills.values()])});

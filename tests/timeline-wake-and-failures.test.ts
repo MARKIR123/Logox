@@ -45,7 +45,7 @@ for (const status of ['running', 'failed', 'cancelled', 'completed'] as const) {
   test(`an actor's own window never opens with a card for its own ${status} task`, () => {
     const rows = buildStageRows(actorWindow(status).getSnapshot(), 's', 'techne', 120, {}, null);
     assert.ok(!rows.some(row => row.action?.kind === 'actor_summary'), plain(rows));
-    assert.ok(!/^⊞ Techne/m.test(plain(rows)), plain(rows));
+    assert.ok(!/^⬡ Techne/m.test(plain(rows)), plain(rows));
   });
 }
 

@@ -1,5 +1,5 @@
 // The compact composer body: prompt glyph, visible input lines with the selection fill, the expand button, and the
-// one-line choice summary shown while a question owns the keyboard. Layout numbers are computed by `App`.
+// one-line choice summary shown while a question owns the keyboard. The shell supplies the same geometry used by the editor.
 import {Box, Text} from 'ink';
 import {ComposerPrompt} from './composer-fade.js';
 import {palette} from '../appearance/theme.js';

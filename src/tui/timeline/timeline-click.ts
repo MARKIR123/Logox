@@ -1,8 +1,7 @@
 // A completed click (press and release without a drag) on a timeline row: folds, card selection, answer options, demo-scene
 // choices and the double-click that opens an actor window. Pure routing over the per-render `ShellContext`.
 import {defaultSceneFoldOpen, isFoldOpen} from '../../demo/scene.js';
-import {approvalModel} from '../interactions/approval-view.js';
-import {initialResponse, reduceResponse} from '../interactions/response-draft.js';
+import {selectAnswer} from '../interactions/answer-actions.js';
 import type {ShellContext} from '../input/shell-context.js';
 import {runNoticeAction} from '../input/notice-actions.js';
 import type {SgrMouseEvent} from '../terminal/mouse.js';
@@ -34,12 +33,17 @@ export function inspectTool(ctx: Pick<ShellContext, 'surfaces' | 'flash'>, id?: 
 }
 
 export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: SceneRow | undefined, event: SgrMouseEvent): void {
-  const {actorNameOf, choosePermission, commitAnswer, confirmScenePermission, confirmSceneStyle, demoScene, foldActivityId,
-      foldTimerRef, lastClickRef, pending, request, scene, setEditingCustom, setFocus, setResponses, setScene,
+  const {commitAnswer, confirmScenePermission, confirmSceneStyle, demoScene, foldActivityId,
+      foldTimerRef, lastClickRef, pending, request, scene, setEditingCustom, setFocus, setScene,
       setSelectedActivityId, setSelectedRequestId, snapshot, stage, stopActor, switchView} = ctx;
   // The composer rule and sticky header: back to the latest output, or to the top of the user message pinned above the viewport.
   if (act.kind === 'jump_bottom') {ctx.setAnchor(null); return;}
-  if (act.kind === 'jump_message' && act.value) {ctx.setAnchor({messageId: act.value, line: 0, screenOffset: 0}); return;}
+  if (act.kind === 'jump_message' && act.value) {
+    const fold = act.openFold;
+    if (fold) setScene(prev => prev.folds[fold] ? prev : {...prev, folds: {...prev.folds, [fold]: true}});
+    ctx.setAnchor({messageId: act.value, line: 0, screenOffset: 0});
+    return;
+  }
   if (act.kind === 'open_image' && act.imageNumber !== undefined) {
     const path = pastedImageFile(ctx.imageDir, act.imageNumber);
     if (!path) ctx.flash('Image unavailable', 2500, 'error');
@@ -55,17 +59,7 @@ export function clickTimeline(ctx: ShellContext, act: SceneAction, clickedRow: S
   if (act.kind === 'stop_actor' && act.foldId) {stopActor(act.foldId); return;}
   const now = Date.now();
   if (stage && act.kind === 'select_answer' && act.requestId) {
-    const clicked = pending.find(item => item.requestId === act.requestId);
-    if (clicked) {setSelectedRequestId(clicked.requestId); setResponses(prev => {
-      const current = prev[clicked.requestId] ?? initialResponse(clicked);
-      return {...prev, [clicked.requestId]: clicked.kind === 'permission'
-        ? {...current, selected: Number(act.value), error: ''}
-        : reduceResponse(clicked, current, {kind: 'select', index: Number(act.value)})};
-    }); setFocus('question');
-    if (clicked.kind === 'permission') ctx.setApprovalExplicit(true);
-    // A click on an approval option is deliberate: it answers (Deny opens the note first).
-    const option = clicked.kind === 'permission' ? approvalModel(clicked, actorNameOf(clicked)).options[Number(act.value)] : undefined;
-    if (option) choosePermission(clicked, option.id);}
+    selectAnswer(ctx, act.requestId, Number(act.value));
     return;
   }
   if (stage && act.kind === 'focus_interaction' && act.requestId) {

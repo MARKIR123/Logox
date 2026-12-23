@@ -5,16 +5,7 @@ description: Reasons, builds modules, fixes root causes, and closes implementati
 color: "#E5C07B"
 card_closed: "#403622"
 card_open: "#57492F"
-symbol: ⊞
-thinking_animation:
-  - "\U000F08A1"
-  - "\U000F00CB"
-  - "\U000F00C7"
-  - "\U000F11D9"
-  - "\U000F0570"
-  - "\U000F11D9"
-  - "\U000F00C7"
-  - "\U000F00CB"
+symbol: ⬡
 context:
   keep_recent_rounds: 0
   keep_recent_tools: 2

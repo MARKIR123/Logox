@@ -7,6 +7,7 @@ import {
 } from '../src/config/settings-definitions.js';
 import {StatusbarPreferences} from '../src/config/statusbar-preferences.js';
 import {applyUiSettings, defaultUiSettings, UiPreferences, uiSettings} from '../src/config/ui-settings.js';
+import {commandCatalog} from '../src/commands.js';
 import {settingsFixture} from './settings-fixture.js';
 
 const kinds = new Set(['boolean', 'select', 'number', 'text']);
@@ -113,4 +114,15 @@ test('the user name setting is trimmed through the same sanitiser as /name', asy
     await settingDefinition('userName')!.write(f.env, '   ');
     assert.equal(f.state.name, undefined, 'an empty name clears it');
   } finally {await f.close();}
+});
+
+test('a number says what it counts, and 0 says never where it switches the thing off', () => {
+  const text = (key: string, value: number) => settingText(settingDefinition(key)!, value);
+  assert.equal(text('shellAutoBackground', 120), '120 s'); assert.equal(text('shellAutoBackground', 0), 'never');
+  assert.equal(text('checkAfter', 20), '20 min'); assert.equal(text('contextBarWidth', 16), '16 cells');
+  for (const item of settingDefinitions) if (item.kind === 'number') assert.ok(item.unit, item.key);
+});
+
+test('every command says what it does within the menu of an 80-column terminal', () => {
+  for (const {name, description} of commandCatalog) assert.ok(description.length <= 58, `/${name}: ${description.length}`);
 });

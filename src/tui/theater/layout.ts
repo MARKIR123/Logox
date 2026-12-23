@@ -153,8 +153,8 @@ export function theaterVisible(setting: 'auto' | 'always' | 'off', active: boole
 }
 
 /**
- * The critters always stand on the composer's hairline (`composerBorder`), whatever Ink docks between it and the timeline (menu,
- * pending list, activity strip): they may cover docked rows, and the plane restores those from what Ink drew.
+ * The critters stand on the row in `composerBorder`: the composer's hairline, or the row above a floating sheet for the member who asks.
+ * Docked rows lie over them; the plane writes those again on top of a sprite.
  */
 export function perchLayout(roster: readonly StageActor[], geometry: StageGeometry, screenRows: number,
   composerBorder: number | undefined): {readonly x: number; readonly y: number; readonly right: number} | undefined {

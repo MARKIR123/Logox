@@ -23,7 +23,7 @@ import type {Anchor, Row, viewport} from '../timeline/viewport.js';
 import type {TerminalPlane} from '../terminal/terminal-plane.js';
 import type {layoutInput, inputViewport, Draft} from './editor.js';
 import type {StatusbarId} from '../../config/statusbar-preferences.js';
-import type {useCursor, useStdout} from 'ink';
+import type {useStdout} from 'ink';
 import type {CommandSurface} from '../../runtime/command-surface.js';
 import type {CommandSurfaces} from '../../commands/surfaces.js';
 import type {MouseSubscriber} from '../terminal/mouse.js';
@@ -96,7 +96,6 @@ export interface ShellContext {
   surface: CommandSurface | null;
   surfaces: CommandSurfaces | undefined;
   composerMode: {sessionId: string; ownerId: string; scrollOffset: number | null} | null;
-  setCursorPosition: ReturnType<typeof useCursor>['setCursorPosition'];
   subscribeMouse: MouseSubscriber;
   windowColor: string;
   motion?: boolean;
@@ -137,6 +136,12 @@ export interface ShellContext {
   inputColumns: number;
   inputKey: string;
   inputY: number;
+  jumpY: number | undefined;
+  /** The way back lies over the conversation and its critters, not on the composer. */
+  jumpFloats?: boolean | undefined;
+  echoesY: number | undefined;
+  menuY: number;
+  floatingMenu?: ((event: import('../terminal/mouse.js').SgrMouseEvent) => boolean) | undefined;
   jumpPill?: (() => import('../timeline/timeline-overlay.js').RulePill | undefined) | undefined;
   inputHeight: number;
   promptWidth: number;
@@ -174,6 +179,9 @@ export interface ShellContext {
   setHoveredStageActor: Setter<StageHover | null>;
   activityHeight: number;
   questionHeight: number;
+  questionTabsShown?: boolean | undefined;
+  questionPane?: import('../terminal/terminal-plane.js').PlanePane | undefined;
+  hoverQuestion?: ((x: number, y: number) => void) | undefined;
   messageRows: RowSource;
   view: ReturnType<typeof viewport>;
   selection: ReturnType<typeof selectionInViewport>;
@@ -233,6 +241,9 @@ export interface ShellContext {
   timelineWidth: number;
   /** Interactive splash point-light tracking (active only while the welcome splash is visible). */
   splashActive?: boolean;
+  clickRecent?: ((x: number, y: number) => boolean) | undefined;
+  /** The start page has recent sessions to choose from: arrows move, Enter opens. Only while nothing is typed. */
+  startKeys?: {move(step: number): void; open(): void} | undefined;
   setSplashPointer?(pointer: {readonly x: number; readonly y: number} | null): void;
   /** Right-edge side scroller geometry, hover/drag refs and O(rounds) index resolver. */
   scrollerReserve: number;

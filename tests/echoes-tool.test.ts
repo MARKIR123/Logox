@@ -2,7 +2,10 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {delegationFixture} from './delegation-fixture.js';
 import {executeEchoes} from '../src/tools/coordination/EchoesTool/EchoesTool.js';
-import type {Journal} from '../src/store/journal.js';
+import {realpath} from 'node:fs/promises';
+import {join} from 'node:path';
+import {Journal} from '../src/store/journal.js';
+import {SessionManager} from '../src/store/sessions.js';
 import {filterEntries, searchTerms} from '../src/tui/panels/echoes-layout.js';
 
 const identity = {sessionId: 's', ownerId: 'logox', signal: new AbortController().signal};
@@ -90,4 +93,44 @@ test('Echoes never represents injected text as a human, and honors the service d
   assert.deepEqual((await query(f.journal, {round: 1})).page, [{by: 'human', text: 'FYI', line: 1}]);
   await f.ensemble.dispatch('logox', 'check', 'logox', {inputKind: 'human'}).done;
   assert.deepEqual(results, ['denied']);
+});
+
+test('Echoes follows a single registered source, not another owner, a hidden branch, an open round or a leftover ledger', async t => {
+  const f = await delegationFixture(async () => {});
+  t.after(() => f.close());
+  const root = await realpath(f.directory);
+  const manager = SessionManager.forData(root, root, {writable: true});
+  const j = new Journal(join(manager.directory, 'sessions'));
+  const source = {sessionId: 'prior'};
+  const read = async (args: object) => JSON.parse((await executeEchoes(f.journal, identity, {...source, ...args}, manager)).text);
+  const append = async (activityId: string, text: string, ownerId = 'logox', open = false) => {
+    await j.append({version: 1, ...source, ownerId, activityId, role: 'user', inputKind: 'human', text});
+    if (!open) await j.finishRecord(source.sessionId, ownerId, activityId, 'completed');
+  };
+  await sample(f.journal, 'local', 'same number here', 'local');
+  await append('one', 'source wording');
+  await append('two', 'discarded');
+  await j.fork(source.sessionId, ['logox'], ['two']);
+  await append('other', 'another actor', 'kalon');
+  await append('open', 'still running', 'logox', true);
+  await assert.rejects(read({}), /Source session unavailable/);
+  await manager.touch(source.sessionId, 'title does not belong in the results');
+  const args = {queries: ['source', 'discarded', 'another actor', 'still running'], humanOnly: true};
+  assert.deepEqual((await query(f.journal, args)).hits, []);
+  const found = await read(args);
+  assert.equal(found.sessionId, source.sessionId);
+  assert.deepEqual(found.hits.map((h: {round: number}) => h.round), [1]);
+  assert.equal((await read({round: 1})).page[0].text, 'source wording');
+  assert.equal((await query(f.journal, {round: 1})).page[0].text, 'same number here');
+  await assert.rejects(read({ownerId: 'kalon'}));
+  await assert.rejects(read({sessionId: 'prio'}), /Source session unavailable/);
+  await assert.rejects(executeEchoes(f.journal, identity, source, SessionManager.forData(root, join(root, 'other'))), /Source session unavailable/);
+  await j.savePending(source.sessionId, {target: 'one', activities: ['one']});
+  await assert.rejects(read({round: 1}), /Source session unavailable/);
+  await j.savePending(source.sessionId, null);
+  let checks = 0;
+  const dropping = {directory: manager.directory, async info(id: string) {return ++checks === 1 ? manager.info(id) : undefined;}};
+  await assert.rejects(executeEchoes(f.journal, identity, source, dropping), /Source session unavailable/);
+  await manager.remove(source.sessionId);
+  await assert.rejects(read({}), /Source session unavailable/);
 });

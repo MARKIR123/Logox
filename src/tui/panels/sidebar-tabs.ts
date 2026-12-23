@@ -59,6 +59,11 @@ export function cycleTab(state: SidebarTabsState, direction: 1 | -1): SidebarTab
   const at = state.open.indexOf(state.active), next = state.open[(at + direction + state.open.length) % state.open.length]!;
   return next === state.active ? state : {...state, active: next};
 }
+/** The neighbouring open tab, never wrapping: the ends of the strip stay put while the keyboard walks it (the wheel still cycles). */
+export function adjacentTab(state: SidebarTabsState, direction: 1 | -1): SidebarTabsState {
+  const at = state.open.indexOf(state.active), next = at < 0 ? undefined : state.open[at + direction];
+  return next === undefined || next === state.active ? state : {...state, active: next};
+}
 
 // ---------------------------------------------------------------------------------------------------------------------------------- header bar
 /** The header is the tab strip and the rule under it. */
@@ -77,6 +82,8 @@ export interface TabHeaderOptions {
   readonly planHint?: PlanHint | undefined;
   /** The window colour a hovered control takes (the viewed actor's colour); default the theme accent. */
   readonly windowColor?: string | undefined;
+  /** The strip itself has the keyboard: the active tab takes the `❯` cursor in the window colour, in its own cells (nothing moves, no region changes). */
+  readonly barFocused?: boolean | undefined;
 }
 export type HeaderTarget =
   | {readonly kind: 'tab'; readonly id: SidebarTabId}
@@ -106,6 +113,7 @@ export const TOGGLE_SPAN = 3;
  * controls). Without room for the slots only the active tab keeps one. `+` opens the tab menu, an optional muted `≡ 2/6` hint sits left of the toggle while a plan is active and the Plan
  * tab is closed, and the toggle `◨` is the last cell; row 1 draws a heavy accent rule under the active tab and a light rule elsewhere. `hover` is what the pointer
  * is over, `fade` the eased hover level 0..1 by `targetKey`, `focused` whether the sidebar has the keyboard and `focusLevel` the eased focus chrome 0..1.
+ * `options.barFocused` marks the strip itself as the keyboard's owner (`use-team-sidebar.ts`): only the active tab's leading cell becomes `❯`.
  */
 export function tabHeader(state: SidebarTabsState, content: number, hover?: HeaderTarget, focused = false, fade?: (key: string) => number, focusLevel?: number, options?: TabHeaderOptions): TabHeader {
   // The rule is the header's focus chrome: the hairline grey at rest, the accent while the sidebar is the focused region (`focusLevel` 0..1); the active tab's
@@ -150,7 +158,9 @@ export function tabHeader(state: SidebarTabsState, content: number, hover?: Head
     if (x + width > finalRoom && regions.length) break;
     const tabLevel = level({kind: 'tab', id}), closeLevel = level({kind: 'close', id});
     const shown = active || reveals(id);
-    strip.push({text: ' ' + text, ...(active ? {color: palette.strong, bold: true} : hoverStyle(tabLevel > 0, windowColor, {color: palette.muted}))});
+    // The strip's own focus (`barFocused`): the `❯` cursor takes the active tab's leading cell, in the window colour; the label keeps its look.
+    if (active && options?.barFocused === true) strip.push({text: '❯', color: windowColor, bold: true}, {text, color: palette.strong, bold: true});
+    else strip.push({text: ' ' + text, ...(active ? {color: palette.strong, bold: true} : hoverStyle(tabLevel > 0, windowColor, {color: palette.muted}))});
     // The slot is always two cells; its `×` shows on the active tab and while the tab or the slot is hovered. An unrevealed slot of an inactive tab clicks as the tab.
     if (close) strip.push(shown ? {text: ' ' + CLOSE_MARK, ...hoverStyle(closeLevel > 0, windowColor, {color: active ? palette.muted : faintColor()})} : {text: '  ', color: palette.fg});
     strip.push({text: ' ', color: palette.fg});

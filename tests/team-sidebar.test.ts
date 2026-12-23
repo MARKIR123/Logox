@@ -4,10 +4,10 @@ import stringWidth from 'string-width';
 import type {TeamEvent} from '../src/runtime/team-events.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {CONTENT_X} from '../src/tui/panels/sidebar-frame.js';
-import {buildTeamLayout, effectiveScroll, emptyTeamView, paintTeam, positionOf, selectedId, stepTeamKey, stepTeamMouse, teamGeometry, teamLabeler, teamStats, teamWidth,
+import {buildTeamLayout, effectiveScroll, emptyTeamView, paintTeam, positionOf, selectedId, stepTeamKey, stepTeamMouse, teamAtTop, teamGeometry, teamLabeler, teamStats, teamWidth,
   type TeamEffect, type TeamLayout, type TeamPointer, type TeamStep, type TeamView} from '../src/tui/panels/team-sidebar.js';
 
-const SYMBOLS: Record<string, string> = {logox: '◈', kalon: '✧', techne: '⊞', aletheia: '◎'};
+const SYMBOLS: Record<string, string> = {logox: '◈', kalon: '✧', techne: '⬡', aletheia: '◬'};
 const label = teamLabeler(id => ({symbol: SYMBOLS[id] ?? '◇', name: id}));
 const T0 = new Date(2026, 10, 20, 8, 21, 0).getTime();
 const hhmm = (at: number) => new Date(at).toTimeString().slice(0, 5);
@@ -35,14 +35,24 @@ test('a post is two rows: the sender, the recipients and the kind or status, the
   assert.ok(header > 0);
   assert.match(lines[header]!, new RegExp('^│   ◈ logox → @kalon @techne · assign +' + hhmm(STREAM[0]!.at) + ' *$'.replace('$', '$')));
   assert.match(lines[header + 1]!, /^│     绘制海岸鹈鹕骑车 SVG ／ 构建单文件骑行动画 *$/);
-  assert.match(lines[header + 2]!, /^│   ⊞ techne → @kalon +\d\d:\d\d *$/);
+  assert.match(lines[header + 2]!, /^│   ⬡ techne → @kalon +\d\d:\d\d *$/);
   assert.match(lines[header + 3]!, /^│     接口改名为 buildStreetProps\(\)，/);
   assert.match(lines[header + 4]!, /^│   ✧ kalon ⇢ 3 workers +\d\d:\d\d *$/);
   assert.match(lines[header + 5]!, /^│     ◦ 搜索参考图   ◦ 提取色板   ⑂ 构图草稿 *$/, 'a worker is ◦, a fork ⑂');
   assert.match(lines[header + 6]!, /^│   ◦ worker → @kalon · done +\d\d:\d\d *$/);
-  assert.match(lines[header + 8]!, /^│   ◎ aletheia ┄ waiting on techne +\d\d:\d\d *$/);
-  assert.match(lines[header + 9]!, /^│   ⊞ techne → @logox · done +\d\d:\d\d *$/, 'the next post follows at once: a wait has no body row');
+  assert.match(lines[header + 8]!, /^│   ◬ aletheia ┄ waiting on techne +\d\d:\d\d *$/);
+  assert.match(lines[header + 9]!, /^│   ⬡ techne → @logox · done +\d\d:\d\d *$/, 'the next post follows at once: a wait has no body row');
   assert.match(lines.find(line => line.includes('you →'))!, /^│ [❯ ] ✓ you → @kalon +\d\d:\d\d *$/);
+});
+
+test('the feed is at its top only on its first post: ↑ from there reaches the tab bar, not from a later post or Live', () => {
+  const layout = layoutAt(56, many(12)), geometry = teamGeometry(20);
+  assert.ok(layout.ids.length > 4 && layout.rows.length > geometry.body, 'the feed is taller than its body');
+  assert.equal(teamAtTop(layout, emptyTeamView, geometry), false, 'Live sits on the newest post');
+  assert.equal(teamAtTop(layout, {...emptyTeamView, live: false, selected: layout.ids[0]!, scroll: 0}, geometry), true, 'the first post, unscrolled');
+  assert.equal(teamAtTop(layout, {...emptyTeamView, live: false, selected: layout.ids[1]!, scroll: 0}, geometry), false, 'a later post keeps ↑ in the feed');
+  assert.equal(teamAtTop(layout, {...emptyTeamView, live: false, selected: layout.ids[layout.ids.length - 1]!, scroll: 99}, geometry), false, 'scrolled to the bottom');
+  assert.equal(teamAtTop(layoutAt(56, []), emptyTeamView, geometry), true, 'an empty feed is always at its top');
 });
 
 test('every line is exactly the panel width and the time sits flush right, at 36, 56 and 80 columns', () => {
@@ -92,7 +102,7 @@ test('selection draws a ❯ cursor in the window colour and a bold header; hover
   const actorWindow = paint(layout, 56, 24, {...emptyTeamView, live: false, selected: 'e1'}, {windowColor: '#abcdef'});
   assert.equal(colorOf(actorWindow, '❯')?.color, '#abcdef', 'in an actor window the cursor is that actor colour');
   assert.equal(colorOf(chosen, '❯')?.bold, true);
-  assert.notEqual(colorOf(chosen, '⊞')?.color, palette.accent, 'the sender glyph keeps the owner colour');
+  assert.notEqual(colorOf(chosen, '⬡')?.color, palette.accent, 'the sender glyph keeps the owner colour');
   assert.equal(chosen.flat().filter(segment => segment.text === '❯ ').length, 1);
   assert.equal(chosen.flat().find(segment => segment.text === 'techne')?.bold, true);
   assert.equal(live.flat().find(segment => segment.text === 'techne')?.bold ?? false, false, 'an unselected header is not bold');
@@ -211,7 +221,7 @@ test('◀ ▶ step the selection, Live returns to following, and the act header 
 test('a click on a name filters to that member (again clears it), and the footer opens a picker of members to choose from', () => {
   const layout = layoutAt(56), geometry = teamGeometry(24);
   const painted = plain(paint(layout, 56, 24));
-  const row = painted.findIndex(line => line.includes('⊞ techne → @kalon'));
+  const row = painted.findIndex(line => line.includes('⬡ techne → @kalon'));
   const press = (view: TeamView, x: number, y: number) => stepTeamMouse(layout, view, geometry, {x, y, action: 'press'}, 0, 56, label);
   const named = press(emptyTeamView, column(painted[row]!, '@kalon') + 1, row);
   assert.equal(named.view.filter, 'kalon');
@@ -232,7 +242,7 @@ test('a click on a name filters to that member (again clears it), and the footer
   const members = picked.slice(-8);
   assert.ok(picked.some(line => /─ Members/.test(line)) && picked.some(line => line.includes('› ◇ All members ✓')), picked.join('\n'));
   assert.ok(['logox', 'kalon', 'techne', 'aletheia', 'you'].every(name => picked.some(line => line.includes(name))), members.join('\n'));
-  const techneRow = picked.findIndex(line => line.includes('⊞ techne') && !line.includes('→'));
+  const techneRow = picked.findIndex(line => line.includes('⬡ techne') && !line.includes('→'));
   const hover = stepTeamMouse(layout, open.view, geometry, {x: 8, y: techneRow, action: 'move'}, 0, 56, label);
   assert.equal(hover.view.picker, layout.members.indexOf('techne') + 1);
   const chosen = stepTeamMouse(layout, hover.view, geometry, {x: 8, y: techneRow, action: 'press'}, 0, 56, label);

@@ -14,7 +14,7 @@ from fontTools.pens.svgPathPen import SVGPathPen
 HERE = os.path.dirname(__file__)
 TARGET = os.path.join(HERE, '..', 'assets', 'brand', 'outlines.json')
 # Shapes the mono font lacks; brand-assets.mjs draws them.
-DRAWN = set('⊞✧⏵ ')
+DRAWN = set('⬡◬✧⏵ ')
 
 
 def scene_text():

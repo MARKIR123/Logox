@@ -129,7 +129,8 @@ export class AnamnesisRunner implements AnamnesisDriver {
     const records = snapshot?.records ?? [];
     const git = parts.recap ? await (this.deps.gitStatus ?? getGitStatus)(this.deps.cwd) : '';
     const today = this.deps.today?.() ?? new Date().toISOString().slice(0, 10);
-    const skills = parts.skills && this.deps.skills ? await this.deps.skills.describeFor(SKILL_ACTORS.includes(ownerId as never) ? ownerId : 'public') : '';
+    const review = parts.skills && this.deps.skills ? await this.deps.skills.reviewFor(SKILL_ACTORS.includes(ownerId as never) ? ownerId : 'public') : undefined;
+    const skills = review?.text ?? '';
     const compaction = parts.compaction && source.fold ? source.fold.scope + (source.fold.contract ? '\n\nRole memory focus (guidance for the overview):\n' + source.fold.contract : '') : '';
     context.signal.throwIfAborted();
     const touchedAt = Date.now();
@@ -144,12 +145,14 @@ export class AnamnesisRunner implements AnamnesisDriver {
       context.signal.throwIfAborted();
       const note = answer.recap ? splitRecap(answer.recap, answer.title) : undefined;
       let changes: MemoryChange[] = [], dream: Awaited<ReturnType<typeof applyOperations>> | undefined, learned: SkillResult | undefined;
+      const learning = {via: 'harvest' as const, sessionId: this.deps.sessionId, actor: ownerId,
+        ...(source.activityId ? {activityId: source.activityId} : {})};
       if (answer.memory && snapshot) {
         const writtenPaths = answer.memory.length ? writtenPathsSince(own, await this.deps.watermarks.marks('dream')) : [];
-        dream = await applyOperations(this.deps.memory, answer.memory, undefined, {learnedBy: ownerId, today, snapshot, writtenPaths, retry: retry?.targets});
+        dream = await applyOperations(this.deps.memory, answer.memory, undefined, {source: learning, learnedBy: ownerId, today, snapshot, writtenPaths, retry: retry?.targets});
         if (dream.saved.length || dream.deleted.length) changes = memoryChanges(records, await this.deps.memory.list(), dream);
       }
-      if (!retry && answer.skills && this.deps.skills) learned = await this.deps.skills.apply(answer.skills, ownerId, this.deps.sessionId);
+      if (!retry && review && answer.skills && this.deps.skills) learned = await this.deps.skills.apply(answer.skills, ownerId, this.deps.sessionId, review, source.activityId);
       // The overview is only staged here: it becomes the actor's view at its next real request, and only if the cache expired by then.
       let fold: {before: number; after: number; window: number} | undefined;
       if (answer.compaction && source.fold) {try {fold = await this.deps.stageFold?.(ownerId, source.fold, answer.compaction, source.request, touchedAt);} catch {fold = undefined;}}
@@ -235,7 +238,7 @@ export class AnamnesisRunner implements AnamnesisDriver {
     // The model has answered: from here the run finishes without yielding to an abort, so a dream never half-applies.
     context.signal.throwIfAborted();
     const result = await applyOperations(this.deps.memory, operations, undefined,
-      {learnedBy: 'anamnesis', today, snapshot, writtenPaths: writtenPathsSince(owners, from), retry: retry?.targets});
+      {source: {via: 'dream', sessionId: this.deps.sessionId, actor: 'anamnesis'}, learnedBy: 'anamnesis', today, snapshot, writtenPaths: writtenPathsSince(owners, from), retry: retry?.targets});
     const coverage = await this.cover(marksOf(owners), result.unsaved ?? [], snapshot, Boolean(retry));
     return {stage: dreamStage(result), detail: [dreamDetail(result), coverage].filter(Boolean).join('\n\n'),
       empty: !result.saved.length && !result.deleted.length && !result.unsaved?.length && !result.conflicts?.length};

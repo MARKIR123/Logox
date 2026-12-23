@@ -4,6 +4,8 @@ import {TerminalPlane, type PlaneFrame} from '../src/tui/terminal/terminal-plane
 import {TerminalScreen} from './terminal-screen.js';
 import {extractSelection} from '../src/tui/timeline/viewport.js';
 import {toolFixture} from './tool-fixture.js';
+import {activeTheme, activeThemeFamily, applyTheme, setActiveTheme} from '../src/config/theme-palette.js';
+import {applyThemePreset} from '../src/config/theme-presets.js';
 
 test('expanded Shell tabs overwrite old text and background without shifting paths or selection', () => {
   const width = 220;
@@ -211,5 +213,16 @@ test('width changes repaint the row and style boundaries never split a grapheme'
     assert.ok(warm.grid.lines[0]!.startsWith(a + c + ' end'));
     assert.ok(warm.grid.lines[0]!.includes('│'));
     assert.deepEqual(warm.grid, render(undefined, next).grid);
+  }
+});
+
+test('rows a scroll brings in are filled whole, so a terminal that uses its own ground for them shows no stripe', t => {
+  const name = activeTheme(), family = activeThemeFamily(); t.after(() => {setActiveTheme(name, family); applyTheme();});
+  applyThemePreset('moonlight', 'retro-modern');
+  const height = 9, opened = render(frame(0, height), frame(2, height)).ansi, back = render({...frame(7, height), streaming: false}, {...frame(5, height), streaming: false}).ansi;
+  for (const [ansi, rows, scroll] of [[opened, [8, 9], '2S'], [back, [1, 2], '2T']] as const) {
+    const at = ansi.indexOf(`\x1b[${scroll}\x1b[r`); assert.ok(at >= 0, scroll);
+    const ground = /\x1b\[48;2;[\d;]+m[^m]*$/.exec(ansi.slice(0, at))?.[0]; assert.ok(ground, 'the page colour is set before');
+    assert.ok(ansi.slice(at).startsWith(`\x1b[${scroll}\x1b[r` + rows.map(y => `\x1b[${y};1H\x1b[2K`).join('')), scroll);
   }
 });

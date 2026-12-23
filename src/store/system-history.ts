@@ -22,7 +22,7 @@ export class SystemHistory {
   }
   emit(text: string, kind: SystemEvent['kind'] = 'command_result', ownerId = DIRECTOR_ID, activityId?: string, persist = true,
     options?: {action?: NonNullable<SystemEvent['action']>; presentation?: SystemPresentation; title?: string; diagnostic?: string; networkNotice?: NonNullable<SystemEvent['networkNotice']>;
-      externalReport?: NonNullable<SystemEvent['externalReport']>; time?: number; reentry?: boolean}): void {
+      externalReport?: NonNullable<SystemEvent['externalReport']>; time?: number; reentry?: boolean}): boolean {
     const report = options?.externalReport;
     if (report) {
       // Replay has already populated the store, including after a restart. Index only if a plugin publishes.
@@ -32,7 +32,15 @@ export class SystemHistory {
         for (const m of messageFrame(this.store.getSnapshot())) if (m.externalReport) seen.add(key(m.externalReport));
         this.reports = seen;
       }
-      if (this.reports.has(key(report))) return;
+      if (this.reports.has(key(report))) {
+        // A display-only report can be correlated later. Never rewrite history or wake twice.
+        if (report.replyTo) {
+          const message = messageFrame(this.store.getSnapshot()).findLast(m => !!m.externalReport && key(m.externalReport) === key(report));
+          if (message?.externalReport && !message.externalReport.replyTo) this.store.updateMessage(message.id,
+            {externalReport: {...message.externalReport, replyTo: report.replyTo}});
+        }
+        return false;
+      }
       this.reports.add(key(report));
     }
     const event: SystemEvent = {version: 1, id: randomUUID(), sessionId: this.sessionId, ownerId, kind, text,
@@ -43,11 +51,12 @@ export class SystemHistory {
       ...(options?.networkNotice ? {networkNotice: options.networkNotice} : {}),
       ...(options?.reentry ? {reentry: true} : {})};
     this.store.system(event);
-    if (!persist) return;
+    if (!persist) return true;
     this.pending.push(event);
     if (this.isPersistent()) void this.flush().catch(() => {
       this.emit('System history save failed; the UI record is kept and will be retried on the next save.', 'task_notice', ownerId, undefined, false);
     });
+    return true;
   }
   /** Drops any buffered, not-yet-flushed system events belonging to a recalled activity. */
   discardActivity(activityId: string): void {

@@ -119,8 +119,8 @@ export function createCommandContext(deps: CommandContextDeps): CommandContextBu
       };},
       get statusbarModules() {return statusbar.getSnapshot().modules;},
       get statusbarAppearance() {
-        const {style, colorScheme, gaugeCells} = statusbar.getSnapshot();
-        return {style, colorScheme, gaugeCells};
+        const {style, colorScheme, gaugeCells, modelMarks} = statusbar.getSnapshot();
+        return {style, colorScheme, gaugeCells, modelMarks};
       },
       get statusbarStatus() {return current();},
       get statusLines() {

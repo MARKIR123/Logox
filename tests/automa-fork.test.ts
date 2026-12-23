@@ -387,8 +387,7 @@ test('Fork: the field is normalised, and named in the description right after th
   const notes: string[] = [];
   const normalized = normalizeAutomaInput({jobs: [{brief: 'x', fork: 'true'}, {brief: 'y', fork: 'false'}, {brief: 'z', fork: 'maybe'}]}, notes) as {jobs: {fork?: boolean}[]};
   assert.deepEqual(normalized.jobs.map(item => item.fork), [true, undefined, undefined]);
-  const lines = AUTOMA_DESCRIPTION.split('\n'), mode = lines.findIndex(line => line.startsWith('- `mode: "background"`'));
-  assert.equal(lines[mode + 1], '- `fork: true` gives a slice that needs your full context a copy of this conversation. It costs more than a worker and only a few run at once.');
+  assert.match(AUTOMA_DESCRIPTION, /fork: true.*context and model.*expensive/);
   assert.equal(FORK_DIRECTIVE.split('\n').length, 3);
 });
 

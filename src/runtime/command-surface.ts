@@ -93,6 +93,7 @@ export type CommandSurface = Partial<CommandOrigin> & (
   | {readonly id: string; readonly kind: 'image'; readonly title: string; readonly path: string}
   /** The Notices page (`/notices`, the footer's `+N` badge): every persistent notice, pending first. The rows are read live by the terminal, never carried here. */
   | {readonly id: string; readonly kind: 'notices'; readonly title: string}
+  | {readonly id: string; readonly kind: 'gallery'; readonly title: string; readonly address: string; readonly staticMode: boolean}
   | {readonly id: string; readonly kind: 'settings'; readonly title: string; readonly items: readonly SettingsItem[]; readonly pages: readonly SettingsPageLink[];
       readonly saving?: boolean; readonly error?: string; readonly sub?: SettingsSubPage;
       /** The /theme page opened from the Theme row; it draws over the settings and Esc returns to them. */
@@ -110,6 +111,8 @@ export interface SettingsItem {
   readonly kind: 'boolean' | 'select' | 'number' | 'text';
   readonly options: readonly string[]; readonly labels?: Readonly<Record<string, string>> | undefined;
   readonly min?: number | undefined; readonly max?: number | undefined; readonly step?: number | undefined;
+  /** What a number counts, and the word for 0 when that means off. */
+  readonly unit?: string | undefined; readonly zero?: string | undefined;
   /** The saved value; the page keeps unsaved drafts itself. */
   readonly value: string | number | boolean;
 }

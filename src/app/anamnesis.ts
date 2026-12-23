@@ -13,7 +13,7 @@ import {type HarvestParts, type HarvestReport, type HarvestSource} from '../anam
 import {computeAnamnesisOverview, readProjectNotices, readProjectUsageRecords} from '../anamnesis/overview.js';
 import {LearnedReadState, memoryReadKey, skillReadKey} from '../anamnesis/read-state.js';
 import {SkillStore, type LearnedSkillRecord} from '../anamnesis/skills.js';
-import type {AnamnesisOverview} from '../runtime/anamnesis-view.js';
+import type {AnamnesisOverview, AnamnesisRevision, AnamnesisTarget} from '../runtime/anamnesis-view.js';
 import type {NoticeInput, ReadNotice} from '../runtime/notices.js';
 import {foldParts, updateFold} from './notices.js';
 import {builtinSkillsRoot, type Resources} from '../resources/manager.js';
@@ -70,6 +70,7 @@ export interface AnamnesisAppDeps {
   sessionNotices?(): readonly ReadNotice[];
   /** Project skill usage store: supplies reuse evidence and use counts for learned skills. */
   skillUsage?: SkillUsage | undefined;
+  history?: import('../store/asset-history.js').AssetHistory;
   /** Project resources & curator: reloads skills after edit/promote/demote and archives learned skills on delete. */
   resources?: Resources | undefined;
   options?: AnamnesisAppOptions | undefined;
@@ -79,7 +80,7 @@ const clock = (at: number): string => {const date = new Date(at); return String(
 export async function createAnamnesis(deps: AnamnesisAppDeps) {
   const {session, cwd, homeDir, stateDir, config, store, journal, actors, registry, contexts} = deps, options = deps.options ?? {};
   const dataDir = deps.dataDir ?? dirname(stateDir);
-  const memory = new MemoryStore(cwd, homeDir, deps.snapshots);
+  const memory = new MemoryStore(cwd, homeDir, deps.snapshots, deps.history?.memory.bind(deps.history));
   const readState = new LearnedReadState(dataDir, options.wall);
   const watermarks = new WatermarkStore(join(stateDir, 'sessions', session));
   const preferenceFile = new StateFile(join(homeDir, '.logox', 'anamnesis.json'), settingsSchema);
@@ -124,12 +125,13 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
   // Usage lands on the meter of the owner `anamnesis` (restored from the usage ledger like any other owner), so `/usage` lists it.
   void deps.configureMeter(ANAMNESIS_ID).catch(() => {});
   const skills = new SkillStore(
-    {user: join(homeDir, '.logox', 'skills'), project: join(cwd, '.logox', 'skills'), builtin: builtinSkillsRoot(), cwd},
+    {user: join(homeDir, '.logox', 'skills'), project: join(cwd, '.logox', 'skills'), builtin: builtinSkillsRoot(), cwd, dataDir, locks: deps.snapshots},
     options.today,
     deps.skillUsage ? {
       projectDeliveries: (name, revision) => deps.skillUsage!.projectDeliveries(name, revision),
       recordSession: (name, sessionId) => deps.skillUsage!.recordSession('project', name, sessionId),
     } : undefined,
+    deps.history?.learned.bind(deps.history),
   );
   const runner = new AnamnesisRunner({
     sessionId: session, cwd, journal, memory, watermarks,
@@ -256,7 +258,57 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
   }
   const service = new Anamnesis(session, store, runner, deps.busy, {renameTitle: deps.renameTitle, ...(options.wall ? {wall: options.wall} : {})});
 
+  // Resolve by live project identity, never by a path supplied by history or a client.
+  async function learning(kind: 'memory' | 'skill', name: string) {
+    if (!deps.history) return;
+    let path: string | undefined, revision: string | undefined;
+    if (kind === 'memory') {
+      const snapshot = await memory.snapshot();
+      path = snapshot.records.find(item => item.scope === 'project' && item.name === name)?.filePath;
+      if (path) revision = snapshot.revisions.get(path);
+    } else {
+      const matches = (await skills.listLearned()).filter(item => item.name === name);
+      if (matches.length !== 1 || matches[0]!.scope !== 'project') return;
+      ({path, revision} = matches[0]!);
+    }
+    if (!path || !revision) return;
+    const observed = await deps.history.learning(kind, name, path);
+    return observed && {path, observed, matches: revision === observed.revision};
+  }
   const api = {
+    async revision(target: AnamnesisTarget): Promise<AnamnesisRevision> {
+      try {
+        const current = target.scope === 'project' && await learning(target.kind, target.name);
+        if (!current || current.path !== target.filePath) return {reason: 'No recorded project write for this item.'};
+        const {at, source, event, revision, comparison} = current.observed;
+        const when = new Date(at).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
+        const label = source ? [source.via === 'harvest' ? 'Harvest fork' : source.via === 'tool' ? 'File tool' : 'Transcript review',
+          source.actor, when].join(' · ') + '\nSession ' + source.sessionId + (source.activityId ? '\nActivity ' + source.activityId : '') : event + ' · ' + when;
+        const latest = {source: label, latest: revision.slice(0, 12)};
+        if (!current.matches) return {...latest, reason: 'The current file differs from this recorded write. Review it manually.'};
+        if (!comparison) return {...latest, reason: 'This write has no previous version.'};
+        const diff = await comparison.diff();
+        const details = {...latest, previous: comparison.previous.slice(0, 12), diff};
+        if (!diff || /diff exceeds preview limit|\[Preview truncated\]/.test(diff)) return {...details, reason: 'Incomplete preview. Review manually.'};
+        return {...details, token: comparison.token};
+      } catch {return {reason: 'Cannot verify this version history.'};}
+    },
+    async restoreRevision(target: AnamnesisTarget, token: string) {
+      try {
+        const current = target.scope === 'project' && await learning(target.kind, target.name);
+        if (!current || !current.matches || current.path !== target.filePath || !current.observed.comparison || current.observed.comparison.token !== token) {
+          return {ok: false, message: 'The item or its history changed. Reopen the comparison.'};
+        }
+        const previous = await current.observed.comparison.bytes();
+        const store = target.kind === 'memory' ? memory : skills;
+        await store.restore({scope: 'project', name: target.name, path: current.path, revision: current.observed.revision}, previous);
+      } catch {return {ok: false, message: 'Cannot safely restore this item. Reopen it and review manually.'};}
+      try {
+        if (target.kind === 'memory') await refreshMemory();
+        else await deps.resources?.reload();
+      } catch {return {ok: true, message: 'Restored on disk. Use /reload to refresh.'};}
+      return {ok: true, message: 'Restored the previous version of ' + target.name + '.'};
+    },
     applyTitle: (runId: string) => service.applyTitle(runId),
     /** Starts a run now; throws while tasks run. `done` settles with the outcome and never rejects. While the Director's cache is warm it forks its request, otherwise it reads the transcript. */
     runNow(kind: RunKind): {runId: string; done: Promise<RunResult>} {
@@ -401,6 +453,10 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     },
   };
   const lifecycle = {
+    async learningSource(kind: 'memory' | 'skill', name: string) {
+      const current = await learning(kind, name);
+      return current?.matches ? current.observed.source : undefined;
+    },
     /** A keystroke: nothing happens (only a sent message interrupts a run). */
     noteDraft: () => service.noteDraft(),
     foregroundSubmitted: () => service.foregroundSubmitted(),

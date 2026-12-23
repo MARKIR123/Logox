@@ -6,6 +6,7 @@ import {commandCatalog, type CommandDefinition} from './commands.js';
 import {InputRejected} from './runtime/input-rejected.js';
 import {localCommand} from './runtime/session-query.js';
 import {pluginSessions, type Terminal, type TerminalCommand, type TerminalHooks, type TerminalPluginAPI} from './terminal-plugin.js';
+import {terminalTool, type RegisteredTerminalTool} from './extensions/terminal-tools.js';
 import {readBuild} from './terminal-launch.js';
 
 interface TerminalExtension {
@@ -45,24 +46,33 @@ export async function loadTerminalExtensions(native: Terminal, home: string, cwd
   // A command is visible to completion and dispatch at the same time.
   const commands = new Map<string, TerminalCommand & {session: ReturnType<typeof pluginSessions>}>();
   const reserved = new Set([...commandCatalog.map(c => c.name), 'plugins']);
+  const tools = new Map<string, RegisteredTerminalTool>();
+  const sources = new Map<string, ReturnType<typeof pluginSessions>>();
   const installed = scan(), statuses: string[] = [];
   const plugins: {name: string; hooks: TerminalHooks; session: ReturnType<typeof pluginSessions>; close: () => Promise<void>}[] = [];
   const context = Object.freeze({...env});
   for (const [name, digest] of installed) {
     const lifetime = new AbortController();
-    const session = pluginSessions(native, 'plugin-' + name.slice(0, -4).toLowerCase(), lifetime.signal);
+    const source = 'plugin-' + name.slice(0, -4);
+    const session = pluginSessions(native, source, lifetime.signal);
     const cleanups: (() => void | Promise<void>)[] = [];
     const close = () => {
       lifetime.abort();
       return dispose(cleanups, () => native.activeSession().systemNotice('Could not cleanly stop ' + name + '.', 'command_error'));
     };
     const pending = new Map<string, TerminalCommand>();
+    const staged = new Map<string, RegisteredTerminalTool>();
     let registering = true;
     try {
       if (digest === 'unreadable') throw new Error();
       const extension: TerminalExtension = await import(pathToFileURL(join(directory, name)).href);
       const hooks = await extension.activate({
         cwd, env: context, session,
+        registerTool(key, tool) {
+          const id = key.toLowerCase();
+          if (!registering || tools.has(id) || staged.has(id)) throw new Error('Plugin tool already registered.');
+          staged.set(id, terminalTool(key, tool, source, lifetime.signal));
+        },
         registerCommand(key, command) {
           if (!registering || !/^[a-z][a-z0-9_-]*$/.test(key) || typeof command.handler !== 'function' ||
               typeof command.description !== 'string' || !command.description.trim()) throw new Error('Invalid plugin command.');
@@ -77,11 +87,13 @@ export async function loadTerminalExtensions(native: Terminal, home: string, cwd
         },
       });
       registering = false;
-      if (!hooks && !pending.size && !cleanups.length) {lifetime.abort(); statuses.push(name + ' · inactive'); continue;}
-      // Publish the entire command set only after activation succeeds.
+      if (!hooks && !pending.size && !staged.size && !cleanups.length) {lifetime.abort(); statuses.push(name + ' · inactive'); continue;}
+      // Publish the entire extension only after activation succeeds.
+      for (const [id, tool] of staged) tools.set(id, tool);
+      sources.set(source, session);
       for (const [key, command] of pending) commands.set(key, {...command, session});
       plugins.push({name, hooks: hooks ?? {}, session, close});
-      statuses.push([name, 'active', ...[...pending.keys()].map(key => '/' + key)].join(' · '));
+      statuses.push([name, 'active', ...[...pending.keys()].map(key => '/' + key), ...[...staged.values()].map(t => t.registration.definition.name)].join(' · '));
       if (hooks?.restore && prior?.[name] !== undefined) {
         try {await hooks.restore(prior[name]);}
         catch {native.activeSession().systemNotice('Could not restore ' + name + '. Reconnect manually.', 'command_error');}
@@ -114,13 +126,27 @@ export async function loadTerminalExtensions(native: Terminal, home: string, cwd
     if (command) return command.handler(match?.[2] ?? '', command.session());
     native.activeSession().systemNotice(statuses.join('\n') || 'No terminal plugins installed.', 'command_result');
   };
+  function bind() {
+    if (!tools.size) return () => {};
+    const active = native.activeSession();
+    return active.terminalTools.bind([...tools.values()], source => {
+      if (active !== native.activeSession() || active.isChanging() || active.authentication.getSnapshot()) {
+        throw new InputRejected('Plugin session unavailable.');
+      }
+      return sources.get(source)!();
+    });
+  }
+  let unbind = bind();
   const unsubscribe = native.subscribeSession(() => {
+    unbind();
+    unbind = bind();
     for (const {name, hooks, session} of plugins) {
       try {void hooks.sessionChanged?.(session())?.catch(() => notice(name));} catch {notice(name);}
     }
   });
   application.close = () => closing ??= (async () => {
     unsubscribe();
+    unbind();
     try {await Promise.all(plugins.map(plugin => plugin.close()));} finally {await native.close();}
   })();
 

@@ -77,7 +77,7 @@ function advance(request: Extract<Interaction, {kind: 'question'}>, draft: Quest
 export const interaction: ToolInteractionAdapter = {
   describe({request, draft}) {
     if (request.kind !== 'question') return {editing: false, hint: ''};
-    if (draft.review) return {editing: false, hint: 'Review · Enter to submit · ↑↓ Select · ← or click a line to change'};
+    if (draft.review) return {editing: false, hint: 'Review · Enter to submit · ↑↓ Select · ↑ to tabs or click a line to edit'};
     const question = request.questions[draft.questionIndex];
     const optionCount = question?.options?.length ?? 0;
     const customRow = !question?.hideCustomInput || optionCount === 0;

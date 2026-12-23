@@ -74,8 +74,8 @@ export class Steps {
     if (this.groupThinking) this.store.updateMessage(this.groupThinking, {step: {...this.get(this.groupThinking), groupState: state}});
     this.groupId = undefined; this.groupThinking = undefined;
   }
-  tool(call: ToolCall, terminalVisibility?: Step['terminalVisibility']): string {
-    return this.create('tool', {title: defaultToolTitle(call), callId: call.id, call, ...(terminalVisibility ? {terminalVisibility} : {}), ...(this.groupId ? {groupId: this.groupId} : {}), state: 'queued', elapsedMs: 0}, call.name + '\n' + call.arguments);
+  tool(call: ToolCall, terminalVisibility?: Step['terminalVisibility'], facts?: Step['facts']): string {
+    return this.create('tool', {title: defaultToolTitle(call), callId: call.id, call, ...(facts ? {facts} : {}), ...(terminalVisibility ? {terminalVisibility} : {}), ...(this.groupId ? {groupId: this.groupId} : {}), state: 'queued', elapsedMs: 0}, call.name + '\n' + call.arguments);
   }
   private create(kind: 'thinking' | 'tool', step: Step, text: string): string {
     const stage = this.currentStage();
@@ -152,7 +152,7 @@ export class Steps {
   }
   finish(id: string, state: 'completed' | 'failed' | 'cancelled', text?: string, disposition?: Step['disposition'], planOutline?: string, denial?: Step['denial'], facts?: Step['facts']): Step {
     const previous = this.get(id), {runningSince: _, waiting: __, drafting: ___, interrupted: ____, briefCheck: _____, ...rest} = previous;
-    const step: Step = {...rest, state, elapsedMs: stepElapsed(previous, this.now()), ...(facts ? {facts} : {}), ...(disposition ? {disposition} : {}), ...(denial ? {denial} : {}), ...(planOutline ? {planOutline} : {})};
+    const step: Step = {...rest, state, elapsedMs: stepElapsed(previous, this.now()), ...(facts ? {facts: {...previous.facts, ...facts}} : {}), ...(disposition ? {disposition} : {}), ...(denial ? {denial} : {}), ...(planOutline ? {planOutline} : {})};
     this.stepsCache.set(id, step);
     try {
       this.store.updateMessage(id, {step, ...(text !== undefined ? {text} : {})});

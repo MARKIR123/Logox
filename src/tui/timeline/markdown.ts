@@ -23,6 +23,8 @@ export interface MarkdownLine {
   readonly copy?: BlockCopy & {readonly startCol: number; readonly endCol: number};
   /** Every row of a table: the `key` of its `copy`, so the whole table is one hover region. */
   readonly hoverKey?: number;
+  /** The rule that opens or closes a code, math or mermaid block. It says so itself: the same characters may stand in somebody's text. */
+  readonly fence?: 'open' | 'close';
 }
 export interface BlockCopy {readonly text: string; readonly label: string; readonly key: number}
 function glyphWidth(glyph: string): number {
@@ -80,38 +82,39 @@ interface WrapCellSpec {
   readonly width: number;
   readonly offset: number;
   readonly sourceEnd: number;
+  /** The unit (character, or grapheme) each line after the first begins with. */
+  readonly starts: readonly number[];
 }
 const wrapCellsCache = new WeakMap<WrapCellSpec, readonly (readonly SourceCell[])[]>();
+
+const shown = (glyph: string, width: number) => glyph === '\t' ? ' '.repeat(Math.min(width, 4)) : glyph;
 
 function computeWrapCells(spec: WrapCellSpec): readonly (readonly SourceCell[])[] {
   const cached = wrapCellsCache.get(spec);
   if (cached) return cached;
-  const {source, pieces, width, offset, sourceEnd} = spec;
+  const {source, pieces, width, offset, sourceEnd, starts} = spec;
   const perLine: SourceCell[][] = [];
-  let cells: SourceCell[] = [], used = 0;
+  let cells: SourceCell[] = [], used = 0, unit = 0, line = 0;
   let end = offset;
+  const add = (cellWidth: number, start: number, cellEnd: number) => {
+    if (unit++ === starts[line]) {perLine.push(cells); cells = []; used = 0; line++;}
+    cells.push({column: used, width: cellWidth, start, end: cellEnd});
+    used += cellWidth; end = cellEnd;
+  };
   for (const piece of pieces) {
     const contentIndex = source.slice(piece.start, piece.end).indexOf(piece.text);
     if (isPlainAsciiNoTab(piece.text)) {
       const len = piece.text.length;
       for (let index = 0; index < len; index++) {
-        if (used && used + 1 > width) {perLine.push(cells); cells = []; used = 0;}
         const cellStart = index === 0 ? piece.start : contentIndex >= 0 ? piece.start + contentIndex + index : end;
-        const cellEnd = index === len - 1 ? piece.end : contentIndex >= 0 ? piece.start + contentIndex + index + 1 : cellStart;
-        cells.push({column: used, width: 1, start: cellStart, end: cellEnd});
-        used += 1; end = cellEnd;
+        add(1, cellStart, index === len - 1 ? piece.end : contentIndex >= 0 ? piece.start + contentIndex + index + 1 : cellStart);
       }
       continue;
     }
     const parts = [...graphemes.segment(piece.text)];
     for (const [index, part] of parts.entries()) {
-      const displayed = part.segment === '\t' ? ' '.repeat(Math.min(width, 4)) : part.segment;
-      const cellWidth = glyphWidth(displayed);
-      if (used && used + cellWidth > width) {perLine.push(cells); cells = []; used = 0;}
       const cellStart = index === 0 ? piece.start : contentIndex >= 0 ? piece.start + contentIndex + part.index : end;
-      const cellEnd = index === parts.length - 1 ? piece.end : contentIndex >= 0 ? piece.start + contentIndex + part.index + part.segment.length : cellStart;
-      cells.push({column: used, width: cellWidth, start: cellStart, end: cellEnd});
-      used += cellWidth; end = cellEnd;
+      add(glyphWidth(shown(part.segment, width)), cellStart, index === parts.length - 1 ? piece.end : contentIndex >= 0 ? piece.start + contentIndex + part.index + part.segment.length : cellStart);
     }
   }
   if (cells.length) cells[cells.length - 1] = {...cells.at(-1)!, end: sourceEnd};
@@ -145,73 +148,88 @@ class LazyMarkdownLine implements MarkdownLine {
   }
 }
 
-function wrapPieces(source: string, pieces: readonly Piece[], width: number, offset: number, sourceEnd: number): MarkdownLine[] {
-  const spec: WrapCellSpec = {source, pieces, width, offset, sourceEnd};
-  let singleWidth: number | undefined;
-  if (pieces.length === 1) {
-    const piece = pieces[0]!;
-    const text = piece.text;
-    if (!text.includes('\t')) {
-      singleWidth = stringWidth(text);
-      if (singleWidth <= width) return [new LazyMarkdownLine(text, [piece], offset, sourceEnd, false, spec, 0)];
+/**
+ * The unit each further line begins with. With `words`, a line ends after a space or beside a wide character; the space stays at the end of its line, so the
+ * lines joined are still the whole text. A word wider than a line, and every line without `words`, breaks at the edge. `lead` units (a list or quote mark) never
+ * stand alone.
+ */
+function lineStarts(widths: readonly number[], spaces: readonly boolean[], width: number, words: boolean, lead: number): number[] {
+  const starts: number[] = [], count = widths.length;
+  const mayBreak = (at: number) => !spaces[at] && widths[at]! > 0 && (spaces[at - 1]! || widths[at]! > 1 || widths[at - 1]! > 1);
+  let ink = lead;
+  while (ink < count && spaces[ink]) ink++;
+  let begin = 0, used = 0, last = -1;
+  for (let at = 0; at < count; at++) {
+    if (words && at > ink && mayBreak(at)) last = at;
+    if (used && used + widths[at]! > width) {
+      let next = at;
+      if (last > begin && last < at) {
+        let word = widths[last]!;
+        for (let end = last + 1; end < count && word <= width && !mayBreak(end); end++) word += widths[end]!;
+        if (word <= width) next = last;
+      }
+      starts.push(next);
+      begin = next; used = 0;
+      for (let unit = next; unit < at; unit++) used += widths[unit]!;
     }
+    used += widths[at]!;
   }
-  const rows: MarkdownLine[] = [];
-  let linePieces: (MarkdownStyle & {text: string})[] = [], used = 0;
-  let start = offset, end = offset;
-  const appendPiece = (piece: Piece, text: string) => {
-    const last = linePieces.length > 0 ? linePieces[linePieces.length - 1] : undefined;
-    if (last && last.bold === piece.bold && last.italic === piece.italic && last.code === piece.code && last.muted === piece.muted) last.text += text;
-    else linePieces.push({...piece, text});
+  return starts;
+}
+
+/** Plain text by the same rule: a space stays at the end of its line, never at the start of the next. */
+export function wrapWords(text: string, width: number): string[] {
+  const parts = [...graphemes.segment(text)].map(part => part.segment);
+  const starts = lineStarts(parts.map(glyphWidth), parts.map(part => !part.trim()), Math.max(1, width), true, 0);
+  return [0, ...starts].map((from, line) => parts.slice(from, starts[line]).join(''));
+}
+
+function wrapPieces(source: string, pieces: readonly Piece[], width: number, offset: number, sourceEnd: number, words = true, lead = 0): MarkdownLine[] {
+  const oneLine = () => {
+    const joined: (MarkdownStyle & {text: string})[] = [];
+    for (const piece of pieces) append(joined, piece, piece.text);
+    const text = joined.length === 1 ? joined[0]!.text : joined.map(piece => piece.text).join('');
+    return [new LazyMarkdownLine(text, joined, offset, sourceEnd, false, {source, pieces, width, offset, sourceEnd, starts: []}, 0)];
   };
-  const flush = (softWrap: boolean) => {
-    const text = linePieces.length === 1 ? linePieces[0]!.text : linePieces.map(piece => piece.text).join('');
-    rows.push(new LazyMarkdownLine(text, linePieces, start, end, softWrap, spec, rows.length));
-    linePieces = []; used = 0; start = end;
-  };
+  if (pieces.every(piece => !piece.text.includes('\t')) && pieces.reduce((sum, piece) => sum + stringWidth(piece.text), 0) <= width) return oneLine();
+
+  const glyphs: string[][] = [], widths: number[] = [], spaces: boolean[] = [];
   for (const piece of pieces) {
-    const text = piece.text;
-    if (!text.includes('\t')) {
-      const pieceW = singleWidth ?? stringWidth(text);
-      if (used + pieceW <= width) {
-        appendPiece(piece, text);
-        used += pieceW;
-        end = piece.end;
-        continue;
-      }
-      if (isPlainAsciiNoTab(text)) {
-        const len = text.length;
-        const contentIndex = source.slice(piece.start, piece.end).indexOf(text);
-        let pos = 0;
-        while (pos < len) {
-          if (used >= width) flush(true);
-          const room = width - used;
-          const take = Math.min(room, len - pos);
-          const chunk = take === len ? text : text.slice(pos, pos + take);
-          appendPiece(piece, chunk);
-          used += take;
-          pos += take;
-          end = pos === len ? piece.end : contentIndex >= 0 ? piece.start + contentIndex + pos : end;
-        }
-        continue;
-      }
-    }
-    const contentIndex = source.slice(piece.start, piece.end).indexOf(text);
-    const parts = [...graphemes.segment(text)];
-    for (const [index, part] of parts.entries()) {
-      const displayed = part.segment === '\t' ? ' '.repeat(Math.min(width, 4)) : part.segment;
-      const cellWidth = glyphWidth(displayed);
-      if (used && used + cellWidth > width) flush(true);
-      // Transformations (list markers, tabs, fence labels) map to the whole original token.
-      const cellStart = index === 0 ? piece.start : contentIndex >= 0 ? piece.start + contentIndex + part.index : end;
-      const cellEnd = index === parts.length - 1 ? piece.end : contentIndex >= 0 ? piece.start + contentIndex + part.index + part.segment.length : cellStart;
-      appendPiece(piece, displayed);
-      used += cellWidth; end = cellEnd;
-    }
+    const ascii = isPlainAsciiNoTab(piece.text);
+    const parts = ascii ? piece.text.split('') : [...graphemes.segment(piece.text)].map(part => part.segment);
+    glyphs.push(parts);
+    for (const part of parts) {widths.push(ascii ? 1 : glyphWidth(shown(part, width))); spaces.push(!part.trim());}
   }
+  const starts = lineStarts(widths, spaces, width, words, lead), spec: WrapCellSpec = {source, pieces, width, offset, sourceEnd, starts};
+  const rows: MarkdownLine[] = [];
+  let line: (MarkdownStyle & {text: string})[] = [], unit = 0, start = offset, end = offset;
+  const flush = (softWrap: boolean) => {
+    rows.push(new LazyMarkdownLine(line.map(piece => piece.text).join(''), line, start, end, softWrap, spec, rows.length));
+    line = []; start = end;
+  };
+  pieces.forEach((piece, n) => {
+    const parts = glyphs[n]!, original = piece.text;
+    // Transformations (list markers, tabs, fence labels) map to the whole original token.
+    const contentIndex = source.slice(piece.start, piece.end).indexOf(original);
+    let from = 0, chars = 0;
+    while (from < parts.length) {
+      if (unit === starts[rows.length]) flush(true);
+      const next = starts[rows.length], to = next === undefined ? parts.length : Math.min(parts.length, from + next - unit);
+      const text = parts.slice(from, to).join('');
+      append(line, piece, text.replaceAll('\t', shown('\t', width)));
+      chars += text.length;
+      unit += to - from; from = to;
+      end = to === parts.length ? piece.end : contentIndex >= 0 ? piece.start + contentIndex + chars : end;
+    }
+  });
   end = sourceEnd;
   flush(false);
   return rows;
+}
+function append(line: (MarkdownStyle & {text: string})[], piece: Piece, text: string): void {
+  const last = line.at(-1);
+  if (last && last.bold === piece.bold && last.italic === piece.italic && last.code === piece.code && last.muted === piece.muted) last.text += text;
+  else line.push({...piece, text});
 }
 
 interface FenceState {readonly marker: string; readonly length: number}
@@ -269,7 +287,7 @@ function ruleRow(label: string, width: number, payload: string | undefined, star
     const startCol = width - TAIL_WIDTH;
     const labelled = head + COPY_HINT.length <= startCol;
     const left = labelled ? '── ' + label + ' ' + '─'.repeat(startCol - head) : '─'.repeat(startCol);
-    return {text: left + COPY_BUTTON + '─', pieces: [{text: left, muted: true}, {text: COPY_BUTTON, button: true}, {text: '─', muted: true}],
+    return {fence: 'open', text: left + COPY_BUTTON + '─', pieces: [{text: left, muted: true}, {text: COPY_BUTTON, button: true}, {text: '─', muted: true}],
       cells: labelled ? [{column: 0, width: head, start, end}] : [], start, end, softWrap: false, sourceBlock: {start, end},
       copy: {startCol, endCol: width - 1, text: payload, label, key: start}};
   }
@@ -281,14 +299,14 @@ function ruleRow(label: string, width: number, payload: string | undefined, star
   }
   const gap = left && used < width ? ' ' : '';
   const display = left + gap + '─'.repeat(width - used - gap.length);
-  return {text: display, pieces: [{text: display, muted: true}], cells: left ? [{column: 0, width: used, start, end}] : [],
+  return {fence: 'open', text: display, pieces: [{text: display, muted: true}], cells: left ? [{column: 0, width: used, start, end}] : [],
     start, end, softWrap: false, sourceBlock: {start, end}};
 }
 
 /** A block's closing rule: a plain `─` line (the block's one `Copy` lives on its top rule). `source` rows map to a source range (a closing fence); the others are decoration that selection skips. */
 function closeRule(width: number, start: number, end: number, source?: boolean): MarkdownLine {
   const text = '─'.repeat(width), mapped = source ? {sourceBlock: {start, end}} : {noSelect: true};
-  return {text, pieces: [{text, muted: true}], cells: [], start, end, softWrap: false, ...mapped};
+  return {fence: 'close', text, pieces: [{text, muted: true}], cells: [], start, end, softWrap: false, ...mapped};
 }
 
 /** Only the last five single-cell border glyphs change. Never index a wide language label by terminal column. */
@@ -395,7 +413,7 @@ export function layoutMarkdown(source: string, width: number, copy = false): rea
         const last = input[math.last]!, endOffset = last.offset + last.raw.length;
         const body = (latexToUnicode(math.latex) || math.latex).split('\n').filter(line => line.trim());
         const blockRows: MarkdownLine[] = [ruleRow('math', width, copy && math.latex ? math.latex : undefined, offset, endOffset)];
-        for (const line of body) blockRows.push(...wrapPieces(source, [{text: line, code: true, start: offset, end: endOffset}], width, offset, endOffset));
+        for (const line of body) blockRows.push(...wrapPieces(source, [{text: line, code: true, start: offset, end: endOffset}], width, offset, endOffset, false));
         blockRows.push(closeRule(width, endOffset, endOffset));
         blocks.push({offset, endOffset, raw, fenceAfter: undefined, isTable: false, open: false, rows: blockRows});
         for (const row of blockRows) rows.push(row);
@@ -405,7 +423,7 @@ export function layoutMarkdown(source: string, width: number, copy = false): rea
     }
     const text = safeText(raw);
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(text);
-    let pieces: Piece[];
+    let pieces: Piece[], words = true, lead = 0;
     if (marker && (!fence || (marker[1]![0] === fence.marker && marker[1]!.length >= fence.length && !marker[2]!.trim()))) {
       const closing = Boolean(fence);
       const lang = marker[2]!.trim(), closeAt = closing ? undefined : fenceClose(input, lineIndex, marker[1]![0]!, marker[1]!.length);
@@ -439,7 +457,7 @@ export function layoutMarkdown(source: string, width: number, copy = false): rea
       rows.push(fenceRow);
       continue;
     } else if (fence || (/^ {4}|^\t/.test(text) && !/^\s*(?:[-+*]|\d+[.)])\s+/.test(text))) {
-      pieces = [];
+      pieces = []; words = false;
       let cursor = 0;
       for (const match of text.matchAll(/\t/g)) {
         if (match.index > cursor) pieces.push({text: text.slice(cursor, match.index), start: offset + cursor, end: offset + match.index, code: true});
@@ -453,11 +471,15 @@ export function layoutMarkdown(source: string, width: number, copy = false): rea
       const quote = /^ {0,3}>\s?/.exec(text);
       const prefix = heading?.[0] ?? quote?.[0] ?? list?.[0] ?? '';
       pieces = inline(text.slice(prefix.length), offset + prefix.length, heading ? {bold: true} : quote ? {italic: true, muted: true} : {});
-      if (list || quote) pieces.unshift({text: list ? (list[1] ?? '') + (/\d/.test(prefix) ? prefix.trim() + ' ' : '• ') : '│ ', start: offset, end: offset + prefix.length, muted: true});
+      if (list || quote) {
+        const mark = list ? (list[1] ?? '') + (/\d/.test(prefix) ? prefix.trim() + ' ' : '• ') : '│ ';
+        pieces.unshift({text: mark, start: offset, end: offset + prefix.length, muted: true});
+        lead = mark.length;
+      }
       else if (prefix && pieces.length) pieces[0] = {...pieces[0]!, start: offset};
       if (!pieces.length && raw.length) pieces = [{text, start: offset, end: offset + raw.length}];
     }
-    const lineRows = wrapPieces(source, pieces, width, offset, offset + raw.length);
+    const lineRows = wrapPieces(source, pieces, width, offset, offset + raw.length, words, lead);
     blocks.push({offset, endOffset: offset + raw.length, raw, fenceAfter: fence, isTable: false, open: Boolean(fence) || pending, rows: lineRows});
     for (const row of lineRows) rows.push(row);
   }

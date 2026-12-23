@@ -53,8 +53,9 @@ test('实际 Ink 和独立画布切换会话：picker 取消保留草稿，切�
     const oldStore = app.store;
     await act(async () => {await app.submit('/new');}); await delay(25); await instance.waitUntilRenderFlush();
     assert.notEqual(app.store, oldStore);
-    assert.ok(!output.lines.some(line => /旧会话正文|主草稿|角色草稿|旧会话任务|Pick up where you left off/.test(line)), '新画布与输入中没有旧会话内容：' + output.lines.join('\n'));
-    await key('\r'); await key('\x07'); await key('\r');
+    assert.ok(!output.lines.some(line => /主草稿|角色草稿/.test(line)), '输入中没有旧会话的草稿：' + output.lines.join('\n'));
+    assert.ok(output.lines.some(line => line.includes('旧会话任务')), '启动页列出刚离开的会话');
+    await key('\x07'); await key('\r');
     assert.equal(calls, 1, '新会话的主窗口与角色窗口都没有残留草稿');
     await key('\x1b');
     assert.equal(app.tools, tools); assert.equal(app.resources, resources); assert.equal(app.extensions, extensions);

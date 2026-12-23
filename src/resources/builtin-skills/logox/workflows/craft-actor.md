@@ -35,7 +35,7 @@ One `AskUserQuestion` call:
 One `AskUserQuestion` call, built from Set 1 answers:
 1. `Name` - 3 names in the ensemble's style (a Greek concept tied to the role); description = meaning and why it fits.
 2. `Color` - 3 hex colors distinct from the roster and readable on a dark terminal; description = hue in words plus the hex.
-3. `Symbol` - 3 single-glyph symbols (one grapheme, no spaces) not used by the roster, in the style of ◈ ◎ ⊞ ✧.
+3. `Symbol` - 3 single-glyph symbols (one grapheme, no spaces) not used by the roster, in the style of ◈ ◬ ⬡ ✧.
 
 ### Step 4: Draft the Profile
 Single Markdown file, frontmatter then persona body:

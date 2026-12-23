@@ -69,9 +69,9 @@ export const initialDemoSceneState: DemoSceneState = {
 };
 
 export const demoRoles = {
-  aletheia: {name: 'Aletheia', role: 'Scout', symbol: '◇', color: cast.aletheia.color, task: 'Survey homepage, find problems'},
-  techne: {name: 'Techne', role: 'Builder', symbol: '⊞', color: cast.techne.color, task: 'Fix hero hierarchy and layout'},
-  kalon: {name: 'Kalon', role: 'Aesthete', symbol: '✧', color: cast.kalon.color, task: 'Tune homepage type, color, space'},
+  aletheia: {name: 'Aletheia', role: 'Scout', symbol: cast.aletheia.symbol, color: cast.aletheia.color, task: 'Survey homepage, find problems'},
+  techne: {name: 'Techne', role: 'Builder', symbol: cast.techne.symbol, color: cast.techne.color, task: 'Fix hero hierarchy and layout'},
+  kalon: {name: 'Kalon', role: 'Aesthete', symbol: cast.kalon.symbol, color: cast.kalon.color, task: 'Tune homepage type, color, space'},
 } as const;
 
 export function isFoldOpen(state: Pick<DemoSceneState, 'folds'>, id: string, fallback = false): boolean {

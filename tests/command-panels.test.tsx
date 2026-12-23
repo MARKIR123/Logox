@@ -1,4 +1,5 @@
 import test from 'node:test';
+import {APPROVAL_SETTLE_MS} from '../src/tui/interactions/approval-view.js';
 import assert from 'node:assert/strict';
 import {PassThrough} from 'node:stream';
 import {TerminalScreen} from './terminal-screen.js';
@@ -56,7 +57,8 @@ test('实际 Ink picker：搜索、跳过禁用、翻页、取消；页签保留
     await key('\t');
     await act(async () => surfaces.openPage('LOGOX', [{id: 'status', title: '状态', lines: ['第一页面']}, {id: 'config', title: '配置', lines: Array.from({length: 40}, (_, i) => '配置行 ' + i)}], 'status'));
     await instance.waitUntilRenderFlush(); assert.match(frame(output), /第一页面/); assert.doesNotMatch(frame(output), /保留我的草稿/);
-    await key('\x1b[C'); assert.match(frame(output), /配置行 0/);
+    await key('\x1b[A'); await key('\x1b[C'); assert.match(frame(output), /❯ 配置/);
+    await key('\x1b[B'); assert.match(frame(output), /配置行 0/);
     await key('\x1b[6~'); assert.doesNotMatch(frame(output), /配置行 0/);
     output.columns = 32; output.rows = 10;
     await act(async () => {output.emit('resize');}); await instance.waitUntilRenderFlush();
@@ -65,6 +67,8 @@ test('实际 Ink picker：搜索、跳过禁用、翻页、取消；页签保留
     await key('\t'); assert.match(frame(output), /第一页面/);
     await key('\x03'); assert.ok(surfaces.getSnapshot(), 'Ctrl+C 不关闭命令界面');
     await key('\x1b'); assert.equal(surfaces.getSnapshot(), null); assert.equal(store.interactions.list()[0]!.status, 'pending');
+    // Returning from a full-screen surface starts a fresh approval guard.
+    await act(async () => {await delay(APPROVAL_SETTLE_MS + 10);});
     await key('\r'); assert.equal((await ticket.result).status, 'answered', '页签退出仍聚焦原审批');
     await key('\r'); assert.deepEqual(submissions, ['保留我的草稿']);
     let signal!: AbortSignal;

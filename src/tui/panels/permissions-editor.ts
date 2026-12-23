@@ -24,13 +24,14 @@ const SCOPES = ['project', 'user', 'session'] as const;
 export interface RuleForm {readonly field: number; readonly decision: number; readonly tool: string; readonly pattern: string; readonly scope: number; readonly error: string}
 export interface PermissionsUi {
   readonly draftMode?: string | undefined;
+  /** -1 is Mode; nonnegative indices identify rules, ordered visually by scope. */
   readonly selected: number;
   /** Rule id waiting for an inline y/n. */
   readonly confirmDelete?: string | undefined;
   readonly form?: RuleForm | undefined;
   readonly error: string;
 }
-export const initialPermissionsUi: PermissionsUi = {selected: 0, error: ''};
+export const initialPermissionsUi: PermissionsUi = {selected: -1, error: ''};
 export interface EditorKey {readonly return?: boolean; readonly escape?: boolean; readonly tab?: boolean; readonly shift?: boolean; readonly upArrow?: boolean; readonly downArrow?: boolean;
   readonly leftArrow?: boolean; readonly rightArrow?: boolean; readonly delete?: boolean; readonly backspace?: boolean; readonly ctrl?: boolean; readonly meta?: boolean}
 export interface EditorStep {readonly ui: PermissionsUi; /** Action for `onAction` (`set_mode:`, `delete_rule:`, `add_rule:`). */ readonly action?: string; /** The key was consumed (Esc is not when nothing is open). */ readonly handled: boolean}
@@ -74,7 +75,8 @@ export function reducePermissions(data: PermissionsPageData, ui: PermissionsUi, 
     const choice = form.field === 0 || form.field === 3;
     if (choice && (key.leftArrow || key.rightArrow || input === ' ')) {
       const delta = key.leftArrow ? -1 : 1;
-      return {ui: {...ui, form: form.field === 0 ? {...form, decision: cycle(form.decision, DECISIONS.length, delta), error: ''} : {...form, scope: cycle(form.scope, scopes.length, delta), error: ''}}, handled: true};
+      const next = (at: number, length: number) => input === ' ' ? cycle(at, length, delta) : Math.max(0, Math.min(length - 1, at + delta));
+      return {ui: {...ui, form: form.field === 0 ? {...form, decision: next(form.decision, DECISIONS.length), error: ''} : {...form, scope: next(form.scope, scopes.length), error: ''}}, handled: true};
     }
     if (!choice) {
       const name = form.field === 1 ? 'tool' : 'pattern';
@@ -92,21 +94,21 @@ export function reducePermissions(data: PermissionsPageData, ui: PermissionsUi, 
   }
   const ids = data.mode.options.map(option => option.id), shown = ui.draftMode ?? data.mode.current;
   const step = key.leftArrow ? -1 : key.rightArrow || input === ' ' || input === 'm' || input === 'M' ? 1 : 0;
-  if (step && ids.length) {
+  if (step && ids.length && !selectedRule(data, ui)) {
     const at = Math.max(0, ids.indexOf(shown));
     const next = ids[key.leftArrow || key.rightArrow ? Math.max(0, Math.min(ids.length - 1, at + step)) : cycle(at, ids.length, step)]!;
     return {ui: {...ui, draftMode: next === data.mode.current ? undefined : next, error: ''}, handled: true};
   }
-  if (key.return) return ui.draftMode && ui.draftMode !== data.mode.current ? {ui, action: 'set_mode:' + ui.draftMode, handled: true} : {ui, handled: true};
+  if (key.return) return !selectedRule(data, ui) && ui.draftMode && ui.draftMode !== data.mode.current ? {ui, action: 'set_mode:' + ui.draftMode, handled: true} : {ui, handled: true};
   if (key.upArrow || key.downArrow) {
     const order = [...ruleGroups(data).values()].flat();
     const at = order.indexOf(Math.min(ui.selected, order.length - 1));
-    const next = Math.max(0, Math.min(order.length - 1, at + (key.upArrow ? -1 : 1)));
-    return {ui: {...ui, selected: order[next] ?? 0}, handled: true};
+    const next = Math.max(-1, Math.min(order.length - 1, at + (key.upArrow ? -1 : 1)));
+    return {ui: {...ui, selected: order[next] ?? -1}, handled: true};
   }
   if (input === 'n' || input === 'N') return {ui: {...ui, form: newForm(), error: ''}, handled: true};
-  if ((input === 'x' || input === 'X' || key.delete) && data.rules.length) {
-    const rule = selectedRule(data, ui)!;
+  const rule = selectedRule(data, ui);
+  if ((input === 'x' || input === 'X' || key.delete) && rule) {
     return {ui: {...ui, confirmDelete: rule.id, error: ''}, handled: true};
   }
   return {ui, handled: false};
@@ -128,8 +130,8 @@ export function reduceClick(data: PermissionsPageData, ui: PermissionsUi, click:
   }
   const base: PermissionsUi = {...ui, confirmDelete: undefined};
   switch (click.kind) {
-    case 'mode': return {ui: {...base, draftMode: click.id === data.mode.current ? undefined : click.id, error: ''}, handled: true};
-    case 'save-mode': return reducePermissions(data, base, '', {return: true});
+    case 'mode': return {ui: {...base, selected: -1, draftMode: click.id === data.mode.current ? undefined : click.id, error: ''}, handled: true};
+    case 'save-mode': return reducePermissions(data, {...base, selected: -1}, '', {return: true});
     case 'rule': return {ui: {...base, selected: Math.max(0, Math.min(data.rules.length - 1, click.index))}, handled: true};
     case 'delete': {
       const rule = data.rules[click.index];
@@ -147,16 +149,17 @@ export interface EditorView {readonly rows: readonly EditorRow[]; /** Row index 
 
 /** Mock section 3: mode selector, a rules list grouped by scope, and this run's approval statistics. */
 /** `windowColor`: the actor colour of the window showing the page; the selected mode, rule and field take it with the `❯` cursor. */
-export function permissionsView(data: PermissionsPageData, ui: PermissionsUi, columns: number, now = Date.now(), windowColor?: string): EditorView {
+export function permissionsView(data: PermissionsPageData, ui: PermissionsUi, columns: number, now = Date.now(), windowColor?: string, focused = true): EditorView {
   const selectedColor = selectionLook({selected: true, windowColor}).color;
   const rows: EditorRow[] = [];
   const shown = ui.draftMode ?? data.mode.current, dirty = ui.draftMode !== undefined && ui.draftMode !== data.mode.current;
   const compact = columns < 46;
+  const modeFocused = focused && !ui.form && !selectedRule(data, ui);
   const modeRow: EditorCell[] = [{text: compact ? 'Mode ' : 'Mode  ', color: palette.panelLabel}, ...data.mode.options.flatMap((option, index): EditorCell[] => [
     ...(index && !compact ? [{text: '   ', color: palette.fg}] : []),
     ...(() => {
       const hit: EditorClick = {kind: 'mode', id: option.id};
-      return option.id === shown ? [{text: SELECT_LEAD, color: selectedColor, bold: true, lead: true as const, hit}, {text: option.id, color: selectedColor, bold: true, hit}]
+      return option.id === shown ? [{text: modeFocused ? SELECT_LEAD : '◆ ', color: selectedColor, bold: true, lead: true as const, hit}, {text: option.id, color: selectedColor, bold: true, hit}]
         : [{text: SELECT_BLANK, color: palette.muted, lead: true as const, hit}, {text: option.id, color: palette.muted, hit}];
     })(),
   ])];
@@ -179,7 +182,7 @@ export function permissionsView(data: PermissionsPageData, ui: PermissionsUi, co
   for (const [scope, group] of ruleGroups(data)) {
     rows.push([{text: '  ' + scope, color: palette.panelLabel}]);
     for (const at of group) {
-      const rule = data.rules[at]!, active = at === selectedIndex, stats = rule.hits ? rule.hits + ' hit' + (rule.hits === 1 ? '' : 's') + ' · ' + ageLabel(rule.lastHit, now) : 'no hits';
+      const rule = data.rules[at]!, active = focused && !ui.form && at === selectedIndex, stats = rule.hits ? rule.hits + ' hit' + (rule.hits === 1 ? '' : 's') + ' · ' + ageLabel(rule.lastHit, now) : 'no hits';
       const confirming = ui.confirmDelete === rule.id;
       const pattern = safeText(rule.pattern), room = Math.max(8, columns - 4 - 6 - stringWidth(rule.tool) - 2 - stringWidth(stats) - 2);
       if (active) focusRow = rows.length;
@@ -231,7 +234,8 @@ export function permissionsView(data: PermissionsPageData, ui: PermissionsUi, co
   if (ui.error) rows.push([{text: '▲ ' + ui.error, color: palette.error}]);
   const footer = form ? columns < 66 ? '↑↓ Field · Enter Add · Esc Cancel' : 'Tab / ↑↓ Field · ←→ Choose · type to edit · Enter Add · Esc Cancel'
     : ui.confirmDelete ? 'y Delete · any other key Cancel'
+    : !modeFocused ? columns < 55 ? 'n Add · x / Del Delete · Esc Back' : '↑↓ Rule · n Add · x / Del Delete · Esc Back'
     : dirty ? compact ? 'Enter Save mode · Esc Discard' : 'Enter Save mode · ←→ Change · Esc Discard'
-    : columns < 55 ? 'n Add · x / Del Delete · Esc Back' : '←→ Mode · ↑↓ Rule · n Add · x / Del Delete · Esc Back';
+    : columns < 55 ? '←→ Mode · n Add · Esc Back' : '←→ Mode · ↑↓ Rule · n Add · Esc Back';
   return {rows, focusRow, footer};
 }

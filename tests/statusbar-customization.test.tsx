@@ -18,10 +18,10 @@ import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
-async function fixture() {
+async function fixture(model = 'test-model') {
   const root = await mkdtemp(join(tmpdir(), 'logox-statusbar-composition-')), path = join(root, '.logox', 'statusbar.json');
   const oldTheme = {...palette};
-  const config = await loadConfig(root, {permissions: {mode: 'default'}, provider: {model: 'test-model', context_window: 8192}}, {}, root, root);
+  const config = await loadConfig(root, {permissions: {mode: 'default'}, provider: {model, context_window: 8192}}, {}, root, root);
   let calls = 0, networkCalls = 0;
   const app = await createApplication({cwd: root, config, env: {}, resourceOptions: {home: root, boundary: root}, authPath: join(root, 'auth.json'),
     fetcher: async () => {networkCalls++; throw new Error('No network request is allowed for settings configuration');},
@@ -54,6 +54,31 @@ async function fixture() {
   };
 }
 
+test('Critters click preserves the draft; /critters restores the perch without a model call in both styles', async () => {
+  const {applyThemePreset} = await import('../src/config/theme-presets.js');
+  const {activeTheme, activeThemeFamily, setActiveTheme} = await import('../src/config/theme-palette.js');
+  const {applyUiSettings, uiSettings} = await import('../src/config/ui-settings.js');
+  const previous = uiSettings(), family = activeThemeFamily(), theme = activeTheme();
+  for (const retro of [false, true]) {
+    const f = await fixture();
+    try {
+      if (retro) await act(async () => {applyThemePreset('moonlight', 'retro-modern');});
+      await f.resize(140, 38);
+      await f.key('preserve me');
+      const row = f.output.lines.find(line => line.includes('Critters'));
+      assert.ok(row, f.text());
+      await f.clickLabel('Critters', row.indexOf('Critters') + 3);
+      await f.until(/Critters off/);
+      assert.equal(JSON.parse(await readFile(f.uiPath, 'utf8')).theater, 'off');
+      assert.match(f.text(), /preserve me/);
+      await f.key('\x15'); await f.key('/critters'); await f.key('\r');
+      await waitFor(async () => {await f.flush(); return f.text();}, text => text.includes('Critters') && !text.includes('Critters off'), {label: 'critter switch back on'});
+      assert.equal(JSON.parse(await readFile(f.uiPath, 'utf8')).theater, 'always');
+      assert.equal(f.calls, 0);
+    } finally {await f.close(); setActiveTheme(theme, family); applyUiSettings(previous);}
+  }
+});
+
 test('statusbar is discoverable through command completion and public help', () => {
   assert.ok(commandSuggestions({text: '/statusb', cursor: 8}, emptyCommandContext).some(item => item.label === '/statusbar'));
   assert.match(commandHelp(), /\/statusbar/);
@@ -72,7 +97,7 @@ test('settings and read-only config are separately discoverable in catalog, help
     assert.equal(suggestion.replacement, '/' + name);
     assert.equal(suggestion.execute, true);
   }
-  assert.match(commandHelp(), /\/settings: .*Appearance.*status bar/);
+  assert.match(commandHelp(), /\/settings: .*Appearance.*permissions/);
   assert.match(commandHelp(), /\/config: .*effective.*configuration.*read-only/);
 });
 
@@ -87,6 +112,26 @@ test('typing the discoverable statusbar command opens the live editor without a 
   } finally {await f.close();}
 });
 
+test('model marks preview locally, save to the live bar and reopen in the editor', async () => {
+  const f = await fixture('gpt-6.3-astra');
+  try {
+    await f.open('/statusbar');
+    assert.match(f.text(), /Model marks: Generic/);
+    assert.match(f.text(), /\uf4b8 gpt-6\.3-astra/);
+    await f.clickLabel('Model marks:');
+    assert.match(f.text(), /Model marks: Nerd Fonts 3\.5\+/);
+    assert.match(f.text(), /\uec81 gpt-6\.3-astra/);
+    assert.equal(f.app.statusbar.getSnapshot().modelMarks, 'generic');
+    await f.key('\r');
+    assert.equal(JSON.parse(await readFile(f.path, 'utf8')).modelMarks, 'brand');
+    await f.until(/\uec81 gpt-6\.3-astra/);
+    await f.open('/statusbar');
+    assert.match(f.text(), /Model marks: Nerd Fonts/);
+    await f.key('\x1b[B'.repeat(3)); await f.key(' ');
+    await f.key('\r'); await f.until(/\uf4b8 gpt-6\.3-astra/);
+  } finally {await f.close();}
+});
+
 test('style, palette and modules preview locally; rapid edits accumulate and Escape discards the whole composition', async () => {
   const f = await fixture();
   try {
@@ -95,7 +140,7 @@ test('style, palette and modules preview locally; rapid edits accumulate and Esc
     await f.key('\x1b[C\x1b[C'); assert.match(f.text(), /Style: Pipes/, 'Two rapid cycles return to Pipes');
     await f.key('\x1b[C'); assert.match(f.text(), /Style: Starship/);
     await f.key('\x1b[B'); await f.key('\x1b[C\x1b[C'); assert.match(f.text(), /Palette: dracula/);
-    await f.key('\x1b[B'); await f.key('\x1b[B'); await f.key(' '); await f.key('\x1b[C');
+    await f.key('\x1b[B'); await f.key('\x1b[B'); await f.key('\x1b[B'); await f.key(' '); await f.key('\x1b[C');
     assert.match(f.text(), /Model +\[✓\].*\n +❯ Role +‹ \[ \] ›/, 'Reordering affects the selected module, not Style or Palette');
     assert.match(f.text(), /\ue0b0|\ue0b6/, 'Preview uses actual Starship framing');
     assert.equal(f.app.statusbar.getSnapshot(), original, 'Preview never publishes live preferences');
@@ -113,7 +158,8 @@ test('settings saves appearance and motion through the data-driven page and keep
     await f.open('/settings');
     const page = f.app.surfaces.getSnapshot(); assert.ok(page?.kind === 'settings');
     assert.match(f.text(), /Settings/); assert.match(f.text(), /Appearance · \d+/); assert.match(f.text(), /Animations/);
-    await f.key('\x1b[B'); await f.key('\x1b[C');
+    await f.key('\x1b[B'.repeat(2)); // Theme → Style → Cursor
+    await f.key('\x1b[C');
     await f.key('\x1b[B'); await f.key('\x1b[D');
     assert.match(f.text(), /1? ?unsaved/); assert.match(f.text(), /\[ \]/);
     await f.key('\x13');
@@ -164,7 +210,7 @@ test('failed composition save retains the exact draft and original file, then re
     await act(async () => {await f.app.statusbar.save(defaultStatusbar);});
     const original = await readFile(f.path, 'utf8'), before = f.app.statusbar.getSnapshot();
     await f.open('/statusbar'); await f.key('\x1b[C');
-    await f.key('\x1b[B\x1b[B\x1b[B'); await f.key(' ');
+    await f.key('\x1b[B'.repeat(4)); await f.key(' ');
     await writeFile(f.path, '{broken');
     await f.key('\r');
     const failed = f.app.surfaces.getSnapshot(); assert.equal(failed?.kind, 'page');
@@ -186,6 +232,7 @@ test('mouse controls match keyboard and narrow layouts retain an editable module
     await f.clickLabel('Style:', 94); assert.match(f.text(), /Style: Pipes/, 'Left chevron cycles backward');
     await f.clickLabel('Palette:'); assert.match(f.text(), /Palette: gruvbox/);
     await f.key('\x1b[B'); await f.key('\x1b[B');
+    await f.key('\x1b[B');
     const role = () => f.output.lines.find(line => line.includes('❯ Role'))!;
     await f.clickLabel('❯ Role', role().indexOf('›'));
     assert.match(f.text(), /Model +\[✓\] *\n +❯ Role +‹ \[✓\] ›/, 'only the focused Role shows reorder arrows while Model is hovered');

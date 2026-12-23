@@ -10,7 +10,7 @@ import type {ToolCall} from '../../runtime/messages.js';
 import {BATCH_REFUSAL, RETRY_INVALID_CALL} from '../../tools/tool-errors.js';
 import {baseCardTitle, shortenPaths} from '../../tools/ui-format.js';
 import type {createBuilder, FrameWrap, SceneAction, SceneSegment} from './scene.js';
-import {CORNER_INDENT, hostFrame, indented, lead, pushCornerRow} from './corner-core.js';
+import {CORNER_INDENT, hostFrame, indented, LEAD, pushCornerRow} from './corner-core.js';
 import type {ImageSlot} from '../terminal/image-graphics.js';
 
 /**
@@ -82,6 +82,8 @@ export interface ToolCardOptions {
   readonly title: string;
   /** Styled title pieces (a link, a coloured actor name); `title` stays the plain-text fallback. */
   readonly titleSegments?: readonly SceneSegment[];
+  /** Request content is available before the result and survives failures, beside their own corner. */
+  readonly request?: Pick<ToolView, 'preview' | 'body' | 'fixed'>;
   /** Replaces the corner label `Error` of a failed call (`Refused` for a rejected Plan call). */
   readonly faultLabel?: string;
   /** Builds the user view from the result text (without the tool-name line) once the tool has completed. */
@@ -343,12 +345,13 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
   let view: ToolView | undefined;
   if (failed && !options.handlesFailure) view = failureView(result, step ?? false, context.cwd);
   else if (done || (failed && options.handlesFailure)) view = options.view?.(result);
+  if (options.request) view = {...view, ...options.request};
   const fault = view?.fault && options.faultLabel && view.fault.label === 'Error' ? {...view.fault, label: options.faultLabel} : view?.fault;
   const expanded = context.isOpen?.(expanderId(message.id)) ?? false;
   // Folded, the result hangs in a corner under the header; open (like an actor card) it moves into the header, `· Error · <reason>`, and any reason line the output does
   // not already carry opens the body.
   // A short header cannot hold both the save and the command failure. Keep the error corner visible.
-  const keepCorner = step?.facts?.file && (frame?.innerWidth ?? builder.contentWidth) < 48;
+  const keepCorner = options.request || step?.facts?.file && (frame?.innerWidth ?? builder.contentWidth) < 48;
   const opened = Boolean(open && !view?.fixed && fault && !keepCorner);
   let expandedSummary = view?.expandedSummary, body = view?.body;
   if (opened && fault) {
@@ -367,6 +370,7 @@ export function renderToolCard(context: ToolRenderContext, options: ToolCardOpti
     ...(options.titleSegments ? {titleSegments: options.titleSegments.map((segment, index) => ({...segment,
       selectionKey: segment.selectionKey ?? message.id + (index ? ':title_' + index : ':title'), selectionOffset: segment.selectionOffset ?? 0}))} : {}),
     mark: view?.mark ?? options.mark,
+    ...(options.request ? {wrapTitle: true} : {}),
     ...(view?.markColor ? {markColor: view.markColor} : {}),
     ...(view?.summary?.length ? {summarySegments: view.summary} : {}),
     ...(expandedSummary !== undefined ? {expandedSummarySegments: expandedSummary} : {}),
@@ -444,12 +448,11 @@ export interface CornerFault {
  * corner hangs under (an actor card's is the actor's colour; default the host frame's surface, a tool row's); `Error` keeps its colour (it names the failure); the rest of the row takes the hover look.
  */
 export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block: {id: string; fault: CornerFault; expanded: boolean; bodyExpanded: boolean; frame?: FrameWrap | undefined; hoverColor?: string | undefined;
-  body?: ToolBody;
-  /** The rail's colour when the corner ends an open card's rail (`corner-core.ts:pushCornerRow`). */ railEnd?: string | undefined}): void {
+  body?: ToolBody;}): void {
   const f = hostFrame(builder, block.frame), tone = toneOf(block.fault);
   const lines = block.fault.lines.map(line => line.replace(/\s+$/, '')).filter(line => line.trim());
   const headline = (lines[0] ?? '').replace(/\s+/g, ' ').trim(), label = block.fault.label;
-  const room = f.innerWidth - stringWidth(lead(block.railEnd)) - stringWidth(label) - 3 - FOLD_MARK_COLS - 1;
+  const room = f.innerWidth - stringWidth(LEAD) - stringWidth(label) - 3 - FOLD_MARK_COLS - 1;
   const collapsible = lines.length > 1 || (headline !== '' && stringWidth(headline) > room);
   const expanded = collapsible && block.expanded, foldId = faultFoldId(block.id);
   const hovered = collapsible && builder.hoveredFoldId === foldId;
@@ -463,7 +466,7 @@ export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block
   }
   if (collapsible) pieces.push(foldMark(expanded, hovered, windowColor));
   const first = builder.rows.length;
-  const drawn = pushCornerRow(builder, foldId, pieces, f, block.railEnd);
+  const drawn = pushCornerRow(builder, foldId, pieces, f);
   if (collapsible) {
     const action: SceneAction = {kind: 'toggle_fold', foldId}, hoverColor = block.hoverColor ?? f.surfaceColor;
     for (let index = first; index < builder.rows.length; index++) {
@@ -471,5 +474,5 @@ export function pushCornerFault(builder: ReturnType<typeof createBuilder>, block
       builder.rows[index] = patchRow(row, {action, hover: {foldId, startCol: row.gutterCols, endCol}, hits: [{startCol: row.gutterCols, endCol, action}], ...(hoverColor ? {hoverColor} : {})});
     }
   }
-  if (expanded) pushToolBody(builder, foldId, f.surfaceColor ?? builder.surfaceColor, indented(f, (block.railEnd ? 0 : CORNER_INDENT) + 2), block.body ?? {lines: lines.map(prose => ({prose, color: tone}))}, block.bodyExpanded);
+  if (expanded) pushToolBody(builder, foldId, f.surfaceColor ?? builder.surfaceColor, indented(f, CORNER_INDENT + 2), block.body ?? {lines: lines.map(prose => ({prose, color: tone}))}, block.bodyExpanded);
 }

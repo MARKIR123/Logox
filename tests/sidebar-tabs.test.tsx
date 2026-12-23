@@ -19,8 +19,8 @@ import {SIDEBAR_USAGE} from '../src/commands/tasks-page.js';
 import {FadeSet} from '../src/tui/panels/hover-fade.js';
 import {sideLine} from '../src/tui/panels/sidebar-frame.js';
 import {palette} from '../src/tui/appearance/theme.js';
-import {SIDEBAR_TABS, TOGGLE_ICON, activateTab, buildTabMenu, closeTab, cycleTab, headerTargetAt, initialTabMenu, normalizeTabs, openTab, overlayTabMenu, stepTabMenuKey, stepTabMenuMouse, tabHeader, tabIcon, type SidebarTabsState} from '../src/tui/panels/sidebar-tabs.js';
-import {PLAN_ACT_PREFIX, PLAN_EMPTY_TEXT, PLAN_PROGRAMME_ID, PLAN_TASK_PREFIX, changesModel, compact, emptyListView, paintList, planModel, stepListKey, stepListMouse, usageModel} from '../src/tui/panels/sidebar-pages.js';
+import {SIDEBAR_TABS, TOGGLE_ICON, activateTab, adjacentTab, buildTabMenu, closeTab, cycleTab, headerTargetAt, initialTabMenu, normalizeTabs, openTab, overlayTabMenu, stepTabMenuKey, stepTabMenuMouse, tabHeader, tabIcon, type SidebarTabsState} from '../src/tui/panels/sidebar-tabs.js';
+import {PLAN_ACT_PREFIX, PLAN_EMPTY_TEXT, PLAN_PROGRAMME_ID, PLAN_TASK_PREFIX, changesModel, compact, emptyListView, listAtTop, paintList, planModel, stepListKey, stepListMouse, usageModel} from '../src/tui/panels/sidebar-pages.js';
 import {actModel, directorCloses, programme} from '../src/runtime/team-acts.js';
 import {taskGraph} from '../src/runtime/task-graph.js';
 import {projectDelegations} from '../src/runtime/delegations.js';
@@ -131,6 +131,40 @@ test('the header bar: active tab shows full title with heavy accent rule, inacti
     assert.ok(text(narrow.strip).trimEnd().endsWith(TOGGLE_ICON), 'toggle at ' + width);
   }
   assert.ok(text(tabHeader(all, 38).strip).includes('+'), '+ stays available when all tabs are open');
+});
+
+test('the header strip as a keyboard stop: ← → walk the open tabs without wrapping and the active tab takes the ❯ cursor in its own cell', () => {
+  const state = openTab(openTab(normalizeTabs(['team']), 'plan'), 'usage');
+  assert.equal(adjacentTab(state, 1), state, 'the last tab stays put: walking the strip never wraps');
+  let walk = adjacentTab(state, -1);
+  assert.equal(walk.active, 'plan');
+  walk = adjacentTab(walk, -1);
+  assert.equal(walk.active, 'team');
+  assert.equal(adjacentTab(walk, -1), walk, 'the first tab stays put too');
+  assert.equal(adjacentTab(adjacentTab(state, -1), 1).active, 'usage', 'and forward again');
+  // The cursor replaces the active tab's leading cell: the strip keeps its width and every hit region.
+  const rest = tabHeader(state, 38), lit = tabHeader(state, 38, undefined, undefined, undefined, undefined, {barFocused: true});
+  assert.ok(!text(rest.strip).includes('❯'), 'no cursor at rest');
+  assert.equal(text(lit.strip), text(rest.strip).replace(' Usage', '❯Usage'));
+  assert.equal(stringWidth(text(lit.strip)), 38);
+  assert.deepEqual(lit.regions, rest.regions, 'the hit regions are unchanged');
+  const cursors = lit.strip.filter(item => item.text.includes('❯'));
+  assert.equal(cursors.length, 1, 'only the active tab carries the cursor');
+  assert.equal(cursors[0]!.color, palette.accent); assert.equal(cursors[0]!.bold, true);
+  assert.equal(tabHeader(state, 38, undefined, undefined, undefined, undefined, {barFocused: true, windowColor: '#123456'}).strip.find(item => item.text.includes('❯'))!.color, '#123456', 'the cursor takes the window colour');
+});
+
+test('a list page stands at its top only on its first row: ↑ from there reaches the tab bar', () => {
+  const changes = changesModel(fileChanges([tool('m0', 'techne', 'Edit', {file_path: '/p/a.ts', old_string: 'a', new_string: 'b'})], 's'), 30, {name: id => id});
+  assert.equal(changes.headAction, undefined);
+  assert.equal(listAtTop(changes, emptyListView), false, 'nothing selected: ↑ still picks a row first');
+  assert.equal(listAtTop(changes, {scroll: 0, selected: 0}), true, 'the first item, unscrolled');
+  assert.equal(listAtTop(changes, {scroll: 3, selected: 0}), false, 'scrolled away from the top');
+  const plan = planModel({act: undefined, count: 0, name: id => id}, 36);
+  assert.equal(listAtTop(plan, emptyListView), false);
+  assert.equal(listAtTop(plan, {scroll: 0, selected: -1}), true, 'the actionable head title is the row above the items');
+  assert.equal(listAtTop(plan, {scroll: 0, selected: 0}), false, 'an item below the head title keeps ↑ in the list');
+  assert.equal(listAtTop({head: [], items: [], empty: ['none']}, emptyListView), true, 'a page with nothing to select is at its top at once');
 });
 
 test('the + menu lists every page with its icon and name, ✓ on open tabs, ❯ + accent on selection, and overlays cleanly over CJK text with no background', () => {
@@ -271,14 +305,14 @@ test('Changes lists the files the session edited with added and removed lines, n
 test('Usage lists the actors by tokens with cost, and compact numbers read well', () => {
   assert.deepEqual([0, 999, 1000, 1234, 15800, 1_200_000].map(compact), ['0', '999', '1k', '1.2k', '16k', '1.2M']);
   const model = usageModel([
-    {id: 'techne', name: 'Techne', symbol: '⊞', input: 20000, output: 14000, cached: 8000, model: 'mock/m', cost: {amount: 0.41, currency: 'USD', partial: false}},
+    {id: 'techne', name: 'Techne', symbol: '⬡', input: 20000, output: 14000, cached: 8000, model: 'mock/m', cost: {amount: 0.41, currency: 'USD', partial: false}},
     {id: 'logox', name: 'Logox', symbol: '◈', input: 1000, output: 500, cached: 0, cost: {amount: 0.05, currency: 'USD', partial: true}},
     {id: 'idle', name: 'Idle', symbol: '◇', input: 0, output: 0, cached: 0},
   ], 48);
   assert.equal(model.items.length, 2, 'actors without usage are left out');
   assert.equal(model.items[0]!.id, 'techne', 'the biggest first');
   assert.equal(text(model.head[0]!), '36k tokens · ~USD 0.4600', 'the total is the sum, partial when one price is');
-  assert.match(text(model.items[0]!.lines[0]), /^⊞ Techne +34k tok {2}USD 0\.4100$/);
+  assert.match(text(model.items[0]!.lines[0]), /^⬡ Techne +34k tok {2}USD 0\.4100$/);
   assert.match(text(model.items[0]!.lines[1]), /in 20k · out 14k · cached 8k · mock\/m/);
   assert.match(text(model.items[1]!.lines[0]), /~USD 0\.0500/, 'a partial price is marked');
 });
@@ -292,7 +326,7 @@ test('Usage takes the own window figures of each actor, never the session totals
     tokens: session.input + session.output, cost: 0.95, costCurrency: 'USD',
     usage: {window: own[id] ?? {input: 0, output: 0, cached: 0}, session},
     ...(own[id] ? {windowCost: {amount: own[id]!.cost, currency: 'USD'}} : {})}) as never;
-  const entries = usageEntries(getStatus, {logox: {symbol: '◈', name: 'Logox', color: '#fff'}, techne: {symbol: '⊞', name: 'Techne', color: '#fff'}, kalon: {symbol: '✧', name: 'Kalon', color: '#fff'}} as never);
+  const entries = usageEntries(getStatus, {logox: {symbol: '◈', name: 'Logox', color: '#fff'}, techne: {symbol: '⬡', name: 'Techne', color: '#fff'}, kalon: {symbol: '✧', name: 'Kalon', color: '#fff'}} as never);
   assert.deepEqual(entries.map(entry => [entry.id, entry.input, entry.output, entry.cost?.amount]), [['logox', 100_000, 20_000, 0.1], ['techne', 500_000, 200_000, 0.6]],
     'per-actor figures; an actor with no usage of its own is left out');
 });
@@ -512,6 +546,72 @@ test('tabs: /sidebar opens Changes and Usage, icons represent inactive tabs (a h
     await waitFor(() => rig.screen(), teamUp, {label: '/sidebar shows the last tab'});
     await submit(rig, '/sidebar hide');
     await waitFor(() => rig.screen(), screen => !teamUp(screen), {label: '/sidebar hide'});
+  } finally {if (rig) await unmount(rig); await f.close();}
+});
+
+test('the tab bar is a focus stop: ↑ on the content\'s first row reaches it, ← → change tabs only there and never wrap, ↓ returns to the content, and no arrow leaks into the blurred composer', {timeout: 60000}, async () => {
+  const f = await fixture(); let rig!: Rig;
+  try {
+    const app = await f.open();
+    const actors = [{id: 'logox', symbol: '◈', name: 'Logox', title: 'Director', color: '#e08a3c'}, {id: 'techne', symbol: '⬡', name: 'Techne', title: 'Builder', color: '#3ca0e0'}];
+    const sample = (ownerId: string) => ({ownerId, name: ownerId === 'logox' ? 'Logox' : 'Techne', state: 'ready', model: {provider: 'mock', model: 'm'},
+      usage: {window: {input: ownerId === 'logox' ? 900 : 1200, output: ownerId === 'logox' ? 100 : 300, cached: 0}, session: {input: 2100, output: 400, cached: 0}},
+      cost: 0.03, costCurrency: 'USD', windowCost: {amount: ownerId === 'logox' ? 0.01 : 0.02, currency: 'USD'}});
+    rig = await mount(app, 120, 34, {getActors: () => actors, getStatus: sample});
+    await waitFor(() => rig.screen(), screen => screen.includes('Ready when you are.'), {label: 'mounted'});
+    // A draft the composer is editing: nothing the sidebar does with the arrows may touch it.
+    await rig.send('hi');
+    await submit(rig, '/sidebar changes');
+    await submit(rig, '/sidebar usage');
+    await waitFor(() => rig.screen(), screen => /2\.5k tokens/.test(screen), {label: 'Usage lists both actors'});
+    assert.match(stripOf(rig), /◊ +± +Usage ×/, 'three tabs open in order, Usage shown');
+    // Ctrl+B gives the sidebar the keyboard. A page without a pager has no use for ← →, but they are the sidebar's: the hidden draft stays untouched.
+    await rig.send('\x02');
+    await rig.send('\x1b[D'); await rig.send('\x1b[D'); await rig.send('\x1b[D');
+    await rig.send('\x1b'); // Esc still leaves the sidebar for the composer
+    await rig.send('X');
+    assert.match(rig.screen(), /❯ hiX/, 'the arrows did not edit the blurred draft');
+    // ↑ walks the content first: nothing selected picks the last Usage item, then the first, and only then the tab bar.
+    await rig.send('\x02');
+    await rig.send('\x1b[A');
+    await rig.send('\x1b[A');
+    assert.ok(!stripOf(rig).includes('❯'), 'the bar has no cursor yet: ↑ still moved inside the list');
+    await rig.send('\x1b[A');
+    await waitFor(() => stripOf(rig), line => line.includes('❯Usage'), {label: '↑ from the first item reached the bar'});
+    // ← → change tabs only on the bar, and never wrap: Usage is the last tab, Team the first.
+    await rig.send('\x1b[C');
+    assert.ok(stripOf(rig).includes('❯Usage') && /2\.5k tokens/.test(rig.screen()), '→ at the last tab stays put, the strip never wraps');
+    await rig.send('\x1b[D');
+    await waitFor(() => stripOf(rig), line => line.includes('❯Changes'), {label: '← to Changes, the bar keeps the keyboard'});
+    await waitFor(() => rig.screen(), screen => /No files changed yet/.test(screen), {label: 'the Changes page'});
+    await rig.send('\x1b[D');
+    await waitFor(() => stripOf(rig), line => line.includes('❯Team'), {label: '← to Team'});
+    await waitFor(() => rig.screen(), teamUp, {label: 'the Team page'});
+    await rig.send('\x1b[D'); await rig.send('\x1b[D');
+    assert.ok(stripOf(rig).includes('❯Team') && teamUp(rig.screen()), '← at the first tab stays put: the bar never wraps');
+    // Single keys keep their meaning on the bar: a digit picks the Nth open tab and the bar stays.
+    await rig.send('2');
+    await waitFor(() => stripOf(rig), line => line.includes('❯Changes'), {label: 'digit 2 still picks the second tab'});
+    await rig.send('1');
+    await waitFor(() => stripOf(rig), line => line.includes('❯Team'), {label: 'digit 1 back to Team'});
+    // ↓ returns to the content: the cursor leaves the strip and ← → are the content's again.
+    await rig.send('\x1b[B');
+    await waitFor(() => stripOf(rig), line => !line.includes('❯'), {label: '↓ returned to the content'});
+    await rig.send('\x1b[C'); await rig.send('\x1b[D');
+    assert.match(stripOf(rig), /Team/, '← → in the content never change the tab');
+    assert.ok(!stripOf(rig).includes('❯'), 'the bar keeps no cursor while the content has the keyboard');
+    // ↑ from the top of the content reaches the bar again, and Esc still leaves the sidebar without touching the draft.
+    await rig.send('\x1b[A');
+    await waitFor(() => stripOf(rig), line => line.includes('❯Team'), {label: '↑ from the content top reached the bar'});
+    await rig.send('\x1b');
+    await waitFor(() => stripOf(rig), line => !line.includes('❯'), {label: 'Esc left the bar and the sidebar'});
+    await rig.send('Y');
+    assert.match(rig.screen(), /❯ hiXY/, 'the draft is still at the cursor it had');
+    // While the composer edits, the arrows belong to the draft: the sidebar never steals them.
+    await rig.send('\x1b[D'); await rig.send('\x1b[D');
+    await rig.send('W');
+    assert.match(rig.screen(), /❯ hiWXY/, 'the arrows edited the composer');
+    assert.match(stripOf(rig), /Team/, 'the sidebar tab did not change while the composer had the keyboard');
   } finally {if (rig) await unmount(rig); await f.close();}
 });
 

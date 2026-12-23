@@ -207,7 +207,7 @@ test('SendMessage: a long message folds to its row and a faint lead-in; open, a 
   const reply = f.send('kalon', {to: 'techne', type: 'reply', message: 'This is a long question about the rig, its pivots and the palette, written out in enough words to need more than two rows at this width. '.repeat(2)});
   const folded = f.view('kalon');
   const header = folded.find(row => row.messageId === reply)!, lead = folded[folded.indexOf(header) + 1]!;
-  assert.match(rowText(header), /^» Reply → ⊞ Techne/);
+  assert.match(rowText(header), /^» Reply → ⬡ Techne/);
   assert.match(rowText(lead), /^\s+This is a long question .*…$/, 'one faint row says how it starts');
   const open = f.view('kalon', {[reply]: true});
   assert.deepEqual(texts(open).filter(row => /^\s+[QA]  /.test(row)).map(row => row.trim().slice(0, 22)), ['Q  Is the art ready?', 'A  This is a long ques']);
@@ -216,7 +216,7 @@ test('SendMessage: a long message folds to its row and a faint lead-in; open, a 
   g.send('techne', {to: 'kalon', type: 'ask', message: 'Which palette?'});
   const follow = g.send('kalon', {to: 'techne', type: 'ask', message: 'This is a long question about the rig, its pivots and the palette, written out in enough words to need more than two rows at this width. '.repeat(2)});
   const followRows = g.view('kalon', {[follow]: true});
-  assert.match(rowText(followRows.find(row => row.messageId === follow)!), /^» Ask → ⊞ Techne(?: ▾)?(?:\s*$| · \d+s)/, 'a follow-up ask carries no state of its own');
+  assert.match(rowText(followRows.find(row => row.messageId === follow)!), /^» Ask → ⬡ Techne(?: ▾)?(?:\s*$| · \d+s)/, 'a follow-up ask carries no state of its own');
   assert.deepEqual(texts(followRows).filter(row => /^\s+Q  /.test(row)).map(row => row.trim().slice(0, 18).trimEnd()), ['Q  Which palette?', 'Q  This is a long']);
 });
 
@@ -343,7 +343,7 @@ test('CancelActor: one fixed `■ Stopped <symbol> <Name>` row in the actor colo
   const mine = all.filter(row => row.messageId === id);
   assert.equal(mine.length, 1, 'exactly one row');
   const row = mine[0]!;
-  assert.match(rowText(row).trimEnd(), /^■ Stopped ⊞ Techne$/);
+  assert.match(rowText(row).trimEnd(), /^■ Stopped ⬡ Techne$/);
   assert.ok(row.segments!.filter(segment => segment.text.trim() && !segment.selectionKey?.startsWith('│')).every(segment => segment.color === cast.techne.color));
   assert.equal(row.action, undefined); assert.equal(row.hits, undefined); assert.equal(row.hover, undefined);
 });

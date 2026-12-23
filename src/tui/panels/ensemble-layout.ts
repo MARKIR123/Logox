@@ -1,9 +1,10 @@
 import stringWidth from 'string-width';
 import wrapAnsi from 'wrap-ansi';
 import type {EnsembleActor, EnsembleData, EnsembleSkill, EnsembleSkillAction, EnsembleTool} from '../../runtime/ensemble-view.js';
+import {familyPart} from '../appearance/family.js';
 import {palette} from '../appearance/theme.js';
 import {hoverStyle} from '../appearance/hover.js';
-import {SELECT_BLANK, selectionLook} from '../appearance/selection.js';
+import {SELECT_BLANK, selectionLook, tabLead} from '../appearance/selection.js';
 import {foldMarkText, FOLD_MARK_COLS} from '../timeline/fold-mark.js';
 import {faintColor, mixHex} from '../appearance/colors.js';
 import {clipLine} from '../terminal/text.js';
@@ -25,6 +26,7 @@ export type Route =
   | {readonly kind: 'tool'; readonly path: readonly string[]; readonly name: string}
   | {readonly kind: 'skill'; readonly path: readonly string[]; readonly name: string};
 export interface EnsembleState {
+  readonly tabsFocused?: boolean;
   readonly tab: number; readonly route: Route; readonly scroll: number; readonly selected: number;
   /** Open and closed folders of the Tools and Skills trees (`ensemble-tree.ts`); kept per actor and list while the page is open. */
   readonly tree: Overrides;
@@ -35,6 +37,7 @@ export interface EnsembleState {
 }
 export const initialState = (tab = 0, route: Route = {kind: 'main'}): EnsembleState => ({tab, route, scroll: 0, selected: 0, tree: {}});
 export type EnsembleCommand =
+  | {readonly kind: 'focus'; readonly tabs: boolean} | {readonly kind: 'adjacent'; readonly delta: -1 | 1}
   | {readonly kind: 'tab'; readonly index: number} | {readonly kind: 'tabStep'; readonly delta: number}
   | {readonly kind: 'move'; readonly delta: number} | {readonly kind: 'scroll'; readonly delta: number} | {readonly kind: 'page'; readonly delta: number}
   | {readonly kind: 'edge'; readonly end: boolean}
@@ -52,6 +55,8 @@ export interface Leaf extends TreeItem {readonly detail: string; readonly marks:
 export interface EnsemblePlan {
   readonly actor: EnsembleActor; readonly color: string;
   readonly tabs: readonly Seg[];
+  /** Columns of the open actor's name, for the light on the rule under the strip (Retro Modern). */
+  readonly tabSpan: {readonly x0: number; readonly x1: number};
   readonly rows: readonly (readonly Seg[])[];
   readonly hits: readonly EnsembleHit[];
   readonly footer: {readonly text: string; readonly actions: readonly {readonly label: string; readonly command: EnsembleCommand}[]};
@@ -68,7 +73,7 @@ export interface EnsemblePlan {
 
 interface Line {readonly segs: readonly Seg[]; readonly hit?: EnsembleCommand; readonly selected?: boolean; readonly hover?: boolean}
 const LABEL = 11;
-export const hintOrder = ['←→ actor', '↑↓ scroll', '↑↓ choose', 'Space fold', 'Enter open', 'm model', 'e edit', 'r restore', 's share', 'u only <actor>', 'x retire', 'Esc back'] as const;
+export const hintOrder = ['Tab actor', '↑↓ scroll', '↑↓ choose', 'Space fold', 'Enter open', 'm model', 'e edit', 'r restore', 'h share', 'u only <actor>', 'x retire', 'Esc back'] as const;
 /** The folder name an archived skill's branch uses; real folders never start with a dot (skill scans skip them). */
 export const ARCHIVE = '.archive';
 
@@ -285,28 +290,33 @@ function skillContent(actor: EnsembleActor, skill: EnsembleSkill, archived: bool
   return {lines, actionable: [], sections: []};
 }
 
-function tabsRow(data: EnsembleData, tab: number, width: number, y: number, pointer: Pointer | null): {segs: Seg[]; hits: EnsembleHit[]} {
-  const pad = panePadding(width), columns = Math.max(1, width - 2 * pad), gap = 3;
+/** Retro Modern puts the strip above the page's rule, which carries the light of the open tab, and gives every name its two leading cells, so nothing moves when the keyboard or the tab does. */
+export const stripLeads = familyPart(false, true);
+function tabsRow(data: EnsembleData, tab: number, width: number, y: number, pointer: Pointer | null, focused: boolean): {segs: Seg[]; hits: EnsembleHit[]; span: EnsemblePlan['tabSpan']} {
+  const pad = panePadding(width), columns = Math.max(1, width - 2 * pad), even = stripLeads(), slot = even ? SELECT_BLANK : '', gap = even ? 1 : 3;
   const full = data.actors.map(actor => stringWidth(actor.glyph + ' ' + actor.name));
-  const total = (compactInactive: boolean) => data.actors.reduce((sum, actor, index) => sum + (compactInactive && index !== tab ? stringWidth(actor.glyph) : full[index]!), 0) + gap * Math.max(0, data.actors.length - 1);
-  const compactInactive = total(false) > columns;
+  const total = (compactInactive: boolean) => data.actors.reduce((sum, actor, index) => sum + (compactInactive && index !== tab ? stringWidth(actor.glyph) : full[index]!) + (index !== tab ? slot.length : 0), 0) + gap * Math.max(0, data.actors.length - 1);
+  const marker = focused ? tabLead() : slot, compactInactive = total(false) + marker.length > columns;
   const segs: Seg[] = [{text: ' '.repeat(pad), color: palette.fg}], hits: EnsembleHit[] = [];
-  let x = pad;
+  // Reserve the active actor's place even when all the compact glyphs won't fit.
+  const activeLabel = clipLine(marker + data.actors[tab]!.glyph + ' ' + data.actors[tab]!.name, columns);
+  let x = pad, span = {x0: pad, x1: pad};
   data.actors.forEach((actor, index) => {
-    const active = index === tab, text = active || !compactInactive ? actor.glyph + ' ' + actor.name : actor.glyph, w = stringWidth(text);
-    if (x + w > pad + columns) return;
+    const active = index === tab, text = active ? activeLabel : !compactInactive ? actor.glyph + ' ' + actor.name : actor.glyph, w = stringWidth(text) + (active ? 0 : slot.length);
+    if (x + w + (index < tab ? gap + stringWidth(activeLabel) : 0) > pad + columns) return;
     const region = {y, x0: x, x1: x + w}, hover = !active && inRegion(pointer, region);
-    segs.push({text: actor.glyph, color: active || hover ? actor.color : mixHex(actor.color, palette.bg, 0.6), bold: active || hover});
-    if (text.length > actor.glyph.length) segs.push({text: text.slice(actor.glyph.length), color: active ? actor.color : hover ? actor.color : palette.muted, bold: active || hover});
+    if (active) {segs.push({text, color: actor.color, bold: true}); span = {x0: x + Math.min(w, marker.length), x1: x + w};}
+    else segs.push(...(slot ? [{text: slot, color: palette.fg}] : []), {text: actor.glyph, color: active || hover ? actor.color : mixHex(actor.color, palette.bg, 0.6), bold: active || hover});
+    if (!active && text.length > actor.glyph.length) segs.push({text: text.slice(actor.glyph.length), color: active ? actor.color : hover ? actor.color : palette.muted, bold: active || hover});
     hits.push({region, command: {kind: 'tab', index}});
     x += w;
     if (index < data.actors.length - 1 && x + gap <= pad + columns) {segs.push({text: ' '.repeat(gap), color: palette.fg}); x += gap;}
   });
-  return {segs, hits};
+  return {segs, hits, span};
 }
 
 function fitHints(parts: readonly string[], columns: number): string[] {
-  const kept = [...parts], drop = ['e edit', 'm model', '↑↓ scroll', 'Space fold', '↑↓ choose', 'Enter open', '←→ actor'];
+  const kept = [...parts], drop = ['e edit', 'm model', '↑↓ scroll', 'Space fold', '↑↓ choose', 'Enter open', 'Tab actor'];
   while (kept.join(' · ').length > columns) {
     const victim = drop.find(label => kept.includes(label));
     if (!victim) break;
@@ -315,9 +325,9 @@ function fitHints(parts: readonly string[], columns: number): string[] {
   return kept;
 }
 const hintCommand: Record<string, EnsembleCommand> = {
-  '←→ actor': {kind: 'tabStep', delta: 1}, 'Space fold': {kind: 'fold'}, 'r restore': {kind: 'restore'}, '↑↓ scroll': {kind: 'scroll', delta: 1}, '↑↓ choose': {kind: 'move', delta: 1}, 'Enter open': {kind: 'open', index: -1},
+  'Enter content': {kind: 'focus', tabs: false}, 'Tab actor': {kind: 'tabStep', delta: 1}, 'Space fold': {kind: 'fold'}, 'r restore': {kind: 'restore'}, '↑↓ scroll': {kind: 'scroll', delta: 1}, '↑↓ choose': {kind: 'move', delta: 1}, 'Enter open': {kind: 'open', index: -1},
   'm model': {kind: 'model'}, 'e edit': {kind: 'edit'}, 'Esc back': {kind: 'back'},
-  's share': {kind: 'share'}, 'x retire': {kind: 'retire'}, 's confirm': {kind: 'share'}, 'x confirm': {kind: 'retire'}, 'Esc cancel': {kind: 'back'},
+  'h share': {kind: 'share'}, 'x retire': {kind: 'retire'}, 'h confirm': {kind: 'share'}, 'x confirm': {kind: 'retire'}, 'Esc cancel': {kind: 'back'},
 };
 
 export interface LayoutInput {
@@ -326,6 +336,7 @@ export interface LayoutInput {
 }
 export function ensembleLayout(input: LayoutInput): EnsemblePlan {
   const {data, width, height, y, pointer, home} = input;
+  const tabsFocused = input.state.tabsFocused === true;
   const tabIndex = Math.max(0, Math.min(data.actors.length - 1, input.state.tab)), actor = data.actors[tabIndex]!, color = actor.color;
   const hoverColor = color;
   const pad = panePadding(width), columns = Math.max(1, width - 2 * pad), frame = panelRows(height);
@@ -343,10 +354,10 @@ export function ensembleLayout(input: LayoutInput): EnsemblePlan {
   let content: Content;
   if (route.kind === 'main') {
     selected = Math.max(0, Math.min(2, selected));
-    content = mainContent(actor, columns, pad, home, selected);
+    content = mainContent(actor, columns, pad, home, tabsFocused ? -1 : selected);
   } else if (listRoute) {
     selected = Math.max(0, Math.min(Math.max(0, tree.length - 1), selected));
-    content = treeContent(actor, route.kind, columns, pad, selected, tree);
+    content = treeContent(actor, route.kind, columns, pad, tabsFocused ? -1 : selected, tree);
   } else if (route.kind === 'tool') {
     const tool = findTool(actor, route);
     content = tool ? toolContent(actor, tool, columns, pad) : {lines: [{segs: [{text: ' '.repeat(pad) + 'This tool is no longer available.', color: palette.muted, italic: true}]}], actionable: [], sections: []};
@@ -366,7 +377,7 @@ export function ensembleLayout(input: LayoutInput): EnsemblePlan {
   // Body rows and their hit regions.
   const bodyY = y + frame.bodyY + (showCrumbs ? 1 : 0), faint = faintColor();
   const rows: Seg[][] = [], hits: EnsembleHit[] = [];
-  const tabs = tabsRow(data, tabIndex, width, y + 1, pointer);
+  const tabs = tabsRow(data, tabIndex, width, y + (stripLeads() ? 0 : 1), pointer, tabsFocused);
   hits.push(...tabs.hits);
   if (showCrumbs) {
     const segs: Seg[] = [{text: ' '.repeat(pad), color: palette.fg}];
@@ -396,24 +407,25 @@ export function ensembleLayout(input: LayoutInput): EnsemblePlan {
   // Footer: hints for the current route, dropping the least important first on narrow screens.
   const editPath = editTarget(actor, route, content, scroll, viewHeight, input.readText);
   let labels: string[];
-  if (route.kind === 'main') labels = ['←→ actor', '↑↓ scroll', 'Enter open', 'm model', 'e edit', 'Esc back'];
-  else if (listRoute) labels = ['←→ actor', '↑↓ choose', 'Space fold', 'Enter open', 'Esc back'];
+  if (tabsFocused) labels = ['Enter content', 'Tab actor', 'Esc back'];
+  else if (route.kind === 'main') labels = ['Tab actor', '↑↓ scroll', 'Enter open', 'm model', 'e edit', 'Esc back'];
+  else if (listRoute) labels = ['Tab actor', '↑↓ choose', 'Space fold', 'Enter open', 'Esc back'];
   else {
     const found = route.kind === 'skill' ? findSkill(actor, route) : undefined, moves = found ? skillMoves(actor, found.skill, found.archived) : undefined;
-    labels = ['←→ actor', '↑↓ scroll', ...(found && editPath ? [...(found.archived ? ['r restore'] : []), 'e edit'] : []),
-      ...(moves?.share ? ['s share'] : []), ...(moves?.unshare ? [unshareLabel(actor)] : []), ...(moves?.retire ? ['x retire'] : []), 'Esc back'];
+    labels = ['Tab actor', '↑↓ scroll', ...(found && editPath ? [...(found.archived ? ['r restore'] : []), 'e edit'] : []),
+      ...(moves?.share ? ['h share'] : []), ...(moves?.unshare ? [unshareLabel(actor)] : []), ...(moves?.retire ? ['x retire'] : []), 'Esc back'];
   }
   const shown = fitHints(labels, columns);
   const pending = input.state.confirm && route.kind === 'skill' ? findSkill(actor, route) : undefined;
   // A pending share or retire replaces the hints with its question; the confirm key (or a click on it) runs it, Esc cancels.
   const footer = pending && !input.notice
     ? (() => {
-      const key = input.state.confirm === 'share' ? 's confirm' : 'x confirm';
+      const key = input.state.confirm === 'share' ? 'h confirm' : 'x confirm';
       const question = input.state.confirm === 'share' ? 'Share ' + pending.skill.name + ' with every actor?' : 'Retire ' + pending.skill.name + '? Only r here brings it back.';
       return {text: question + ' ' + key + ' · Esc cancel', actions: [{label: key, command: hintCommand[key]!}, {label: 'Esc cancel', command: hintCommand['Esc cancel']!}]};
     })()
     : {text: input.notice || shown.join(' · '), actions: input.notice ? [] : shown.map(label => ({label, command: label === unshareLabel(actor) ? {kind: 'unshare'} as const : hintCommand[label]!}))};
-  return {actor, color, tabs: tabs.segs, rows, hits, footer, state: {tab: tabIndex, route, scroll, selected, tree: overrides, ...(reveal ? {reveal} : {}), ...(pending ? {confirm: input.state.confirm!} : {})}, viewHeight, total, maxScroll, tree, actionable: content.actionable, sections: content.sections,
+  return {actor, color, tabs: tabs.segs, tabSpan: tabs.span, rows, hits, footer, state: {tab: tabIndex, tabsFocused, route, scroll, selected, tree: overrides, ...(reveal ? {reveal} : {}), ...(pending ? {confirm: input.state.confirm!} : {})}, viewHeight, total, maxScroll, tree, actionable: content.actionable, sections: content.sections,
     ...(editPath ? {editPath} : {})};
 }
 
@@ -434,7 +446,7 @@ export interface StepResult {readonly state: EnsembleState; readonly effect?: En
 export function stepEnsemble(from: EnsembleState, command: EnsembleCommand, plan: EnsemblePlan, data: EnsembleData): StepResult {
   // A pending reveal belongs to the restore that set it; any other command forgets it.
   // A pending confirm belongs to the share or retire that asked; any other command (Esc included) cancels it.
-  const {reveal, confirm, ...rest} = from, state: EnsembleState = command.kind === 'restore' && reveal ? {...rest, reveal} : rest;
+  const {reveal, confirm, tabsFocused = false, ...rest} = from, state: EnsembleState = command.kind === 'restore' && reveal ? {...rest, reveal} : rest;
   if (confirm && command.kind === 'back') return {state};
   const actor = plan.actor, route = state.route, count = data.actors.length, rows = plan.tree, overrides = plan.state.tree;
   const clampScroll = (value: number) => Math.max(0, Math.min(plan.maxScroll, value));
@@ -442,11 +454,16 @@ export function stepEnsemble(from: EnsembleState, command: EnsembleCommand, plan
   const last = Math.max(0, rows.length - 1);
   const switchTab = (tab: number): StepResult => {
     const list = listOf(route);
-    return {state: {tab, route: list ? {kind: list} : {kind: 'main'}, scroll: 0, selected: 0, tree: overrides}};
+    return {state: {tab, tabsFocused: tabsFocused && command.kind !== 'tab', route: list ? {kind: list} : {kind: 'main'}, scroll: 0, selected: 0, tree: overrides}};
   };
   switch (command.kind) {
+    case 'focus': return {state: {...state, tabsFocused: command.tabs}};
+    case 'adjacent': {
+      const next = state.tab + command.delta;
+      return tabsFocused && next >= 0 && next < count ? switchTab(next) : {state: from};
+    }
     case 'tab': return command.index >= 0 && command.index < count && command.index !== state.tab ? switchTab(command.index) : {state};
-    case 'tabStep': return count > 1 ? switchTab((state.tab + command.delta + count * 2) % count) : {state};
+    case 'tabStep': return count > 1 ? switchTab((state.tab + command.delta + count * 2) % count) : {state: {...state, tabsFocused}};
     case 'scroll': case 'move': {
       const delta = command.delta;
       if (listRoute) return {state: {...state, tree: overrides, selected: Math.max(0, Math.min(last, plan.state.selected + delta))}};
@@ -474,6 +491,8 @@ export function stepEnsemble(from: EnsembleState, command: EnsembleCommand, plan
     case 'open': {
       const index = command.index < 0 ? plan.state.selected : command.index;
       if (route.kind === 'main') {
+        const line = plan.actionable[index];
+        if (command.index < 0 && (line === undefined || line < plan.state.scroll || line >= plan.state.scroll + plan.viewHeight)) return {state};
         if (index === 0) return {state, effect: {kind: 'model', actorId: actor.id}};
         if (index === 1) return {state: {...state, route: {kind: 'tools'}, scroll: 0, selected: 0}};
         if (index === 2) return {state: {...state, route: {kind: 'skills'}, scroll: 0, selected: 0}};

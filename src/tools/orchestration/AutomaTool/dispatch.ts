@@ -12,7 +12,7 @@ import type {ModelTurn, ToolCall} from '../../../runtime/messages.js';
 import {isReadOnlyTool} from '../../catalog.js';
 import type {ToolRegistry} from '../../registry.js';
 import type {ToolResult} from '../../types.js';
-import {workerPromptHash, workerSystem, executeAutomaDispatch, startAutomaDispatch, TRUST_LINE, type AutomaArgs, type DispatchOptions, type DispatchRun} from './AutomaTool.js';
+import {workerPromptHash, workerSystem, executeAutomaDispatch, startAutomaDispatch, type AutomaArgs, type DispatchOptions, type DispatchRun} from './AutomaTool.js';
 import {forkBase} from './fork.js';
 import {planDispatch} from './grant.js';
 import {looksLikeId, refKey} from './names.js';
@@ -51,7 +51,7 @@ export async function runAutoma(services: DispatchServices, args: AutomaArgs, co
       if (!worker?.last || worker.busy) return refuse('Report unavailable. Use finished workers from this task before continuing or releasing them.');
       reports.push(worker.last.block);
     }
-    return {text: ['Automa · last retained reports', ...reports, TRUST_LINE].join('\n\n'), isError: false};
+    return {text: ['Automa · last retained reports', ...reports].join('\n\n'), isError: false};
   }
   if (args.wait) return args.jobs?.length || args.release?.length ? refuse(WAIT_ALONE) : waitForBackground(host.background, args.wait, context);
   // Awaited before the one-dispatch check: from that check to `starting.add()` nothing may yield, or two calls of one actor would both pass.
@@ -197,7 +197,7 @@ export async function runAutoma(services: DispatchServices, args: AutomaArgs, co
     run = startAutomaDispatch({...common, background: true,
       onResults: results => host.background.ended(board, results.map(result => ({id: result.id, status: result.status, block: result.block})))});
     board = host.background.start(scope, controller, run.initial.map(item => ({id: item.id, ...(item.name ? {name: item.name} : {}), title: item.title, state: item.state})), {
-      deliver: (text, delivered) => environment.deliver!(scope, text + '\n\n' + TRUST_LINE, backgroundDeliverySummary(delivered)),
+      deliver: (text, delivered) => environment.deliver!(scope, text, backgroundDeliverySummary(delivered)),
       delivered: delivered => run.markDelivered(delivered),
       ...(environment.coalesceMs ? {coalesceMs: environment.coalesceMs()} : {}),
     });
@@ -222,6 +222,6 @@ async function waitForBackground(board: BackgroundBoard, ids: readonly string[],
   const prior = found.filter(({job}) => !taken.has(job)).map(({job}) => `${job.id} (${job.status})`);
   const header = prior.length ? `already delivered: ${prior.join(', ')}` : `${found.map(item => item.job.id).join(', ')} ended`;
   const parts = [`Automa wait · ${header}`];
-  if (taken.size) parts.push(...[...taken].map(job => job.block ?? ''), TRUST_LINE);
+  if (taken.size) parts.push(...[...taken].map(job => job.block ?? ''));
   return {text: parts.join('\n\n'), isError: false};
 }

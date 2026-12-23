@@ -172,8 +172,9 @@ test('picker: provider tabs and the effort bar are clickable', async () => {
   try {
     assert.match(ui.screen(), /❯ alpha-1/);
     await ui.click(colOf(ui.lines(), 'Beta') + 1, rowOf(ui.lines(), 'Beta'));
-    assert.match(ui.screen(), /❯ beta-1/, 'clicking a tab switches provider');
-    assert.doesNotMatch(ui.screen(), /❯ Beta/);
+    assert.match(ui.screen(), /❯ Beta/, 'the clicked provider owns the arrows');
+    assert.match(ui.screen(), /beta-1/);
+    assert.doesNotMatch(ui.screen(), /❯ beta-1/);
     await ui.click(colOf(ui.lines(), 'Alpha') + 1, rowOf(ui.lines(), 'Alpha'));
     const effortRow = rowOf(ui.lines(), 'Thinking');
     const line = ui.lines()[effortRow]!;
@@ -214,7 +215,9 @@ test('tabbed page: tab bar is derived from layout, clicks switch tabs, ‹ › c
       const barY = y + 1, x = ui.lines()[barY]!.indexOf('Settings');
       assert.ok(x > 0, 'tab bar sits one row under the page top (y=' + y + ')');
       await ui.click(x + 1, barY);
-      assert.match(ui.screen(), /Theme preset +‹ dark ›/);
+      assert.match(ui.screen(), /❯ Settings/);
+      assert.match(ui.screen(), /Theme preset +dark/);
+      assert.doesNotMatch(ui.screen(), /❯ Theme preset/);
       const top = y + 3;
       await ui.click(2, top);
       assert.match(ui.screen(), /Theme preset +•‹ light ›/, 'row click advances an enum');
@@ -276,7 +279,10 @@ test('permissions page model: every hit maps to the keyboard transitions', () =>
   assert.equal(click(form, {kind: 'cancel'}).ui.form, undefined);
   const view = permissionsView(data, initialPermissionsUi, 60);
   const hits = view.rows.flat().flatMap(cell => cell.hit ? [cell.hit.kind] : []);
-  for (const kind of ['mode', 'rule', 'delete', 'add']) assert.ok(hits.includes(kind as never), kind + ' cells exist');
+  for (const kind of ['mode', 'rule', 'add']) assert.ok(hits.includes(kind as never), kind + ' cells exist');
+  assert.ok(!hits.includes('delete'), 'Mode does not also focus a rule');
+  const selected = permissionsView(data, click(undefined, {kind: 'rule', index: 1}).ui, 60);
+  assert.ok(selected.rows.flat().some(cell => cell.hit?.kind === 'delete' && cell.hit.index === 1));
 });
 
 test('permissions page: click mode, rule rows, Delete with inline y/n, + Add rule and form fields', async () => {

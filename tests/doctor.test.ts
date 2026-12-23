@@ -34,7 +34,7 @@ test('formatDoctorReport produces readable CLI output with font verification str
   assert.ok(formatted.includes('Logox Doctor'));
   assert.ok(formatted.includes('Node.js Runtime'));
   assert.ok(formatted.includes('Font & Powerline Alignment Check'));
-  assert.ok(formatted.includes(' ◈ Logox  ⊞ Techne  ✧ Kalon  ◎ Aletheia '));
+  assert.ok(formatted.includes(' ◈ Logox  ⬡ Techne  ✧ Kalon  ◬ Aletheia '));
 });
 
 test('detectActorProfiles finds core profiles when installed', () => {

@@ -1,9 +1,11 @@
+import {tabNavigation} from '../components/tab-row.js';
 import React, {useRef, useState, type ReactElement} from 'react';
 import {Box, Text, useInput} from 'ink';
-import type {AnamnesisControlId, AnamnesisData} from '../../runtime/anamnesis-view.js';
+import type {AnamnesisControlId, AnamnesisData, AnamnesisTarget} from '../../runtime/anamnesis-view.js';
 import {PanelFrame, TabDividerRule, footerParts, hitFooter, panePadding, panelRows, type FooterAction} from '../components/panel-frame.js';
 import {inRegion, useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {anamnesisLayout, initialAnamnesisState, stepAnamnesis, type AnamnesisCommand, type AnamnesisEffect, type AnamnesisViewState} from './anamnesis-layout.js';
+import {RevisionPreview, type RevisionActions} from './anamnesis-revision.js';
 import {encodeSegs} from './settings-layout.js';
 
 const WHEEL_DETAIL_LINES = 3;
@@ -12,7 +14,7 @@ const WHEEL_DETAIL_LINES = 3;
  * `/anamnesis` page: Memory and learned Skills as rounded-corner cards (unread cards carry an accent frame and `NEW!`), plus a Controls tab
  * for manual recap/dream, model selection and auto-harvest switches. Keyboard, mouse and clickable footer hints share `stepAnamnesis`.
  */
-export function AnamnesisPage({data, width, height, y = 0, motion = true, error = '', notice = '', onClose, onMarkRead, onEdit, onRemove, onPromote, onControl}: {
+export function AnamnesisPage({data, width, height, y = 0, motion = true, error = '', notice = '', onClose, onMarkRead, onEdit, onRemove, onPromote, onControl, onRevision, onRestore}: RevisionActions & {
   data: AnamnesisData; width: number; height: number; /** Screen row of the page's top rule. */ y?: number; motion?: boolean;
   error?: string; notice?: string;
   onClose(): void;
@@ -22,6 +24,7 @@ export function AnamnesisPage({data, width, height, y = 0, motion = true, error 
   onPromote(kind: 'memory' | 'skill', id: string): void;
   onControl(id: AnamnesisControlId): void;
 }): ReactElement {
+  const [revision, preview] = useState<AnamnesisTarget>();
   const view = useRef<AnamnesisViewState>(initialAnamnesisState(data));
   const dataRef = useRef(data); dataRef.current = data;
   const [, rerender] = useState(0);
@@ -32,7 +35,8 @@ export function AnamnesisPage({data, width, height, y = 0, motion = true, error 
 
   const apply = (effect: AnamnesisEffect | undefined) => {
     if (!effect) return;
-    if (effect.kind === 'close') onClose();
+    if (effect.kind === 'revision') preview(effect.target);
+    else if (effect.kind === 'close') onClose();
     else if (effect.kind === 'markRead') onMarkRead(effect.itemKind, effect.id);
     else if (effect.kind === 'edit') onEdit(effect.itemKind, effect.id);
     else if (effect.kind === 'remove') onRemove(effect.itemKind, effect.id);
@@ -54,29 +58,36 @@ export function AnamnesisPage({data, width, height, y = 0, motion = true, error 
     }
     if (key.escape) {run({kind: 'back'}); return;}
     if (key.ctrl || key.meta) return;
-    if (!view.current.open && (key.leftArrow || (key.tab && key.shift))) {run({kind: 'tabStep', delta: -1}); return;}
-    if (!view.current.open && (key.rightArrow || key.tab)) {run({kind: 'tabStep', delta: 1}); return;}
-    if (key.upArrow) {run({kind: 'move', delta: -1}); return;}
-    if (key.downArrow) {run({kind: 'move', delta: 1}); return;}
+    const state = view.current;
+    if (key.tab && !state.open) {run({kind: 'tabStep', delta: key.shift ? -1 : 1}); return;}
+    const upArrow = key.upArrow || input === 'w', downArrow = key.downArrow || input === 's';
+    const leftArrow = key.leftArrow || input === 'a', rightArrow = key.rightArrow || input === 'd';
+    const atTop = state.selected[state.tab] === 0 && (state.tab !== 'overview' || latest.current.overviewTargets.length > 0 || state.scroll.overview === 0);
+    const nav = state.open ? undefined : tabNavigation({upArrow, downArrow, leftArrow, rightArrow, return: key.return || input === ' '}, !!state.tabsFocused, atTop);
+    if (nav === 'tabs' || nav === 'body') {run({kind: 'focus', tabs: nav === 'tabs'}); return;}
+    if (nav === 'prev' || nav === 'next') {run({kind: 'adjacent', delta: nav === 'prev' ? -1 : 1}); return;}
+    if (state.tabsFocused || leftArrow || rightArrow) return;
+    if (upArrow || downArrow) {run({kind: 'move', delta: upArrow ? -1 : 1}); return;}
     if (key.pageUp || key.pageDown) {
       const step = view.current.open ? latest.current.bodyRows : Math.max(1, Math.floor(latest.current.bodyRows / 5));
       run({kind: 'move', delta: (key.pageUp ? -1 : 1) * step});
       return;
     }
     if (key.home || key.end) {run({kind: 'edge', end: Boolean(key.end)}); return;}
-    if (key.return) {run({kind: 'open', index: -1}); return;}
+    if (key.return || input === ' ') {run({kind: 'open', index: -1}); return;}
     const lower = input.toLowerCase();
-    if (lower === 'e') run({kind: 'edit'});
-    else if (lower === 'd') run({kind: 'delete'});
+    if (lower === 'v') run({kind: 'revision'});
+    else if (lower === 'e') run({kind: 'edit'});
+    else if (lower === 'x') run({kind: 'delete'});
     else if (lower === 'p') run({kind: 'promote'});
-  });
+  }, {isActive: !revision});
 
   const actions: readonly FooterAction[] = plan.footer.actions.map(item => ({label: item.label, run: () => run(item.command)}));
   const footerView = footerParts(plan.footer.text, actions, width, y, height);
   const hoveredFooter = hitFooter(footerView, pointer);
 
   useMouse(event => {
-    if (event.x < 0 || event.x >= width || event.y < y || event.y >= y + height) return;
+    if (revision || event.x < 0 || event.x >= width || event.y < y || event.y >= y + height) return;
     const wheel = event.action === 'wheel_up' ? -1 : event.action === 'wheel_down' ? 1 : 0;
     if (wheel) {
       if (view.current.confirm) return;
@@ -89,6 +100,9 @@ export function AnamnesisPage({data, width, height, y = 0, motion = true, error 
     const hit = latest.current.hits.find(candidate => inRegion(event, candidate.region));
     if (hit) run(hit.command);
   });
+
+  if (revision) return <RevisionPreview target={revision} width={width} height={height} y={y}
+    onRevision={onRevision} onRestore={onRestore} onBack={() => preview(undefined)}/>;
 
   const frame = panelRows(height);
   const bodyRowsHeight = Math.max(0, frame.bodyHeight - 2);

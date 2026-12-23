@@ -49,7 +49,7 @@ function plateColors(main: string): {color: string; bg: string} {
 
 /** Both backends share the cell stage. Without pixels, actor rectangles contain only their stable backing colour. */
 function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePalette, pixels?: SpritePixels,
-  backgroundAt?: (x: number, y: number) => string | undefined, placeIcon?: PlaceIcon): SideSegment[][] {
+  backgroundAt?: (x: number, y: number) => string | undefined, placeIcon?: PlaceIcon, front = Infinity): SideSegment[][] {
   const {cols, rows} = geometry, light = frame.spotlight;
   const transparent = geometry.size === 'perch';
   const edge = stageEdge(geometry);
@@ -256,7 +256,15 @@ function stageCells(frame: StageFrame, geometry: StageGeometry, colors: StagePal
         if (spot) icons.push(spot);
       }
     }
-    if (icons.length !== before) continue;
+    if (icons.length !== before) {
+      // Use the final pixel placement, including animation and plate clearance.
+      // Drop an intersecting icon whole, without falling back to a text glyph.
+      for (let i = icons.length - 1; i >= before; i--) {
+        const icon = icons[i]!;
+        if (icon.y + icon.height > front * cellH) icons.splice(i, 1);
+      }
+      continue;
+    }
     if (icon) {
       const opacity = effects.at(-1)!.opacity;
       freeLabel(icon.glyph, anchor, Math.max(0, top - 1), opacity === 1 ? actor.color : mixHex(actor.color, symbolBackground, opacity));
@@ -301,8 +309,8 @@ export function renderStage(frame: StageFrame, geometry: StageGeometry, colors: 
 }
 
 export function renderPerch(frame: StageFrame, geometry: StageGeometry, y: number,
-  backgroundAt: (x: number, row: number) => string | undefined, pixels?: SpritePixels, placeIcon?: PlaceIcon): PerchCell[] {
-  const cells = stageCells(frame, geometry, stagePalette(), pixels, (x, row) => backgroundAt(x, y + row), placeIcon);
+  backgroundAt: (x: number, row: number) => string | undefined, pixels?: SpritePixels, placeIcon?: PlaceIcon, front = Infinity): PerchCell[] {
+  const cells = stageCells(frame, geometry, stagePalette(), pixels, (x, row) => backgroundAt(x, y + row), placeIcon, front - y);
   return cells.flatMap((line, row) => line.flatMap((cell, x) =>
     cell.text && (cell.text !== ' ' || cell.color !== undefined) ? [{...cell, x, y: y + row}] : []));
 }

@@ -79,6 +79,52 @@ test('the second press holds the pending poke until release or drag', () => {
   }
 });
 
+test('Classic and floating fronts hide entire request marks without stealing clicks or losing the head', async () => {
+  const input = new Input(), output = new TerminalScreen();
+  let view!: ReturnType<typeof useTheater>;
+  function Stage({asking, graphics, front, inkFront}: {asking: 'approval' | 'question'; graphics: 'sixel' | 'halfblock'; front?: number; inkFront?: number}) {
+    const theater = useTheater({sessionId: 'request', facts: {roster: [{...cast.logox, id: 'logox', art: 'logox'}], events: [],
+      actors: {logox: {status: 'running', asking}}}, hovered: null, enabled: true, covered: false, cols: 120, screenRows: 36,
+      timelineHeight: 30, composerBorder: 30, front, inkFront, setting: 'always', graphics, size: 'small', shadow: 'off', ruleColor: () => palette.muted});
+    useLayoutEffect(() => {view = theater;});
+    return null;
+  }
+  const wall = Date.now();
+  let app: ReturnType<typeof renderTerminal> | undefined;
+  try {
+    for (const graphics of ['halfblock', 'sixel'] as const) for (const asking of ['approval', 'question'] as const) {
+      const show = async (front?: number, inkFront = front) => {
+        const stage = <Stage {...{graphics, asking, ...(front !== undefined && {front}), ...(inkFront !== undefined && {inkFront})}}/>;
+        await act(async () => {
+          if (app) app.rerender(stage);
+          else app = renderTerminal(stage, {stdout: output, stdin: input, stderr: output, interactive: true, patchConsole: false, exitOnCtrlC: false});
+        });
+        return view.perch!.animate(wall, false, () => palette.bg);
+      };
+      const open = await show();
+      const mark = open.sprites.find(spot => spot.id.startsWith('critter-icon:'));
+      const top = mark?.y ?? Math.min(...open.cells.map(c => c.y));
+      for (const ink of [28, 30]) {
+        const short = await show(28, ink);
+        assert.deepEqual(short.sprites.map(s => s.id), open.sprites.map(s => s.id));
+        assert.equal(Math.min(...short.cells.map(c => c.y)), Math.min(...open.cells.map(c => c.y)), 'full mark above a short front');
+        for (let x = 0; x < 120; x++) assert.equal(view.hit(x, 28), undefined);
+        const covered = await show(top + 1, ink === 28 ? top + 1 : ink);
+        if (mark) {
+          assert.ok(!covered.sprites.some(spot => spot.id.startsWith('critter-icon:')));
+        } else {
+          assert.ok(covered.cells.every(cell => cell.y > top), 'no floating top pixel');
+        }
+      }
+      const closed = await show();
+      assert.deepEqual(closed.cells, open.cells);
+      assert.deepEqual(closed.sprites.map(s => s.id), open.sprites.map(s => s.id));
+    }
+  } finally {
+    await act(async () => {app?.unmount(); await app?.waitUntilExit();}); input.destroy(); output.destroy();
+  }
+});
+
 test('hover preserves idle timing and a poke briefly replaces the working pose', async t => {
   const roster = (['logox', 'techne'] as const).map(id => ({...cast[id], id, art: id}));
   const idle: StageFacts = {roster, actors: {}, events: []};
@@ -245,7 +291,7 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
   const submitted: string[] = [];
   let app: ReturnType<typeof renderTerminal> | undefined;
   const screen = () => output.lines.join('\n');
-  const inWindow = (id: string) => output.lines.at(-2)?.includes('\uf007 ' + id) ?? false;
+  const inWindow = (id: 'logox' | 'techne' | 'aletheia') => output.lines.at(-2)?.includes({logox: '◈', techne: '⬡', aletheia: '◬'}[id] + ' ' + id) ?? false;
   const spriteRows = () => output.lines.flatMap((line, row) => /[▀▄]/.test(line) ? [row] : []);
   const send = async (value: string) => {
     await act(async () => {input.write(value); await app!.waitUntilRenderFlush();});
@@ -355,7 +401,7 @@ test('the live perch overlays the timeline, follows the composer, and handles mo
   }
 });
 
-test('the perch stays on the hairline over a docked command menu and leaves it intact', async () => {
+test('a docked command menu lies over the perch, keeps every click, and gives the critters back when it closes', async () => {
   const previous = uiSettings();
   applyUiSettings({theater: 'always', theaterGraphics: 'halfblock', startPage: false});
   const store = new RuntimeStore(), sessionId = 'theater-menu';
@@ -381,9 +427,9 @@ test('the perch stays on the hairline over a docked command menu and leaves it i
     assert.ok(border > 0 && spriteRows().at(-1) === border, 'critters stand on the hairline');
     await send('/');
     await waitFor(screen, text => text.includes('Commands · ') && text.includes('/help'), {label: 'the command menu docks above the composer'});
-    await waitFor(spriteRows, rows => rows.at(-1) === border, {label: 'the perch stays on the hairline over the menu'});
     const menuRow = output.lines.findIndex(line => line.includes('Commands · '));
-    assert.ok(menuRow > 0 && spriteRows().some(row => row > menuRow && row < border), 'the critters cover docked menu rows');
+    await waitFor(spriteRows, rows => rows.every(row => row < menuRow), {label: 'no critter shows over the menu or below it'});
+    assert.match(output.lines[border]!, /^─{20}/, 'the hairline is whole again');
     assert.ok(output.lines[menuRow + 1]!.includes('/help'), 'the menu keeps its own rows');
     await send('m');
     await waitFor(screen, text => text.includes('/model') && !text.includes('/help'), {label: 'one matching command'});
@@ -391,7 +437,8 @@ test('the perch stays on the hairline over a docked command menu and leaves it i
     await send('o');
     assert.doesNotMatch(output.text.slice(before), /Commands · /, 'typing with the same dock leaves its rows in place');
     await waitFor(screen, text => !text.includes('/help') && text.includes('/model'), {label: 'the menu shrinks while typing'});
-    await waitFor(spriteRows, rows => rows.at(-1) === border, {label: 'the perch stays put as the menu shrinks'});
+    const shrunk = output.lines.findIndex(line => line.includes('Commands · '));
+    await waitFor(spriteRows, rows => rows.length > 0 && rows.every(row => row < shrunk), {label: 'the heads show above a short menu'});
     await send('\x7f\x7f\x7f');
     await waitFor(screen, text => !text.includes('Commands · '), {label: 'the menu closes'});
     await waitFor(spriteRows, rows => rows.at(-1) === border, {label: 'the perch on the hairline again'});
@@ -400,15 +447,8 @@ test('the perch stays on the hairline over a docked command menu and leaves it i
 
     await send('/');
     const item = output.lines.findIndex(line => line.includes('/model'));
-    const x = output.lines[item]!.search(/[▀▄]/);
-    assert.ok(x > 0 && output.lines[item]!.includes('/model'));
-    await send(`\x1b[<0;${x + 1};${item + 1}M`);
-    await send('\x1b[<32;112;5M');
-    await waitFor(spriteRows, rows => rows.some(y => y < 8), {label: 'a critter picked up over a menu item'});
-    assert.match(screen(), /❯ \/help/, 'the underlying item was not picked');
-    await send('\x1b[<0;112;5m');
-    await send(`\x1b[<0;35;${item + 1}M\x1b[<0;35;${item + 1}m`);
-    await waitFor(screen, text => text.includes('❯ /model'), {label: 'the uncovered menu item still responds'});
+    await send(`\x1b[<0;112;${item + 1}M\x1b[<0;112;${item + 1}m`);
+    await waitFor(screen, text => text.includes('❯ /model'), {label: 'an item answers where a critter stands behind it'});
   } finally {
     if (app) await act(async () => app!.unmount());
     input.destroy(); output.destroy(); applyUiSettings(previous);

@@ -64,6 +64,8 @@ export function withMargin(row: SceneRow, width: number, focus: MarginFocus, col
   const target = row.marginTarget;
   if (!target || target.id !== focus.id) return row;
   const sticky = row.messageId === STICKY_ID;
+  // The person's words on a band: the buttons continue the band to the window's edge.
+  const words = target.kind === 'user' && row.band?.open;
   const actions = verbs(target, rewind);
   const at = target.kind === 'peer' ? undefined : target.time;
   const time = at ? formatFinishTime(at, at) : '';
@@ -77,11 +79,13 @@ export function withMargin(row: SceneRow, width: number, focus: MarginFocus, col
   const body = rowSegments(row);
   // Reuse the finish time instead of printing a second timestamp next to it.
   const lead = target.kind === 'reply' ? [{text: body.map(p => p.text).join('').split(' · ')[0]!, color: body[0]?.color ?? palette.muted}] : body;
-  const labelWidth = Math.min(6, Math.max(0, room - space - 3));
-  const available = room - space - labelWidth - 1;
+  // Words are never covered: the buttons fit the clock's place, and the caption shows only where the line leaves room for it.
+  const free = room - space - (words ? displayWidth(row.text) + 2 : 3);
+  const labelWidth = words && free < displayWidth(label) ? 0 : Math.min(6, Math.max(0, free));
+  const available = room - space - labelWidth - (words && !labelWidth ? 0 : 1);
   const dock = (parts: readonly SceneSegment[]) => {
     const prefix = fit(parts, available);
-    const bg = sticky ? parts[0]?.bg : undefined;
+    const bg = sticky ? parts[0]?.bg : words ? row.band!.color : undefined;
     const tint = bg ? {bg} : {};
     const caption = clipLine(label, labelWidth);
     const tail: SceneSegment[] = [
@@ -92,7 +96,7 @@ export function withMargin(row: SceneRow, width: number, focus: MarginFocus, col
   };
   const {prefix, tail} = dock(lead);
   const glow = row.glow;
-  const result: MarginRow = patchRow(row, {segments: prefix, turnMargin: tail,
+  const result: MarginRow = patchRow(row, {segments: prefix, turnMargin: tail, ...(words ? {band: {...row.band!, to: size(prefix)}} : {}),
     ...(sticky ? {hits: [...imageHits(prefix), ...row.hits?.filter(hit => hit.action.kind !== 'open_image') ?? []]} : {}),
     ...(glow ? {glow: {...glow, paint: level => dock(glow.paint(level)).prefix}} : {})});
   return Object.assign(result, {buttons});

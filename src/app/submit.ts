@@ -169,6 +169,7 @@ export function createSubmit(deps: SubmitDeps) {
     if (authentication.getSnapshot()) throw new InputRejected('Authentication is in progress, please complete or cancel first');
     // Sidebar visibility belongs to the terminal. It never replaces the current pane.
     if (local?.kind === 'team' || local?.kind === 'sidebar') return tasksCommand[local.kind](local.argument);
+    if (!local && /^\/gallery(?:\s|$)/i.test(text)) throw new InputRejected('Unknown gallery address. Try /gallery or /gallery components/cards/edit.');
     const previousSurface = surfaces.getSnapshot();
     if (previousSurface) {
       if (text.startsWith('/') || previousSurface.kind === 'result' && previousSurface.ownerId && previousSurface.ownerId !== source) {
@@ -178,6 +179,7 @@ export function createSubmit(deps: SubmitDeps) {
       }
     }
     state.commandOwner = source;
+    if (local?.kind === 'gallery') return surfaces.openGallery(local.address);
     if (local?.kind === 'notices') return surfaces.openNotices();
     if (local?.kind === 'jobs') return jobsCommand.open();
     if (local?.kind === 'ensemble' || local?.kind === 'skills') {
@@ -258,6 +260,11 @@ export function createSubmit(deps: SubmitDeps) {
     }
     if (text.startsWith('/model ') || text === '/model') {
       await modelSelection.modelCommand(text, source);
+      return;
+    }
+    if (text === '/critters') {
+      try {await ui.toggleTheater();}
+      catch {throw new Error('Could not save the critter setting; it is unchanged.');}
       return;
     }
     if (text === '/name' || text.startsWith('/name ')) {

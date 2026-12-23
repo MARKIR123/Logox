@@ -9,7 +9,8 @@ import {palette} from '../appearance/theme.js';
 import type {OverlaySegment} from '../components/hover-tooltip.js';
 import {footerParts, hitFooter, PanelFrame, planPanelFrame, type FooterAction} from '../components/panel-frame.js';
 import {planSplitPane} from '../components/split-pane.js';
-import {graphemes} from '../input/editor.js';
+import {emptyDraft, erase, insert, move, type Draft} from '../input/editor.js';
+import {titleLine} from '../input/title-editor.js';
 import {inRegion, useAccent, useMouse, type Pointer, type Region} from '../terminal/mouse.js';
 import {clipEllipsis, clipLine, displayWidth} from '../terminal/text.js';
 import {dayRow, entryRow, filterEntries, fit, initialPassage, listRows, passageName, previewOf, previewRow, QUOTE_GUTTER,
@@ -45,7 +46,9 @@ function Row({segments}: {segments: readonly OverlaySegment[]}) {
 export function EchoesPage({width, height, entries, onJump, onQuote, onClose}: EchoesPageProps) {
   const accent = useAccent();
   const [now] = useState(() => Date.now());
-  const [query, setQuery] = useState('');
+  const [search, setSearch] = useState(emptyDraft);
+  const [editing, setEditing] = useState(false);
+  const query = search.text;
   const [pane, setPane] = useState<Pane>('list');
   const [chosen, setChosen] = useState<string | undefined>(entries[0]?.headerId);
   const [listOffset, setListOffset] = useState(0);
@@ -123,29 +126,34 @@ export function EchoesPage({width, height, entries, onJump, onQuote, onClose}: E
     onQuote(quoteOf(entry, target, now));
   };
   const jump = () => {if (entry) onJump(entry);};
-  const editQuery = (next: string) => {
-    setQuery(next);
+  const editQuery = (next: Draft) => {
+    setSearch(next);
+    setEditing(!!next.text);
+    setPane('list');
     setChosen(undefined);
     setListOffset(0);
-    if (!split) setPane('list');
   };
   const back = () => {
     if (!split && pane === 'preview') return setPane('list');
-    if (query) return editQuery('');
+    if (query || editing) return editQuery(emptyDraft);
     onClose();
   };
-  const togglePane = () => setPane(pane === 'list' ? 'preview' : 'list');
+  const togglePane = () => {
+    if (!entry) return;
+    setEditing(false);
+    setPane(pane === 'list' ? 'preview' : 'list');
+  };
 
   // Footer: highest priority first; Esc always stays.
   const actions: FooterAction[] = [];
   const escape: FooterAction = {label: !split && pane === 'preview' ? 'Esc Rounds' : query ? 'Esc Clear' : 'Esc Close', run: back};
   const wanted: FooterAction[] = pane === 'list'
-    ? [{label: '↑↓ Select', run: () => select(index + 1)}, {label: 'Enter Jump', run: jump}, {label: 'Alt+Q Quote', run: () => quote()},
-      {label: split ? 'Tab Passages' : '→ Read', run: togglePane}]
+    ? [editing ? {label: '↓ Results', run: () => setEditing(false)} : {label: '↑↓ Select', run: () => select(index + 1)}, {label: 'Enter Jump', run: jump}, {label: 'Alt+Q Quote', run: () => quote()},
+      {label: split ? 'Tab Passages' : editing ? 'Tab Read' : '→ Read', run: togglePane}]
     : [{label: '↑↓ Passage', run: () => movePassage(passage + 1)}, {label: 'Enter Quote', run: () => quote()},
       ...(split ? [{label: 'Tab Rounds', run: togglePane}] : [])];
   // Keep Quote and Jump before navigation hints when the row is short; show the kept ones in reading order.
-  const priority = ['Enter Quote', 'Enter Jump', '→ Read', 'Alt+Q Quote', 'Tab Passages', 'Tab Rounds', '↑↓ Select', '↑↓ Passage'];
+  const priority = ['Enter Quote', 'Enter Jump', '→ Read', 'Tab Read', '↓ Results', 'Alt+Q Quote', 'Tab Passages', 'Tab Rounds', '↑↓ Select', '↑↓ Passage'];
   const kept = new Set<FooterAction>();
   for (const action of [...wanted].sort((a, b) => priority.indexOf(a.label) - priority.indexOf(b.label))) {
     if (!entry && action.label !== '↑↓ Select') continue;
@@ -165,7 +173,7 @@ export function EchoesPage({width, height, entries, onJump, onQuote, onClose}: E
   const body: OverlaySegment[][] = [];
   const counter = query ? matches.length + ' of ' + entries.length : '';
   const queryRoom = Math.max(1, columns - 2 - (counter ? displayWidth(counter) + 2 : 0));
-  const shownQuery = clipLine(query.length > queryRoom ? '…' + query.slice(-(queryRoom - 1)) : query, queryRoom);
+  const {text: shownQuery, column} = titleLine(search, queryRoom);
   body.push([{text: ' '.repeat(padding)}, ...fit([{text: '/ ', color: accent, bold: true},
     query ? {text: shownQuery, color: palette.strong} : {text: clipEllipsis(PLACEHOLDER, queryRoom), color: palette.muted}], columns - (counter ? displayWidth(counter) : 0)),
   ...(counter ? [{text: counter, color: palette.muted}] : [])]);
@@ -185,7 +193,7 @@ export function EchoesPage({width, height, entries, onJump, onQuote, onClose}: E
     const region = {y, x0: padding + (split ? panes.left!.x0 : 0), x1: padding + (split ? panes.left!.x1 : columns)};
     hits.push({kind: 'entry', index: item.index, region});
     return entryRow(item.entry, terms, listWidth, digits, {selected: item.index === index, hovered: inRegion(pointer, region) && item.index !== index,
-      focused: pane === 'list', windowColor: accent});
+      focused: pane === 'list' && !editing, windowColor: accent});
   };
   const quoteRegionOf = (y: number): Region => ({y, x0: previewX + previewWidth - QUOTE_GUTTER + 1, x1: previewX + previewWidth});
   const hoveredPassage = pointer && preview ? (() => {
@@ -213,14 +221,13 @@ export function EchoesPage({width, height, entries, onJump, onQuote, onClose}: E
   }
   if (statusRow) body.push([{text: ' '.repeat(padding)}, {text: clipEllipsis(contextFooter.trim(), columns), color: palette.muted}]);
 
-  // Cursor: typing always edits the search, so the caret lives there.
   const {setCursorPosition} = useCursor();
-  setCursorPosition({x: padding + 2 + displayWidth(shownQuery), y: bodyY});
+  setCursorPosition(editing ? {x: padding + 2 + column, y: bodyY} : undefined);
 
   const listPage = Math.max(1, paneHeight - 1);
   usePaste(text => {
     setPointer(null);
-    editQuery(query + text.replace(/\s+/g, ' '));
+    editQuery(insert(search, text.replace(/\s+/g, ' ')));
   });
   useInput((input, key) => {
     if (key.eventType === 'release') return;
@@ -229,8 +236,15 @@ export function EchoesPage({width, height, entries, onJump, onQuote, onClose}: E
     if (key.meta && input.toLowerCase() === 'q') return quote();
     if (key.return) return pane === 'preview' ? quote() : jump();
     if (key.tab) return togglePane();
-    if (key.ctrl && input === 'u') return editQuery('');
-    if (key.backspace || key.delete) return query ? editQuery(graphemes(query).slice(0, -1).join('')) : undefined;
+    if (key.ctrl && input === 'u') return editQuery(emptyDraft);
+    if (key.backspace || key.delete) return query ? editQuery(erase(search, !!key.backspace)) : undefined;
+    if (editing) {
+      if (key.leftArrow || key.rightArrow) return setSearch(move(search, key.leftArrow ? -1 : 1));
+      if (key.home || key.end) return setSearch(move(search, key.home ? -Infinity : Infinity));
+      if (key.downArrow || key.pageDown) return setEditing(false);
+      if (key.upArrow || key.pageUp) return;
+    }
+    if (pane === 'list' && key.upArrow && index === 0) return setEditing(true);
     if (key.rightArrow) {if (pane === 'list' && entry) setPane('preview'); return;}
     if (key.leftArrow) {if (pane === 'preview') setPane('list'); return;}
     if (pane === 'list') {
@@ -243,7 +257,7 @@ export function EchoesPage({width, height, entries, onJump, onQuote, onClose}: E
       if (key.home || key.end) return movePassage(key.home ? 0 : (preview?.passages.length ?? 1) - 1);
     }
     if (!input || key.ctrl || key.meta) return;
-    editQuery(query + input.replace(/[\r\n\t]/g, ' '));
+    editQuery(insert(search, input.replace(/[\r\n\t]/g, ' ')));
   });
   useMouse(event => {
     if (event.action === 'move') {setPointer(previous => previous && previous.x === event.x && previous.y === event.y ? previous : {x: event.x, y: event.y}); return;}
@@ -261,6 +275,7 @@ export function EchoesPage({width, height, entries, onJump, onQuote, onClose}: E
     if (action?.run) return action.run();
     const hit = hits.filter(cell => inRegion(event, cell.region)).sort((a, b) => Number(b.kind === 'quote') - Number(a.kind === 'quote'))[0];
     if (!hit) return;
+    setEditing(hit.kind === 'search');
     if (hit.kind === 'search') return setPane('list');
     if (hit.kind === 'entry') {
       if (hit.index === index) return jump();

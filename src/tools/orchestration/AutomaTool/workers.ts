@@ -88,6 +88,11 @@ export class WorkerShelf {
   /** Without a configured directory (no session state folder) parked workers go to a temp folder private to this process. */
   private readonly token = randomUUID().slice(0, 8);
   private fallbackDir(sessionId: string): string {return join(tmpdir(), 'logox-automa-parked', this.token, safeSegment(sessionId));}
+  private readonly sessionDirs = new Map<string, string>();
+  setSessionDir(sessionId: string, dir: string | undefined): void {
+    this.sessionDirs.set(sessionId, dir ?? this.fallbackDir(sessionId));
+  }
+  private directory(sessionId: string): string {return this.sessionDirs.get(sessionId) ?? this.settings.dir(sessionId);}
   private readonly entries = new Map<string, IdleWorker>();
   private readonly counters = new Map<string, number>();
   private timer: ReturnType<typeof setInterval> | undefined;
@@ -104,7 +109,7 @@ export class WorkerShelf {
   parkedCount(): number {return [...this.entries.values()].filter(entry => !entry.messages).length;}
 
   private key(sessionId: string, id: string): string {return sessionId + '\0' + id;}
-  private file(sessionId: string, activityId: string, id: string): string {return join(this.settings.dir(sessionId), safeSegment(activityId), safeSegment(id) + '.json');}
+  private file(sessionId: string, activityId: string, id: string): string {return join(this.directory(sessionId), safeSegment(activityId), safeSegment(id) + '.json');}
 
   /** `count` fresh ids for a dispatcher: its letter and a counter that never repeats within the session, nor an id still on the shelf or on disk. */
   async allocate(sessionId: string, ownerId: string, count: number): Promise<string[]> {
@@ -151,12 +156,12 @@ export class WorkerShelf {
       held.add(entry.id);
       if (entry.name) found.set(refKey(entry.name), entry.id);
     }
-    const directory = join(this.settings.dir(sessionId), safeSegment(activityId));
+    const directory = join(this.directory(sessionId), safeSegment(activityId));
     for (const file of await readdir(directory).catch(() => [] as string[])) {
       if (!file.endsWith('.json') || held.has(file.slice(0, -5))) continue;
       try {
         const data = JSON.parse(await readFile(join(directory, file), 'utf8')) as ParkedFile;
-        if (data.name && data.ownerId === ownerId && data.sessionId === sessionId && !held.has(data.id)) found.set(refKey(data.name), data.id);
+        if (data.name && data.ownerId === ownerId && data.sessionId === sessionId && data.activityId === activityId && !held.has(data.id)) found.set(refKey(data.name), data.id);
       } catch {}
     }
     return found;
@@ -166,8 +171,8 @@ export class WorkerShelf {
   private async highestOnDisk(sessionId: string, letter: string): Promise<number> {
     let highest = 0;
     try {
-      for (const activity of await readdir(this.settings.dir(sessionId))) {
-        for (const name of await readdir(join(this.settings.dir(sessionId), activity)).catch(() => [])) {
+      for (const activity of await readdir(this.directory(sessionId))) {
+        for (const name of await readdir(join(this.directory(sessionId), activity)).catch(() => [])) {
           const match = new RegExp('^' + letter + '(\\d+)\\.json$').exec(name);
           if (match) highest = Math.max(highest, Number(match[1]));
         }
@@ -184,7 +189,7 @@ export class WorkerShelf {
     if (!existsSync(path)) return undefined;
     try {
       const data = JSON.parse(await readFile(path, 'utf8')) as ParkedFile;
-      if (data.id !== id || data.ownerId !== ownerId || data.sessionId !== sessionId) return undefined;
+      if (data.id !== id || data.ownerId !== ownerId || data.sessionId !== sessionId || data.activityId !== activityId) return undefined;
       const entry: IdleWorker = {id, sessionId, ownerId, activityId, workerId: data.workerId, ...(data.name ? {name: data.name} : {}), grant: data.grant, system: data.system, preferred: data.preferred,
         ...(data.route ? {route: data.route} : {}), vision: data.vision, ...(data.fingerprint ? {fingerprint: data.fingerprint} : {}), ...(data.last ? {last: data.last} : {}), ...(data.kind ? {kind: data.kind} : {}), binding: data.binding, messages: undefined, lastInput: data.lastInput, idleSince: this.settings.now(), busy: false};
       this.entries.set(this.key(sessionId, id), entry);
@@ -240,14 +245,16 @@ export class WorkerShelf {
   /** Ends every idle or parked worker of one session, and removes that session's parked directory; other sessions keep theirs. */
   async closeSession(sessionId: string): Promise<void> {
     for (const [key, entry] of this.entries) if (entry.sessionId === sessionId && !entry.busy) this.entries.delete(key);
-    await rm(this.settings.dir(sessionId), {recursive: true, force: true}).catch(() => {});
+    const directory = this.directory(sessionId);
+    this.sessionDirs.delete(sessionId);
+    await rm(directory, {recursive: true, force: true}).catch(() => {});
     this.disarm();
   }
 
   /** Ends every idle or parked worker of a task, and removes its directory. */
   async closeActivity(sessionId: string, activityId: string): Promise<void> {
     for (const [key, entry] of this.entries) if (entry.sessionId === sessionId && entry.activityId === activityId && !entry.busy) this.entries.delete(key);
-    await rm(join(this.settings.dir(sessionId), safeSegment(activityId)), {recursive: true, force: true}).catch(() => {});
+    await rm(join(this.directory(sessionId), safeSegment(activityId)), {recursive: true, force: true}).catch(() => {});
     this.disarm();
   }
 

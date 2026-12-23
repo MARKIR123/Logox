@@ -2,6 +2,7 @@ import type {ActivityVerbs} from '../appearance/actor-style.js';
 import {palette} from '../appearance/theme.js';
 import {FOLD_MARK_COLS} from './fold-mark.js';
 import {formatElapsed} from '../appearance/animation.js';
+import {familyPart} from '../appearance/family.js';
 import {faintColor} from '../appearance/colors.js';
 import {clipLine, displayWidth as stringWidth} from '../terminal/text.js';
 import type {Message, Step} from '../../runtime/contracts.js';
@@ -161,6 +162,8 @@ export function connect(rows: SceneRow[], index: number, insetIndex: number): vo
   rows[index] = patchRow(row, {segments, displayText: segments.map(item => item.text).join('')});
 }
 
+/** Retro Modern puts the tool square in front of a group too, so work never reads as somebody's words. */
+const groupMarked = familyPart(false, true);
 /** Renders a tool group as one expandable card; the caller supplies how tool calls render. */
 export function pushToolGroupCard(builder: ReturnType<typeof createBuilder>, group: ToolGroup, opts: {
   ownerId: string; verbs?: ActivityVerbs | undefined; open: boolean; railColor: string; parentFrame?: FrameWrap | undefined;
@@ -169,11 +172,12 @@ export function pushToolGroupCard(builder: ReturnType<typeof createBuilder>, gro
   isOpen?: ((id: string) => boolean) | undefined; renderEdits?: ((messages: readonly Message[], frame: FrameWrap) => void) | undefined;
 }): void {
   const parentWidth = opts.parentFrame?.innerWidth ?? builder.contentWidth;
-  const row = toolGroupRow(group, {id: group.id, open: opts.open, width: parentWidth, verbs: opts.verbs});
+  const marked = groupMarked();
+  const row = toolGroupRow(group, {id: group.id, open: opts.open, width: marked ? Math.max(1, parentWidth - 2) : parentWidth, verbs: opts.verbs});
   builder.pushOrdinaryCard({
     id: group.id, ownerId: opts.ownerId, kind: 'Tool', title: row.titleSegments[0]!.text, titleSegments: row.titleSegments,
     summarySegments: row.summarySegments, wrapTitle: Boolean(group.heading),
-    status: row.status, bodyLines: [], open: opts.open, railColor: opts.railColor, expandable: true,
+    status: row.status, bodyLines: [], open: opts.open, railColor: opts.railColor, expandable: true, ...(marked ? {group: true} : {}),
     ...(row.step ? {step: row.step} : {}),
     ...(opts.parentFrame ? {parentFrame: opts.parentFrame} : {}),
     renderBody(inner) {

@@ -83,7 +83,7 @@ function jumpLabel(inset: RulePill, glow: number, labelColor?: string) {
 
 // One clock per visible composer. Neither the message number nor incoming tokens restart it.
 const Breath = createContext(0.65);
-const BREATH_MS = 6000;
+export const BREATH_MS = 6000;
 export function RecallLight({enabled, children}: {enabled: boolean; children: ReactNode}) {
   const focused = useSyncExternalStore(subscribeTerminalFocus, () => terminalFocus() !== false);
   const running = enabled && focused;

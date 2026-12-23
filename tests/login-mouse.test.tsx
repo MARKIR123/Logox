@@ -81,7 +81,7 @@ test('browser sign-in: the cancel row lights under the pointer and a click cance
   const state: LoginState = {phase: 'oauth', provider: 'openai', oauthUrl: 'https://example.test/authorize', error: ''};
   await act(async () => {
     instance = render(<MouseHost subscribe={handler => {listeners.add(handler); return () => {listeners.delete(handler);};}} color={palette.accent}>
-      <LoginDialog flow={flow} state={state} width={60} height={8} y={0} onCursor={() => {}} onClose={() => {}}/></MouseHost>,
+      <LoginDialog flow={flow} state={state} width={60} height={8} y={0} onClose={() => {}}/></MouseHost>,
     {stdin: input, stdout: output, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false, maxFps: 100});
   });
   const emit = async (x: number, y: number, action: SgrMouseEvent['action']) => {

@@ -18,7 +18,7 @@ export const EMBLEM_MASTER: readonly string[] = ["..............................
 export const EMBLEM_WORDMARK_PIXELS: readonly string[] = [".................................................bb.....................","tt..............tttttt........tttttttt..........bbbb..........tt......tt","tt.............tttttttt......ttttttttt.........bb..bb.........tt......tt","tt............ttt....ttt....ttt...............bb....bb........tt......tt","tt............tt......tt....tt...............bb......bb.......ttt....ttt","tt............tt......tt....tt..............bb...ww...bb.......ttt..ttt.","tt............tt......tt....tt.............bb...wwww...bb.......tt..tt..","tt............tt......tt....tt....ttt.....bb...wwwwww...bb........tt....","tt............tt......tt....tt....tttt....bb...wwwwww...bb........tt....","tt............tt......tt....tt.....ttt.....bb...wwww...bb.......tt..tt..","tt............tt......tt....tt......tt......bb...ww...bb.......ttt..ttt.","tt............tt......tt....tt......tt.......bb......bb.......ttt....ttt","ttt...........ttt....ttt....ttt....ttt........bb....bb........tt......tt","tttttttttt.....tttttttt......tttttttt..........bb..bb.........tt......tt",".ttttttttt......tttttt........tttttt............bbbb..........tt......tt",".................................................bb....................."];
 /** Plain-text wordmark of the small tiers. */
 export const EMBLEM_WORDMARK = 'L   O   G   O   X';
-export const EMBLEM_TAGLINE = 'A terminal coding ensemble';
+export const EMBLEM_TAGLINE = 'A persistent workspace for LLMs';
 export const EMBLEM_ETYMOLOGY = 'λόγος · reason, word, account';
 /** Taglines `Tagline: rotate daily` cycles through, one per calendar day; the first is the fixed default and the second is the etymology line. */
 export const TAGLINES: readonly string[] = [EMBLEM_TAGLINE, EMBLEM_ETYMOLOGY, 'Many hands, one conversation', 'Plan, build, review, repeat', 'Small steps, verified', 'Ask for the work, not the keystrokes'];
@@ -265,7 +265,7 @@ export function splashLines(input: {width: number; height: number; colors: Splas
     const rightCol = MARGIN + emblemWidth + BIG_GAP;
     const right = buildRight(rightCol, 1 + offset);
     const tagRow = rows + 2;
-    const tagCol = MARGIN + Math.floor((emblemWidth - stringWidth(tagText)) / 2);
+    const tagCol = Math.max(0, MARGIN + Math.floor((emblemWidth - stringWidth(tagText)) / 2));
     return [[], ...emblem.map((line, index) => {
       const words = right[index - offset];
       return [pad(MARGIN), ...line, ...(words ? [pad(BIG_GAP), ...clip(words, room)] : [])];
@@ -299,33 +299,36 @@ export function splashLines(input: {width: number; height: number; colors: Splas
     return appendDetails(base, {col: MARGIN + EMBLEM_WIDTH + BIG_GAP, room: width - MARGIN - EMBLEM_WIDTH - BIG_GAP, startRow: EMBLEM_ROWS + 1});
   }
 
-  const buildSmallText = (colFor: (lineWidth: number) => number, startRow: number): SplashLine[] => [
+  const caption = (text: string, room: number) => text === EMBLEM_TAGLINE && room < text.length
+    ? ['A persistent workspace', 'for LLMs'] : [text];
+  const buildSmallText = (colFor: (lineWidth: number) => number, startRow: number, room: number): SplashLine[] => [
     pointLightTextSegments(EMBLEM_WORDMARK, colors.bone, colFor(EMBLEM_WORDMARK.length), startRow, light, {bold: true, crestTint: colors.blue}),
     splashRule(EMBLEM_WORDMARK.length, colFor(EMBLEM_WORDMARK.length), startRow + 1),
-    makeTagline(colFor(stringWidth(tagText)), startRow + 2),
-    etymology,
+    ...caption(tagText, room).map((part, i) => pointLightTextSegments(part, tagColor, colFor(stringWidth(part)), startRow + 2 + i, light, {bold: true, crestTint: colors.blue})),
+    ...caption(etymText, room).map(text => [{text, color: colors.muted, italic: true}]),
     [],
     ...(input.title ? [[{text: input.title, color: colors.title}]] : []),
     ...input.info.map(line => [{text: line, color: colors.muted}]),
   ];
-  const measureText = buildSmallText(() => 0, 0);
+  const sideRoom = width - MARGIN - EMBLEM_WIDTH - GAP;
+  const measureText = buildSmallText(() => 0, 0, sideRoom);
   const textWidth = Math.max(...measureText.map(line => stringWidth(lineText(line))));
   if (width >= MARGIN + EMBLEM_WIDTH + GAP + Math.min(textWidth, EMBLEM_ETYMOLOGY.length) && height >= EMBLEM_ROWS + 2 && measureText.length <= EMBLEM_ROWS) {
     const offset = Math.floor((EMBLEM_ROWS - measureText.length) / 2), room = width - MARGIN - EMBLEM_WIDTH - GAP;
     const textCol = MARGIN + EMBLEM_WIDTH + GAP;
     const emblem = emblemLines(colors, light, {col: MARGIN, row: 1});
-    const text = buildSmallText(() => textCol, 1 + offset);
+    const text = buildSmallText(() => textCol, 1 + offset, room);
     const base: SplashLine[] = [[], ...emblem.map((line, index) => {
       const words = text[index - offset];
       return [pad(MARGIN), ...line, pad(GAP), ...(words ? clip(words, room) : [])];
     }), []];
     return appendDetails(base);
   }
-  if (width >= EMBLEM_WIDTH + 2 && height >= EMBLEM_ROWS + measureText.length + 3) {
+  if (width >= EMBLEM_WIDTH + 2 && height >= EMBLEM_ROWS + buildSmallText(() => 0, 0, width).length + 3) {
     const centerCol = (cells: number) => Math.floor((width - cells) / 2);
     const center = (cells: number) => pad(centerCol(cells));
     const emblem = emblemLines(colors, light, {col: centerCol(EMBLEM_WIDTH), row: 1});
-    const text = buildSmallText(cells => centerCol(Math.min(cells, width)), EMBLEM_ROWS + 2);
+    const text = buildSmallText(cells => centerCol(Math.min(cells, width)), EMBLEM_ROWS + 2, width);
     const base: SplashLine[] = [[], ...emblem.map(line => [center(EMBLEM_WIDTH), ...line]), [],
       ...text.map(line => { const shown = clip(line, width); return [center(stringWidth(lineText(shown))), ...shown]; })];
     return appendDetails(base);

@@ -229,7 +229,7 @@ const recruitScripts: Record<string, readonly StepSource[]> = {
       return {think: 700, text: '职能定了。再定他的名字和样子：', calls: [{name: 'AskUserQuestion', args: {questions: [
         {header: 'Name', question: '叫什么名字？', options: NAMES.map((item, n) => ({label: item.name + (n === 0 ? ' (Recommended)' : ''), description: item.meaning}))},
         {header: 'Color', question: '代表色？', options: COLORS.map(item => ({label: item.label, description: item.hex}))},
-        {header: 'Symbol', question: '符号？', options: SYMBOLS.map(item => ({label: item, description: '单个字符，和 ◈ ◎ ⊞ ✧ 不重复'}))},
+        {header: 'Symbol', question: '符号？', options: SYMBOLS.map(item => ({label: item, description: '单个字符，和 ◈ ◬ ⬡ ✧ 不重复'}))},
       ]}}]};
     },
     request => {

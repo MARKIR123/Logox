@@ -68,4 +68,4 @@ export function wakeEventText(facts: {id: string; pattern: string; rows: readonl
 export const SHELL_CHANGED_SHOWN = 8;
 /** Appended to a foreground Shell result when the command changed workspace files (`workspace-diff.ts`). */
 export const shellChangedFilesLine = (files: readonly string[]): string =>
-  'Files changed: ' + files.slice(0, SHELL_CHANGED_SHOWN).join(', ') + (files.length > SHELL_CHANGED_SHOWN ? ` (+${files.length - SHELL_CHANGED_SHOWN} more)` : '');
+  'Files changed (relative to workspace root): ' + files.slice(0, SHELL_CHANGED_SHOWN).join(', ') + (files.length > SHELL_CHANGED_SHOWN ? ` (+${files.length - SHELL_CHANGED_SHOWN} more)` : '');

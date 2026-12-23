@@ -86,7 +86,7 @@ const harvestNotices = (app: AppInstance) => app.notices.getSnapshot().filter(it
 test('the catalog, /help and completion know /anamnesis and its two arguments', async () => {
   const entry = commandCatalog.find(command => command.name === 'anamnesis')!;
   assert.equal(entry.usage, '/anamnesis [recap|dream]');
-  assert.match(entry.description, /Recap and memory:.*skills/);
+  assert.match(entry.description, /Recap and memory:.*learned/);
   assert.ok(commandHelp().includes('/anamnesis [recap|dream]: Recap and memory'));
   const suggest = (text: string) => commandSuggestions({text, cursor: text.length}, {providers: [], loginProviders: [], models: []});
   assert.ok(suggest('/anam').some(item => item.label === '/anamnesis'));
@@ -195,7 +195,7 @@ test('rounded card frame covers all four states (plain, selected, unread, select
   assert.match(rendered, /techne\/testing · project · 2026-12-05 · 3 uses/);
   assert.match(rendered, /verify-migrations/);
   assert.match(rendered, /logox\/db · user · 2026-11-28 · 5 uses/);
-  assert.match(plan.footer.text, /Enter Open · e Edit · d Archive · p Promote/);
+  assert.match(plan.footer.text, /Enter Open · e Edit · x Archive · p Promote/);
   // Selecting the user-root skill flips the footer hint to p Demote.
   const moved = stepAnamnesis(state, {kind: 'move', delta: 1}, plan, data).state;
   const plan2 = anamnesisLayout({data, state: moved, width: 80, height: 22, y: 0, pointer: null, hoverColor: palette.accent});
@@ -209,9 +209,10 @@ test('tabs list memories and learned skills only (never hand-written), read stat
     await f.memory.save({name: 'role', description: 'Staff engineer', type: 'user', content: 'Staff.', learnedAt: '2026-12-01', learnedBy: 'logox'}, 'user');
     // One learned project skill, one learned user skill, and two hand-written skills (project + user) that MUST NOT appear.
     await f.skills.apply([{op: 'create', actor: 'techne', category: 'testing', name: 'run-fast', description: 'Run one test file', body: 'Run compiled js directly.', category_description: 'Running tests'}], 'techne', 'sess-1');
-    const userLearned = join(f.home, '.logox', 'skills', 'logox', 'workflow', 'check-diffs.md');
+    const userLearned = join(f.home, '.logox', 'skills', 'logox', 'workflow', 'check-diffs', 'SKILL.md');
+    await mkdir(join(userLearned, '..'), {recursive: true});
     await mkdir(join(f.home, '.logox', 'skills', 'logox', 'workflow'), {recursive: true});
-    await writeFile(userLearned, '---\nname: check-diffs\ndescription: Inspect git diff first\norigin: learned\nlearned_at: 2026-12-02\nlearned_by: logox\n---\n\nAlways inspect git diff.\n');
+    await writeFile(userLearned, '---\nname: check-diffs\ndescription: Inspect git diff first\nmetadata: {logox-origin: learned, logox-learned-at: 2026-12-02, logox-learned-by: logox}\n---\n\nAlways inspect git diff.\n');
     const handProject = join(f.cwd, '.logox', 'skills', 'techne', 'testing', 'manual-proj.md');
     await writeFile(handProject, '---\nname: manual-proj\ndescription: Hand-written project skill\n---\n\nManual steps.\n');
     const handUser = join(f.home, '.logox', 'skills', 'logox', 'workflow', 'manual-user.md');
@@ -315,24 +316,24 @@ test('delete removes memory and archives learned skill (restorable); promote/dem
     const promoted = await app.surfaces.anamnesisPromote(id, 'skill', 'clean-skill');
     assert.equal(promoted.ok, true, promoted.message);
     assert.equal(anamnesisSurface(app).data.skills.find(s => s.name === 'clean-skill')!.scope, 'user');
-    assert.ok(existsSync(join(f.home, '.logox', 'skills', 'techne', 'testing', 'clean-skill.md')));
-    assert.ok(!existsSync(join(f.cwd, '.logox', 'skills', 'techne', 'testing', 'clean-skill.md')));
+    assert.ok(existsSync(join(f.home, '.logox', 'skills', 'techne', 'testing', 'clean-skill', 'SKILL.md')));
+    assert.ok(!existsSync(join(f.cwd, '.logox', 'skills', 'techne', 'testing', 'clean-skill', 'SKILL.md')));
 
     // 4. Demote moves the user-root learned skill back to this project.
     const demoted = await app.surfaces.anamnesisPromote(id, 'skill', 'clean-skill');
     assert.equal(demoted.ok, true, demoted.message);
     assert.equal(anamnesisSurface(app).data.skills.find(s => s.name === 'clean-skill')!.scope, 'project');
-    assert.ok(existsSync(join(f.cwd, '.logox', 'skills', 'techne', 'testing', 'clean-skill.md')));
-    assert.ok(!existsSync(join(f.home, '.logox', 'skills', 'techne', 'testing', 'clean-skill.md')));
+    assert.ok(existsSync(join(f.cwd, '.logox', 'skills', 'techne', 'testing', 'clean-skill', 'SKILL.md')));
+    assert.ok(!existsSync(join(f.home, '.logox', 'skills', 'techne', 'testing', 'clean-skill', 'SKILL.md')));
 
     // 5. Delete on a learned skill archives it through the curator so it can be restored!
     const archived = await app.surfaces.anamnesisRemove(id, 'skill', 'clean-skill');
     assert.equal(archived.ok, true, archived.message);
     assert.ok(!anamnesisSurface(app).data.skills.some(s => s.name === 'clean-skill'), 'gone from learned list');
-    assert.ok(existsSync(join(f.cwd, '.logox', 'skills', '.archive', 'techne', 'testing', 'clean-skill.md')), 'moved to curator archive');
+    assert.ok(existsSync(join(f.cwd, '.logox', 'skills', '.archive', 'techne', 'testing', 'clean-skill', 'SKILL.md')), 'moved to curator archive');
     assert.ok(app.resources.archived().some(s => s.name === 'clean-skill'), 'visible to curator restore');
     await app.resources.curator!.restore('clean-skill');
-    assert.ok(existsSync(join(f.cwd, '.logox', 'skills', 'techne', 'testing', 'clean-skill.md')), 'restored back to project library');
+    assert.ok(existsSync(join(f.cwd, '.logox', 'skills', 'techne', 'testing', 'clean-skill', 'SKILL.md')), 'restored back to project library');
     assert.ok((await app.anamnesis.learnedSkills()).some(s => s.name === 'clean-skill'));
     app.surfaces.cancel();
   } finally {await f.close();}
@@ -531,6 +532,16 @@ test('with the real screen: rounded cards, NEW! badge, mouse click opens & marks
     assert.match(screen(), /Memory \(2 · 2 new\)/);
     assert.match(screen(), /Skills \(1 · 1 new\)/);
 
+    await send('d'); assert.match(screen(), /^ *Library *$/m);
+    await send('w'); await send('a'); assert.match(screen(), /❯ Overview/);
+    await send('d'); assert.match(screen(), /❯ Memory/);
+    await send('x'); await send('p'); await send('e');
+    assert.doesNotMatch(screen(), /Delete project|❯ project/);
+    await send('\r'); assert.match(screen(), /❯ project\/prefers-tabs/);
+    await send('d'); assert.doesNotMatch(screen(), /Delete project|← Back/);
+    await send('\x1b[A'); await send('\x1b[D'); await send('\x1b[B');
+    assert.match(screen(), /^ *Library *$/m);
+
     // Clicking "Memory (2 · 2 new)" tab opens the Memory card list with rounded cards and NEW! badge.
     await click('Memory (2 · 2 new)');
     await waitFor(() => screen(), text => /╭─+ NEW! ─╮/.test(text) && /project\/prefers-tabs/.test(text), {label: 'memory cards'});
@@ -539,6 +550,12 @@ test('with the real screen: rounded cards, NEW! badge, mouse click opens & marks
     // Mouse click on a card opens its full text and marks it read!
     await click('The user wants tabs');
     await waitFor(() => screen(), text => /Tabs everywhere\./.test(text) && /← Back/.test(text) && /p Promote/.test(text), {label: 'opened memory detail'});
+    // The external seed has no write history. This must not offer restore, even by shortcut.
+    await click('v Revision');
+    await waitFor(screen, text => /Read only/.test(text), {label: 'no project write'});
+    assert.doesNotMatch(screen(), /r Restore/);
+    await send('r'); await send('y'); await send('\x1b');
+    assert.match(screen(), /e Edit/);
     // Pressing p inside detail view promotes the memory to user scope (detail stays open and flips to p Demote), then p demotes it back!
     await send('p');
     await waitFor(() => screen(), text => /Memory · user\/prefers-tabs/.test(text) && /p Demote/.test(text), {label: 'promoted memory in detail view'});
@@ -558,20 +575,55 @@ test('with the real screen: rounded cards, NEW! badge, mouse click opens & marks
     await send(`\x1b[<64;${cardPos.x + 1};${cardPos.y + 1}M`);
     await waitFor(() => screen(), text => /❯ project\/prefers-tabs/.test(text), {label: 'wheel moved selection back to first card'});
 
+    // A project skill opens a pinned pair, not the complete history. Simulate a concurrent edit.
+    const revision = mock.method(app.anamnesis, 'revision', async () => ({source: 'Harvest fork · techne\nSession fixture',
+      previous: 'before', latest: 'after', token: 'pair', diff: '@@ -1 +1 @@\n-Run all tests.\n+Use node --test.'}));
+    const restore = mock.method(app.anamnesis, 'restoreRevision', async () => ({ok: false, message: 'History changed.'}));
     // Click Skills tab -> shows rounded card with NEW! for run-fast; press p to promote to user scope.
     await click('Skills (1 · 1 new)');
     await waitFor(() => screen(), text => /run-fast/.test(text) && /techne\/testing · project · 2026-12-05 · 0 uses/.test(text), {label: 'skills tab'});
+    await send('\r');
+    assert.equal(revision.mock.callCount(), 0);
+    await send('v');
+    await waitFor(screen, text => /before → after/.test(text), {label: 'pinned skill revision'});
+    assert.match(screen(), /Harvest fork · techne/);
+    assert.match(screen(), /-Run all tests\.[\s\S]*\+Use node --test\./);
+    await click('r Restore');
+    assert.match(screen(), /Replace after with before\?/);
+    await send('\r'); await send('\x1b');
+    assert.equal(restore.mock.callCount(), 0);
+    await send('r'); await click('y Confirm');
+    assert.equal(restore.mock.callCount(), 1);
+    assert.deepEqual(restore.mock.calls[0]!.arguments, [{kind: 'skill', name: 'run-fast', scope: 'project', filePath: anamnesisSurface(app).data.skills[0]!.filePath}, 'pair']);
+    assert.match(screen(), /History changed\./);
+    assert.doesNotMatch(screen(), /r Restore/);
+    await click('Esc Back');
+    assert.match(screen(), /e Edit/);
+    restore.mock.mockImplementation(async () => {
+      const path = anamnesisSurface(app).data.skills[0]!.filePath;
+      await writeFile(path, (await readFile(path, 'utf8')).replace('Use node --test.', 'Run all tests.'));
+      await app.anamnesis.reloadSkills();
+      return {ok: true, message: 'Restored previous version.'};
+    });
+    await send('v'); await send('r'); await send('y');
+    await waitFor(screen, text => /Restored previous version/.test(text), {label: 'restored revision'});
+    await send('\x1b');
+    assert.match(screen(), /Run all tests\./);
+    assert.equal(restore.mock.callCount(), 2);
     await send('p');
-    await waitFor(() => screen(), text => /techne\/testing · user · 2026-12-05 · 0 uses/.test(text) && /p Demote/.test(text), {label: 'promoted to user'});
+    await waitFor(screen, text => /Scope: user/.test(text) && /p Demote/.test(text), {label: 'promoted to user'});
+    assert.doesNotMatch(screen(), /v Revision/);
+    await send('v'); assert.equal(revision.mock.callCount(), 2);
+    await send('\x1b');
 
     // Click back to Memory tab, delete prefers-tabs with d -> confirm y.
     await click('Memory (2 · 1 new)');
     await waitFor(() => screen(), text => /project\/prefers-tabs/.test(text), {label: 'back on memory tab'});
-    await send('d');
+    await send('x');
     await waitFor(() => screen(), text => /Delete project\/prefers-tabs\? This removes the file\./.test(text), {label: 'inline confirm'});
     await send('n');
     assert.ok(existsSync(join(f.cwd, '.logox', 'memory', 'prefers-tabs.md')), 'n cancels');
-    await send('d'); await send('y');
+    await send('x'); await send('y');
     await waitFor(() => !existsSync(join(f.cwd, '.logox', 'memory', 'prefers-tabs.md')), done => done, {label: 'deleted file'});
     await waitFor(() => screen(), text => !/project\/prefers-tabs/.test(text) && /user\/role/.test(text), {label: 'removed from screen'});
 

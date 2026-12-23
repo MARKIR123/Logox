@@ -4,6 +4,7 @@ import {isFoldRow, turnMessageId, unseenMessageId} from './fold-id.js';
 import type {MutableRefObject} from 'react';
 import {mixHex} from '../appearance/colors.js';
 import {accentFor} from '../appearance/accent.js';
+import {familyPart} from '../appearance/family.js';
 import {HALO_WEIGHTS, haloColor} from '../appearance/lighting.js';
 import {palette} from '../appearance/theme.js';
 import {displayWidth as stringWidth, safeText, segmenter as graphemes} from '../terminal/text.js';
@@ -19,6 +20,8 @@ export const STICKY_ID = '__sticky_message__';
 export const FADE_MS = 150;
 /** Navigation hover fade length (sticky turn header glass bar + composer jump radial halo). */
 export const NAV_FADE_MS = 180;
+/** Light on glass rises out of the dark and settles, so it needs the time to be seen doing it. */
+export const LIGHT_MS = 380;
 export {HALO_WEIGHTS, haloColor};
 
 export interface TimelineView {readonly rows: readonly Row[]; readonly start: number; readonly following: boolean}
@@ -128,12 +131,12 @@ export function stickyIndex(rows: RowSource, start: number, active?: {speaker?: 
   return end >= start ? -1 : head;
 }
 /** Preserve the original link identities through soft wraps, whitespace collapse and clipping. */
-function messageParts(rows: RowSource, head: number, room: number): SceneSegment[] {
+function messageParts(rows: RowSource, head: number, room: number, from = head + 1): SceneSegment[] {
   if (room < 4) return [];
   const body = turnMessageId(rowAt(rows, head)!.messageId);
   const parts: SceneSegment[] = [];
   let space = false, used = 0;
-  for (let i = head + 1; i < rows.length && i <= head + 8 && rowAt(rows, i)?.messageId === body; i++) {
+  for (let i = from; i < rows.length && i <= from + 7 && rowAt(rows, i)?.messageId === body; i++) {
     const row = rowAt(rows, i) as SceneRow;
     for (const part of row.segments ?? [{text: row.text}]) {
       for (const {segment} of graphemes.segment(safeText(part.text))) {
@@ -154,10 +157,14 @@ function messageParts(rows: RowSource, head: number, room: number): SceneSegment
   }
   return merge(parts);
 }
+/** How the pinned message answers the pointer. Retro Modern: only light changes, never the weight or the underline of a word, which would snap in the middle of it. */
+const stickyLook = familyPart({fadeMs: NAV_FADE_MS, soft: false, rest: 0.1, gain: 0.12}, {fadeMs: LIGHT_MS, soft: true, rest: 0.1, gain: 0.2});
 function stickyRow(rows: RowSource, head: number, width: number, speaker?: SceneRow): Row {
   const header = rowAt(rows, head) as SceneRow;
   const tint = header.railColor || palette.user;
-  const name = merge(rowSegments(header).filter(segment => segment.text.trim()));
+  // A message drawn without a name row (`look.ts`): its first row already holds words.
+  const nameless = header.marginTarget?.kind === 'user' && header.messageId === header.marginTarget.id;
+  const name = nameless ? [] : merge(rowSegments(header).filter(segment => segment.text.trim()));
   const jump = '↑ Jump';
   const hint = width >= 48 ? jump : '';
   const actor = speaker && rowSegments(speaker).find(piece => piece.text.trim());
@@ -169,27 +176,28 @@ function stickyRow(rows: RowSource, head: number, width: number, speaker?: Scene
     ? [glyph + ' ' + actor.text.trim(), glyph].find(value => stringWidth(value) + 28 <= dockRoom) : undefined;
   const tagWidth = tag ? stringWidth(tag) + 2 : 0;
   const room = width - widthOf(name) - stringWidth(railCell(header).text) - 2 - tagWidth - (hint ? stringWidth(hint) + 2 : 0);
-  const preview = messageParts(rows, head, room);
+  const preview = messageParts(rows, head, room, nameless ? head : head + 1);
+  const {fadeMs, soft, rest, gain} = stickyLook();
   const paint = (level: number): readonly SceneSegment[] => {
-    const bg = mixHex(tint, palette.bg, 0.1 + 0.12 * level);
+    const bg = mixHex(tint, palette.bg, rest + gain * level);
     const lead = [railCell(header), ...name].map(segment => ({...segment, bg}));
-    const body: SceneSegment[] = preview.length ? [{text: '  ', bg}, ...preview.map(part => ({...part, bg,
+    const body: SceneSegment[] = preview.length ? [...nameless ? [] : [{text: '  ', bg}], ...preview.map(part => ({...part, bg,
       color: part.imageLink ? palette.link : mixHex(palette.fg, bg, 0.7 + 0.3 * level)}))] : [];
     const used = widthOf(lead) + widthOf(body);
     const tail: SceneSegment[] = [];
     if (tag) tail.push({text: tag, color: actor?.color ?? speaker!.railColor, bg, bold: true}, {text: '  ', bg});
     if (hint && used + tagWidth + stringWidth(hint) + 2 <= width) {
-      tail.push({text: hint, color: mixHex(tint, bg, 0.55 + 0.45 * level), bg, underline: level > 0.5}, {text: ' ', bg});
+      tail.push({text: hint, color: mixHex(tint, bg, 0.55 + 0.45 * level), bg, underline: !soft && level > 0.5}, {text: ' ', bg});
     }
     return merge([...lead, ...body, {text: ' '.repeat(Math.max(0, width - used - widthOf(tail))), bg}, ...tail]);
   };
   const segments = paint(0);
   return {
     messageId: STICKY_ID, line: 0, text: '', railColor: '', gutterCols: 0, softWrap: false, noSelect: true, tone: 'body',
-    ...(header.marginTarget ? {marginTarget: header.marginTarget} : {}),
+    // No `marginTarget`: the message's buttons would cover ↑ Jump, and one click brings the message itself back.
     segments, hover: {foldId: STICKY_ID, startCol: 0, endCol: width},
     hits: [...imageHits(segments), {startCol: 0, endCol: width, action: {kind: 'jump_message', value: header.messageId}}],
-    glow: {id: STICKY_ID, fadeMs: NAV_FADE_MS, paint},
+    glow: {id: STICKY_ID, fadeMs, soft, paint},
   } as SceneRow;
 }
 
@@ -279,16 +287,17 @@ export function timelineView(rows: RowSource, height: number, width: number, anc
 // ---------- the hover fade ------------------------------------------------------------------------------------------------------------
 
 export interface GlowState {readonly from: number; readonly to: number; readonly since: number}
-/** One step of the eased level 0..1 of a control: it moves to `hovered ? 1 : 0` over `FADE_MS` from where it was; no motion means at once. */
-export function glowStep(state: GlowState | undefined, hovered: boolean, now: number, motion: boolean, fadeMs = FADE_MS): {state: GlowState; level: number; busy: boolean} {
+/** One step of the eased level 0..1 of a control: it moves to `hovered ? 1 : 0` over `FADE_MS` from where it was; no motion means at once. `soft` starts as slowly as it ends. */
+export function glowStep(state: GlowState | undefined, hovered: boolean, now: number, motion: boolean, fadeMs = FADE_MS, soft = false): {state: GlowState; level: number; busy: boolean} {
   const to = hovered ? 1 : 0;
   if (!motion) return {state: {from: to, to, since: now}, level: to, busy: false};
   if (!state && !hovered) return {state: {from: 0, to: 0, since: -Infinity}, level: 0, busy: false};
   let current = state ?? {from: 0, to, since: now};
-  let level = current.from + (current.to - current.from) * ease(Math.min(1, (now - current.since) / fadeMs));
+  let level = current.from + (current.to - current.from) * (soft ? swell : ease)(Math.min(1, (now - current.since) / fadeMs));
   if (current.to !== to) {current = {from: level, to, since: now}; level = current.from;}
   const done = (now - current.since) >= fadeMs;
   if (done) level = current.to;
   return {state: current, level, busy: !done};
 }
 const ease = (t: number): number => 1 - (1 - t) * (1 - t);
+const swell = (t: number): number => t * t * (3 - 2 * t);

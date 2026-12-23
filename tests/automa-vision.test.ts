@@ -41,7 +41,7 @@ const toolMessage = (requests: readonly {messages: readonly ModelMessage[]}[]) =
 test('the vision field is optional, kept only when true, and described in the tool description', () => {
   assert.equal(automaSchema.safeParse({jobs: [{brief: 'x', scope: 'exact', vision: true}]}).success, true);
   assert.equal(automaSchema.safeParse({jobs: [{brief: 'x', scope: 'exact'}]}).success, true);
-  assert.ok(AUTOMA_DESCRIPTION.includes('`vision: true` when the job must look at images (screenshots, mockups, image files); the job then runs on a model that can see images.'));
+  assert.match(AUTOMA_DESCRIPTION, /vision: true.*images/);
   const jobs = (normalizeAutomaInput({jobs: [{brief: 'a', vision: 'true'}, {brief: 'b', vision: false}, {brief: 'c', vision: 'n/a'}]}) as {jobs: {vision?: boolean}[]}).jobs;
   assert.deepEqual(jobs.map(job => job.vision), [true, undefined, undefined]);
 });

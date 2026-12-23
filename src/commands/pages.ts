@@ -11,12 +11,12 @@ import type {ActorServices} from '../actors/services.js';
 import {createCommandTabsFor, type ApplicationCommandContext, type QueryPage} from '../application-commands.js';
 import type {SessionState} from '../app/state.js';
 import type {SessionStatus} from '../app/status.js';
-import {activeTheme, applyTheme, palette, setActiveTheme} from '../config/theme-palette.js';
+import {activeTheme, activeThemeFamily, applyTheme, palette, setActiveTheme, type ThemeFamily} from '../config/theme-palette.js';
 import {kernelPreferenceSchema, themeSchema, type Config} from '../config/config.js';
 import {effortSchema, StateFile} from '../config/model-preferences.js';
-import {settingDefinition, settingDefinitions, settingOptions, settingsPages, saveSettings, type SettingsEnv} from '../config/settings-definitions.js';
+import {settingDefinitions, settingOptions, settingsPages, saveSettings, type SettingsEnv} from '../config/settings-definitions.js';
 import type {StatusbarPreferences} from '../config/statusbar-preferences.js';
-import {applyThemePreset, applyCursorStyle, DEFAULT_THEME, loadThemePresets, resolveTheme, themeListing, type CursorStyleName} from '../config/theme-presets.js';
+import {applyThemePreset, applyCursorStyle, DEFAULT_THEME, defaultTheme, loadThemePresets, resolveTheme, themeListing, type CursorStyleName} from '../config/theme-presets.js';
 import {applyUiSettings, UiPreferences} from '../config/ui-settings.js';
 import {mcpRegistrations, type ProjectExtensions} from '../extensions/runtime.js';
 import type {PermissionEngine} from '../permissions/engine.js';
@@ -38,6 +38,11 @@ import {shortcutRows} from './shortcuts.js';
 import {tabContent} from './tab-rows.js';
 import type {CommandSurfaces, PageActions, ThemeActions} from './surfaces.js';
 
+function selectedTheme(ui: UiPreferences, family: ThemeFamily): string {
+  const {theme, retroTheme} = ui.get();
+  return resolveTheme(family === 'classic' ? theme : retroTheme, family)?.name ?? defaultTheme(family);
+}
+
 /**
  * Loads the theme presets and the saved UI preferences (theme, cursor style) once before the first host starts.
  * A `[theme]` table that differs from stock wins over the default theme file; an untouched table lets the shipped default take over.
@@ -52,15 +57,15 @@ export async function loadUiPreferences(homeDir: string, config: Config | undefi
     : false;
   const saved = await ui.load().catch(() => undefined);
   if (saved && ui.saved) {
-    const name = resolveTheme(saved.theme)?.name ?? DEFAULT_THEME;
-    if (name !== activeTheme()) applyThemePreset(name);
+    const name = selectedTheme(ui, saved.themeFamily);
+    if (name !== activeTheme() || saved.themeFamily !== activeThemeFamily()) applyThemePreset(name, saved.themeFamily);
     if (interactive && process.stdout.isTTY) applyCursorStyle(saved.cursor as CursorStyleName, process.stdout);
   } else if (themeCustomizedInToml && config) {
     if (activeTheme() || palette.user !== config.theme.user || palette.accent !== config.theme.accent) {
       setActiveTheme(undefined);
       applyTheme(config.theme);
     }
-  } else if (!activeTheme()) applyThemePreset(DEFAULT_THEME);
+  } else if (!activeTheme() || activeThemeFamily() !== 'classic') applyThemePreset(DEFAULT_THEME);
   return ui;
 }
 
@@ -153,6 +158,7 @@ export function createPages(deps: PagesDeps) {
     options: settingOptions(definition, settingsEnv), value: definition.read(settingsEnv),
     ...(definition.labels ? {labels: definition.labels} : {}),
     ...(definition.min !== undefined ? {min: definition.min} : {}), ...(definition.max !== undefined ? {max: definition.max} : {}), ...(definition.step !== undefined ? {step: definition.step} : {}),
+    ...(definition.unit ? {unit: definition.unit} : {}), ...(definition.zero ? {zero: definition.zero} : {}),
   }));
   /** The page behind a `Pages` row of /settings; Esc returns to the settings with their drafts. */
   const settingsSubPage = (id: string) => {
@@ -178,27 +184,50 @@ export function createPages(deps: PagesDeps) {
     }
     return null;
   };
-  /** The saved theme as a theme file name (older preferences stored display names). */
-  const savedTheme = () => resolveTheme(ui.get().theme)?.name ?? DEFAULT_THEME;
   /** /theme reads the theme files again, so a file added or fixed since startup shows up; nothing is saved until a choice. */
-  const themePage = (): {data: ThemePageData; actions: ThemeActions} => {
+  const themePage = (family: ThemeFamily, onSaved?: () => void): {data: ThemePageData; actions: ThemeActions} => {
     loadThemePresets(homeDir);
     return {
-      data: {themes: themeListing(), current: savedTheme(), backgrounds: {...ui.get().themeBackgrounds}},
+      data: {themes: themeListing(family), current: selectedTheme(ui, family), backgrounds: {...ui.get().themeBackgrounds}},
       actions: {
-        apply: (name, backgrounds) => {if (backgrounds) applyUiSettings({themeBackgrounds: backgrounds}); applyThemePreset(name);},
-        save: async (name, backgrounds) => {await ui.save({theme: name, themeBackgrounds: backgrounds}); applyThemePreset(name);},
+        apply: (name, backgrounds) => {if (backgrounds) applyUiSettings({themeBackgrounds: backgrounds}); applyThemePreset(name, family);},
+        save: async (name, backgrounds) => {
+          await ui.save({[family === 'classic' ? 'theme' : 'retroTheme']: name, themeBackgrounds: backgrounds});
+          applyThemePreset(name, family);
+          onSaved?.();
+        },
       },
     };
   };
-  const openTheme = () => {const {data, actions} = themePage(); surfaces.openTheme(data, actions);};
+  const openTheme = () => {const {data, actions} = themePage(ui.get().themeFamily); surfaces.openTheme(data, actions);};
   const openSettings = () => {
-    let previewed = false;
-    surfaces.openSettings(settingsItems(), settingsPages.map(({id, label, description, group}) => ({id, label, description, ...(group ? {group} : {}), ...(id === 'theme' ? {value: savedTheme()} : {})})), {
-      openTheme: themePage,
-      save: changes => saveSettings(settingsEnv, changes),
-      preview: (key, value) => {const definition = settingDefinition(key); if (definition?.preview) {previewed = true; definition.preview(settingsEnv, value);}},
-      revert: () => {if (previewed) for (const definition of settingDefinitions) definition.revert?.(settingsEnv);},
+    // The parent owns a style draft; the child commits only its own colour choice.
+    // Keep exact tokens, including a custom TOML palette with no preset name.
+    const snapshot = () => ({name: activeTheme(), family: activeThemeFamily(), colors: {...palette}});
+    let saved = snapshot(), draft = ui.get().themeFamily;
+    const restore = () => {
+      if (activeThemeFamily() === saved.family) return;
+      setActiveTheme(saved.name, saved.family);
+      applyTheme(saved.colors);
+    };
+    surfaces.openSettings(settingsItems(), settingsPages.map(({id, label, description, group}) => ({id, label, description, ...(group ? {group} : {}), ...(id === 'theme' ? {value: selectedTheme(ui, draft)} : {})})), {
+      openTheme: () => themePage(draft, () => {if (draft === saved.family) saved = snapshot();}),
+      save: async changes => {
+        const outcome = await saveSettings(settingsEnv, changes);
+        if (outcome.saved.themeFamily) {
+          applyThemePreset(selectedTheme(ui, ui.get().themeFamily), ui.get().themeFamily);
+          saved = snapshot();
+        }
+        return outcome;
+      },
+      preview: (key, value) => {
+        if (key !== 'themeFamily' || (value !== 'classic' && value !== 'retro-modern')) return;
+        draft = value;
+        const name = selectedTheme(ui, draft);
+        if (draft === saved.family) restore(); else applyThemePreset(name, draft);
+        return name;
+      },
+      revert: restore,
       openPage: settingsSubPage,
     });
   };

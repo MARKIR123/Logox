@@ -83,8 +83,8 @@ test('用户状态栏偏好原子保存、重读与坏文件保护，模块顺�
     const status = {ownerId: 'logox', name: 'Logox', model: {provider: 'demo', model: 'flash'}, effort: 'high', permission: '工作区',
       context: {tokens: 20, window: 100}, state: 'Running'};
     assert.equal(statusbarText(status, 5), '', 'a widget that does not fit is dropped whole, never cut');
-    assert.equal(statusbarText(status, 9), ' Logox', 'strict priority: role first, nothing less important squeezed in');
-    assert.equal(statusbarText(status, 40, [{id: 'model', enabled: true}, {id: 'role', enabled: true}]), ' flash │  Logox', 'user order sets display order');
+    assert.equal(statusbarText(status, 9), '◈ Logox', 'strict priority: role first, nothing less important squeezed in');
+    assert.equal(statusbarText(status, 40, [{id: 'model', enabled: true}, {id: 'role', enabled: true}]), '\uf4b8 flash │ ◈ Logox', 'user order sets display order');
     assert.match(statusbarText(status, 160), /Thinking high.*Permission 工作区.*█+ 20%/);
     assert.match(statusbarText({...status, cost: 1.25, costCurrency: 'CNY'}, 50, [{id: 'cost', enabled: true}]), /(?:Session cost|Cost) CNY 1.2500/);
   } finally {await rm(dir, {recursive: true, force: true});}
@@ -232,8 +232,8 @@ test('status modules and the queue badge share one line across actor views and n
     effort: 'high', permission: '工作区', context: {tokens: 25, window: 100}, state: '就绪'})});
   try {
     await delay(80);
-    assert.ok(ui.output.lines.at(-2)?.includes('\uf007 logox │ \uf4b8 logox-model'));
-    await ui.key('\x07'); assert.ok(ui.output.lines.at(-2)?.includes('\uf007 aletheia │ \uf4b8 aletheia-model'));
+    assert.ok(ui.output.lines.at(-2)?.includes('◈ logox │ \uf4b8 logox-model'));
+    await ui.key('\x07'); assert.ok(ui.output.lines.at(-2)?.includes('◬ aletheia │ \uf4b8 aletheia-model'));
     await prefs.save(defaultStatusbar.map(item => ({...item, enabled: item.id === 'context'}))); await delay(80); await ui.instance.waitUntilRenderFlush();
     assert.match(ui.output.lines.at(-2)?.trim() ?? '', /25%/);
     ui.output.resize(16, 12); await delay(80); await ui.instance.waitUntilRenderFlush();
@@ -253,7 +253,7 @@ test('/status toggle Space 开关、左右排序、鼠标与取消保存互相�
     assert.ok(ui.output.lines.join('\n').includes('[✓]')); assert.ok(ui.output.lines.join('\n').includes('[ ]'));
     await ui.key(' '); await ui.key('\x1b[C'); await ui.key('\x1b'); assert.equal(saved.length, 0);
     open(); await delay(80); await ui.key(' '); await ui.key('\x1b[C'); await ui.key('\r');
-    assert.deepEqual(saved[0], ['model', 'effort', 'permission', 'context', 'cache', 'account']);
+    assert.deepEqual(saved[0], ['model', 'effort', 'permission', 'context', 'cache', 'account', 'critters']);
     open(); await delay(80);
     const roleRow = ui.output.lines.findIndex(line => line.includes('[✓]') && /\bRole\b/.test(line));
     assert.ok(roleRow >= 0, ui.output.lines.join('\n'));

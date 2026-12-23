@@ -101,6 +101,23 @@ test('20k blocks: scroll, distant pins, unseen and selection match flat rows wit
   assert.deepEqual(doc.foldHeadBlocks, []);
 });
 
+test('only appearance invalidation preserves nested anchors across a cache miss', () => {
+  let child = 'old';
+  const doc = new RowDocument([{id: 'card', messageId: 'card', roundIndex: 0, estimatedHeight: 1,
+    materialize: () => [{messageId: child, line: 0, text: child, tone: 'body', railColor: '', gutterCols: 0, softWrap: false, noSelect: false}],
+  }], 90);
+  doc.blockRows(0);
+  doc.invalidateBlockAppearance(0);
+  assert.equal(doc.blockFor('old'), 0);
+  child = 'new';
+  doc.invalidate(0);
+  assert.equal(doc.blockFor('old'), undefined);
+  doc.blockRows(0);
+  assert.equal(doc.blockFor('new'), 0);
+  doc.replaceTail(0, []);
+  assert.equal(doc.blockFor('new'), undefined);
+});
+
 test('split message anchors, local fold spans and stale selection hints resolve in their own blocks', () => {
   const flat = Array.from({length: 12}, (_, line): SceneRow => ({
     messageId: line === 3 ? 'gap' : 'part', line, text: 'part ' + line, tone: 'body',

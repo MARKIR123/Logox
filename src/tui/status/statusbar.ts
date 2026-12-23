@@ -5,10 +5,14 @@ import {z} from 'zod';
 import type {StageStatus} from '../../runtime/stage-status.js';
 import {allocateContext, contextCategories, type ContextCategory} from '../../context/breakdown.js';
 import {defaultGaugeCells, defaultStatusbar, type StatusbarAppearance, type StatusbarId, type StatusbarModule} from '../../config/statusbar-preferences.js';
+import {uiSettings} from '../../config/ui-settings.js';
 import {displayModelName} from '../../config/model-preferences.js';
 import {hexColorSchema, themeColorKeys, type ThemeColorKey} from '../../config/theme-palette.js';
 import {permissionModes} from '../../runtime/permission-mode.js';
 import {palette} from '../appearance/theme.js';
+import {ownerStyle, readableActorColor} from '../appearance/actor-style.js';
+import {hoverStyle} from '../appearance/hover.js';
+import {modelMark} from './model-mark.js';
 import {segmenter as graphemes} from '../terminal/text.js';
 import {mixHex, windowAccent} from '../appearance/colors.js';
 
@@ -57,7 +61,7 @@ const effortTokens: Readonly<Record<string, ThemeColorKey>> = {
   off: 'effortOff', low: 'effortLow', medium: 'effortMedium', high: 'effortHigh', max: 'effortMax', auto: 'effortAuto',
 };
 /** Whole percent of the window; never rounds up to 100 (99.6 reads 99) and is capped there (see `contextOver`). */
-export function usedPercent(status: StageStatus): number | undefined {
+export function usedPercent(status: Pick<StageStatus, 'context'>): number | undefined {
   const context = status.context;
   if (!context || !Number.isFinite(context.tokens) || !Number.isFinite(context.window) || context.window <= 0) return;
   const raw = Math.max(0, context.tokens / context.window * 100);
@@ -109,7 +113,8 @@ function gaugeVariant(status: StageStatus, cells: number, actor: string): Status
   return parts;
 }
 function contextVariants(status: StageStatus, env: Env): Variant[] {
-  if (!gaugeCells(status, env.cells)) return [[{text: 'ctx N/A'}]];
+  // Nothing measured yet: say nothing. The gauge comes with the first figure.
+  if (!gaugeCells(status, env.cells)) return [];
   const sizes = env.cells > 8 ? [env.cells, 8] : [env.cells];
   return sizes.map(size => gaugeVariant(status, size, env.actor));
 }
@@ -179,7 +184,7 @@ type Variant = readonly StatusbarPart[];
 const plain = (text: string): Variant => [{text}];
 interface Env {readonly cells: number; readonly actor: string; /** Epoch milliseconds the plan is drawn at; the cache countdown is measured against it. */ readonly now: number}
 interface Descriptor {
-  readonly icon: string;
+  readonly icon: string | ((status: StageStatus, appearance: Partial<StatusbarAppearance>) => string);
   readonly token: ThemeColorKey | ((status: StageStatus) => ThemeColorKey);
   /** Variants from longest to shortest; each is whole (never truncated mid-word). An empty list hides the widget. */
   readonly build: (status: StageStatus, env: Env) => readonly Variant[];
@@ -188,14 +193,14 @@ const named = (value: string, prefix = ''): Variant[] => unique([prefix + clean(
 
 /** Module IDs, data projection and semantic accents stay together; styles only arrange plans. */
 const registry: Readonly<Record<StatusbarId, Descriptor>> = {
-  role: {icon: '', token: 'accent', build: status => named(status.name)},
+  role: {icon: status => clean(status.symbol ?? ownerStyle(status.ownerId)?.symbol ?? '') || '◇', token: 'accent', build: status => named(status.name)},
   account: {icon: '', token: 'question', build: ({account}) => {
     if (!account) return [];
     const label = clean(account.label);
     return account.next ? [plain(label + ' → ' + clean(account.next) + ' · Next turn'), plain('Next: ' + clean(account.next)), plain('Next turn')]
       : unique([label, 'Account']).map(plain);
   }},
-  model: {icon: '', token: 'question', build: status => {
+  model: {icon: (status, appearance) => modelMark(status.model?.model, appearance.modelMarks), token: 'question', build: status => {
     if (!status.model) return [plain('No model')];
     const model = clean(displayModelName(status.model.model));
     return unique([model, shortModel(model)]).map(plain);
@@ -208,7 +213,10 @@ const registry: Readonly<Record<StatusbarId, Descriptor>> = {
   permission: {icon: '', token: status => {
     const mode = status.permission;
     return mode && Object.hasOwn(permissionModes, mode) ? permissionModes[mode as keyof typeof permissionModes].colorToken : 'muted';
-  }, build: status => [plain('Permission ' + (status.permission ?? 'none')), plain(status.permission ?? 'none')]},
+  }, build: status => {
+    const mode = status.permission ?? 'none', known = Object.hasOwn(permissionModes, mode) ? permissionModes[mode as keyof typeof permissionModes] : undefined;
+    return known ? [plain(mode[0]!.toUpperCase() + mode.slice(1) + ': ' + known.short), plain(known.short[0]!.toUpperCase() + known.short.slice(1)), plain(mode)] : [plain('Permission ' + mode), plain(mode)];
+  }},
   context: {icon: '', token: 'muted', build: contextVariants},
   cache: {icon: '', token: 'muted', build: cacheVariants},
   state: {icon: '', token: status => /fail|error/i.test(status.state) ? 'error' : /wait|paus|queue/i.test(status.state) ? 'warning' : 'success',
@@ -232,11 +240,12 @@ const registry: Readonly<Record<StatusbarId, Descriptor>> = {
     return unique([path, leaf]).map(plain);
   }},
   git: {icon: '', token: 'success', build: gitVariants},
+  critters: {icon: '', token: 'muted', build: () => [plain(uiSettings().theater === 'off' ? 'Critters off' : 'Critters')]},
 };
-/** Narrow-width priority: role first, then permission, the gauge, model, effort, cache, state, git, session, project and finally tokens and cost. */
-export const statusbarPriority: readonly StatusbarId[] = ['role', 'permission', 'context', 'model', 'account', 'effort', 'cache', 'state', 'git', 'session', 'project', 'tokens', 'cost'];
+/** Narrow-width priority: role first, then permission, the gauge, model, effort, cache, state, git, session, project, tokens, cost and finally the critter switch. */
+export const statusbarPriority: readonly StatusbarId[] = ['role', 'permission', 'context', 'model', 'account', 'effort', 'cache', 'state', 'git', 'session', 'project', 'tokens', 'cost', 'critters'];
 
-/** `hovered` tints one widget; `now` (epoch milliseconds, default the wall clock) is the instant countdowns are drawn at. */
+/** `hovered` emphasizes one widget without changing its surface; `now` (epoch milliseconds, default the wall clock) is the instant countdowns are drawn at. */
 export interface StatusbarOptions {readonly hovered?: StatusbarId | null; readonly now?: number}
 export function statusbarText(status: StageStatus, width: number, modules: readonly StatusbarModule[] = defaultStatusbar, appearance: Partial<StatusbarAppearance> = {}, options: StatusbarOptions = {}): string {
   return statusbarParts(status, width, modules, appearance, options).map(part => part.text).join('');
@@ -257,7 +266,7 @@ export function statusbarLayout(status: StageStatus, width: number, modules: rea
   const decorative = appearance.colorScheme === 'gruvbox' || appearance.colorScheme === 'dracula';
   const scheme = decorative ? schemes[appearance.colorScheme as 'gruvbox' | 'dracula'] : {};
   const colors = {...palette, ...scheme};
-  const actor = windowAccent(status.ownerId, hexColorSchema.safeParse(status.color).data);
+  const actor = readableActorColor(windowAccent(status.ownerId, hexColorSchema.safeParse(status.color).data));
   const env: Env = {cells: Math.max(8, Math.min(40, Math.floor(appearance.gaugeCells ?? defaultGaugeCells))), actor, now: options.now ?? Date.now()};
   const enabled = modules.filter((module, index) => module.enabled && Object.hasOwn(registry, module.id) && modules.findIndex(other => other.id === module.id) === index);
   const candidates = new Map<StatusbarId, {variants: Variant[]; icon: string; chosen: number}>();
@@ -266,7 +275,9 @@ export function statusbarLayout(status: StageStatus, width: number, modules: rea
     return stringWidth(item.icon) + item.variants[index]!.reduce((sum, part) => sum + stringWidth(part.text), 0);
   };
   for (const {id} of enabled) {
-    const descriptor = registry[id], icon = descriptor.icon ? descriptor.icon + ' ' : '';
+    const descriptor = registry[id];
+    const mark = typeof descriptor.icon === 'function' ? descriptor.icon(status, appearance) : descriptor.icon;
+    const icon = mark ? mark + ' ' : '';
     const variants = descriptor.build(status, env).map(variant => variant.map(part => ({...part, text: safeText(part.text).replace(/\s+/gu, ' ')})))
       .filter(variant => variant.some(part => part.text.trim()));
     if (variants.length) candidates.set(id, {variants, icon, chosen: variants.length - 1});
@@ -294,7 +305,6 @@ export function statusbarLayout(status: StageStatus, width: number, modules: rea
   }
   const ordered = enabled.map(module => module.id).filter(id => admitted.includes(id));
   const faint = mixHex(palette.muted, palette.bg, 0.55);
-  const hoverBg = mixHex(actor, palette.bg, starship ? 0.32 : 0.16);
   const tokenOf = (id: StatusbarId): ThemeColorKey => {
     const token = registry[id].token;
     return typeof token === 'function' ? token(status) : token;
@@ -307,11 +317,10 @@ export function statusbarLayout(status: StageStatus, width: number, modules: rea
   const slateSteps = [0.12, 0.15, 0.18, 0.12];
   let slate = 0;
   const looks = ordered.map(id => {
-    const hovered = options.hovered === id;
-    if (decorative) return {bg: hovered ? hoverBg : colorOf(id), fg: colors.bg};
-    if (id === 'role') return {bg: hovered ? hoverBg : mixHex(actor, palette.bg, 0.3), fg: mixHex(actor, palette.strong, 0.9)};
+    if (decorative) return {bg: colorOf(id), fg: colors.bg};
+    if (id === 'role') return {bg: mixHex(actor, palette.bg, 0.3), fg: mixHex(actor, palette.strong, 0.9)};
     const step = slateSteps[slate++ % slateSteps.length]!;
-    return {bg: hovered ? hoverBg : mixHex(palette.muted, palette.bg, step), fg: id === 'permission' ? colorOf(id) : mixHex(palette.fg, palette.muted, 0.7)};
+    return {bg: mixHex(palette.muted, palette.bg, step), fg: id === 'permission' ? colorOf(id) : mixHex(palette.fg, palette.muted, 0.7)};
   });
   ordered.forEach((id, index) => {
     const item = candidates.get(id)!, variant = item.variants[item.chosen]!, look = looks[index]!;
@@ -322,13 +331,17 @@ export function statusbarLayout(status: StageStatus, width: number, modules: rea
       push({text: ' ', color: look.fg, backgroundColor: look.bg, widget: id});
     } else if (index > 0) push({text: decorative ? ' | ' : ' │ ', color: decorative ? colors.muted : faint});
     const base = starship ? look.fg : id === 'role' ? actor : id === 'permission' ? colorOf(id) : decorative ? colorOf(id) : palette.muted;
-    const bg = starship ? look.bg : hovered ? hoverBg : undefined;
+    const bg = starship ? look.bg : undefined;
     const emit = (part: StatusbarPart) => {
       let color = part.color ?? base;
       if (starship && decorative && part.gauge === 'used') color = look.fg;
       else if (starship && decorative && part.gauge === 'track') color = mixHex(look.fg, look.bg, 0.45);
-      push({text: part.text, color, widget: id, ...(part.backgroundColor ? {backgroundColor: part.backgroundColor} : bg ? {backgroundColor: bg} : {}),
-        ...(part.bold || id === 'role' ? {bold: true} : {}), ...(part.gauge ? {gauge: part.gauge} : {})});
+      // Never recolour the meter itself. On a coloured powerline surface keep the ink contrasting.
+      const focus = starship && decorative ? mixHex(look.fg, look.bg, 0.86)
+        : color === actor || id === 'role' ? palette.strong : actor;
+      const ink = hoverStyle(hovered && !part.gauge, focus, {color});
+      push({text: part.text, ...ink, widget: id, ...(part.backgroundColor ? {backgroundColor: part.backgroundColor} : bg ? {backgroundColor: bg} : {}),
+        ...(part.gauge ? {gauge: part.gauge} : {})});
     };
     // The icon shares the first run so a widget starts with one coloured part.
     variant.forEach((part, at) => emit(at === 0 && item.icon ? {...part, text: item.icon + part.text} : part));

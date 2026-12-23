@@ -1,4 +1,4 @@
-import {cp, rm, readdir} from 'node:fs/promises';
+import {cp, rm, readdir, readFile, writeFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {relative, isAbsolute} from 'node:path';
@@ -62,6 +62,17 @@ const noticeSource = new URL('../src/tui/THIRD-PARTY-LICENSES.txt', import.meta.
 const noticeOutput = new URL('../dist/src/tui/THIRD-PARTY-LICENSES.txt', import.meta.url);
 if (existsSync(noticeSource)) await cp(noticeSource, noticeOutput);
 else await rm(noticeOutput, {force: true});
+
+// Freeze the tool-local source belonging to this build, not a checkout that might change before inspection.
+const toolsRoot = new URL('../src/tools/', import.meta.url);
+const sources = {};
+for (const file of (await readdir(toolsRoot, {recursive: true})).sort()) {
+  const path = file.replaceAll('\\', '/');
+  const match = /^(?:[\w-]+\/)*(\w+)Tool\/([^/]+\.tsx?)$/.exec(path);
+  if (!match) continue;
+  (sources[match[1]] ??= {})[match[2]] = (await readFile(new URL(path, toolsRoot), 'utf8')).replaceAll('\r\n', '\n');
+}
+await writeFile(new URL('../dist/src/tools/tool-sources.json', import.meta.url), JSON.stringify(sources));
 
 // Retire the former source/vendor-named layout and renamed tests from dirty builds.
 const retired = ['src/tui/dsh/', ...['dsh-command-suggestions', 'dsh-question-panel'].flatMap(name =>

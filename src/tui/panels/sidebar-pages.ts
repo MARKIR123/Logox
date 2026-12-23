@@ -232,6 +232,9 @@ export function usageModel(entries: readonly UsageEntry[], content: number): Lis
 export const bodyRows = (model: ListModel, height: number): number => Math.max(0, height - model.head.length);
 /** True when the items do not fit the body: the host then builds the model one column narrower (`SCROLL_BAR_COLS`) and `paintList` draws the scroll thumb in the freed column. */
 export const listOverflows = (model: ListModel, height: number): boolean => model.items.length > 0 && overflows(bodyRows(model, height), model.items.length * ITEM_ROWS);
+/** The page stands at its top (nothing selected to walk past: the actionable head title, the first item, or nothing to select): ↑ from here reaches the sidebar's tab bar. */
+export const listAtTop = (model: ListModel, view: ListView): boolean =>
+  view.scroll === 0 && (model.headAction ? view.selected === -1 : !model.items.length || view.selected === 0);
 const maxScroll = (model: ListModel, height: number): number => Math.max(0, model.items.length * ITEM_ROWS - bodyRows(model, height));
 export const clampView = (model: ListModel, view: ListView, height: number): ListView => {
   const scroll = Math.max(0, Math.min(maxScroll(model, height), view.scroll));

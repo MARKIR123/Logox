@@ -346,13 +346,14 @@ function growth(t?: ActorTelemetryV1, previous?: ActorTelemetryV1): WorkbenchBlo
 }
 
 /** The terminal has a full-width library. Text clients keep one unfolded Knowledge / Assets projection. */
-export function capabilityCards(s: TeamWorkbenchSnapshot, actorId: string | null, tab: 'skills' | 'tools') {
-  const items = capabilityLibrary(s, actorId, tab === 'skills' ? 'skill' : 'tool');
+export function capabilityCards(s: TeamWorkbenchSnapshot, actorId: string | null, tab: 'skills' | 'tools', whole = false) {
+  const items = capabilityLibrary(s, actorId, tab === 'skills' ? 'skill' : 'tool', whole);
   const sorted = [...items].sort((a, b) => a.name.localeCompare(b.name) || a.assetId.localeCompare(b.assetId));
-  return sorted.map(({assetId, name, description, category, public: shared}, i) => {
+  return sorted.map((item, i) => {
+    const {assetId, name, description, category, public: shared} = item;
     const duplicate = name === sorted[i - 1]?.name || name === sorted[i + 1]?.name;
     const source = assetId.startsWith('tool:mcp:') ? assetId.split(':')[2] : tab === 'skills' ? assetId.split(':')[1] : 'built-in';
-    return {id: assetId, category: actorId && tab === 'skills' && shared ? 'Shared' : category || 'Core',
+    return {id: assetId, owner: 'owner' in item && item.owner || null, category: actorId && tab === 'skills' && shared ? 'Shared' : category || 'Core',
       title: duplicate ? name + ' · ' + source : name,
       description: description?.trim() || 'No description available.'};
   });

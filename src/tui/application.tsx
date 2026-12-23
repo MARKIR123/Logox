@@ -62,10 +62,9 @@ export function withBuildReload(app: Terminal, version: () => string | undefined
   let replacing = false, submitting = 0;
   const restart = (draft?: {owner: string; text: string}) => {
     const focus = app.getSessionSnapshot(), views = viewsFor(app);
-    if (submitting || !app.canRestart((key, id) => views.hasDraft(key, id,
-      key === focus.workspaceKey && id === focus.sessionId ? draft : undefined))) {
-      throw new InputRejected('New build pending. Finish tasks, jobs, approvals and unsent drafts in all sessions before reloading.');
-    }
+    const reason = submitting ? 'input submission in progress' : app.restartBlocker((key, id) => views.hasDraft(key, id,
+      key === focus.workspaceKey && id === focus.sessionId ? draft : undefined));
+    if (reason) throw new InputRejected('New build pending: ' + reason + '.');
     replace();
     replacing = true;
   };
@@ -135,7 +134,8 @@ export function ApplicationStage({application, registerInterrupt, onForceExit}: 
     authentication={active.authentication} surfaces={active.surfaces} notices={active.notices} getCommandContext={application.commandContext}
     getActors={() => active.actors.list()} studioSkills={() => active.resources.skillsFor({actorId: DIRECTOR_ID})}
     getStatus={active.status} statusRevision={statusRevision} getQueuedCount={owner => active.getInputQueue(isDirector(owner) ? undefined : owner).queued.length} statusbar={active.statusbar} shellJobs={active.shellJobs} {...(registerInterrupt ? {registerInterrupt} : {})}
-    {...(application.terminal ? {openWorkspaceBrowser: application.openWorkspaceBrowser, messageRewind: {
+    {...(application.terminal ? {startRecent: active.startRecent, openRecent: (id: string) => application.openRecent(session, id),
+      openWorkspaceBrowser: application.openWorkspaceBrowser, messageRewind: {
       preview: application.previewMessageRewind,
       confirm: preview => application.confirmMessageRewind(preview, () => {
         const restored = viewsFor(application).get(session.workspaceKey, session.sessionId);

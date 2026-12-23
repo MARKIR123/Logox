@@ -1,6 +1,7 @@
 import {performance} from 'node:perf_hooks';
 import {perf} from '../../runtime/perf.js';
 import {hoverImageLink} from '../timeline/image-links.js';
+import type {StartRaster} from '../timeline/start-shell.js';
 import type {SceneRow, SceneSegment} from '../timeline/scene.js';
 import {palette} from '../appearance/theme.js';
 import {canvasBg} from '../appearance/colors.js';
@@ -12,6 +13,9 @@ import {rowSelectionBounds, type Row, type SelectionRange} from '../timeline/vie
 import {displayWidth as stringWidth, formatClock, segmenter as graphemes} from './text.js';
 import {IMAGE_DEBUG, debugLog, imageGraphics, type EncodeSpec} from './image-graphics.js';
 import {InkShadow} from './ink-shadow.js';
+import {BelowBackdrop, CoveredScreen, PlaneBackdrop, type PlanePane} from './plane-backdrop.js';
+import type {Backdrop} from '../retro/glass.js';
+export type {PlanePane} from './plane-backdrop.js';
 
 /** A picture drawn as Sixel pixels over cells: `x`, `y` are screen cells, `id` names the picture, `spec` what to encode. */
 export interface Placed {readonly id: string; readonly x: number; readonly y: number; readonly cols: number; readonly rows: number; readonly spec: EncodeSpec}
@@ -37,6 +41,10 @@ export interface PlaneSide {
   /** A short animation (the team stage's pulse): the lines for the plane's clock `now`, and whether it still runs; the plane asks again on its animation frame until `busy` is false. `motion` is the reduced-motion setting. */
   readonly animate?: (now: number, motion: boolean) => {readonly lines: readonly (readonly SideSegment[])[]; readonly busy: boolean};
 }
+/** The conversation behind a page: `rows` gives as many of its rows as were on screen, `source` changes with them. */
+export interface CoveredTalk {readonly rows: (height: number) => readonly Row[]; readonly source: unknown; readonly width: number; readonly height: number; /** Rows of the whole window. */ readonly screenRows: number}
+/** How often a page of glass follows the conversation behind it. */
+const LENT_MS = 120;
 /** A band below the history. Both its top and its sprite placements use zero-based screen coordinates. */
 export interface PlaneBand {
   readonly y: number; readonly height: number; readonly width: number;
@@ -51,6 +59,8 @@ export interface PlaneBand {
 export interface PerchCell extends SideSegment {readonly x: number; readonly y: number}
 export interface PlanePerch {
   readonly frameMs?: number;
+  /** Rows Ink draws in front of the critters: an open Inbox, or the composer's edge below a floating sheet. */
+  readonly front?: {readonly y: number; readonly height: number};
   /** Ink owns this hairline. Restore its current glyph and color when a perch pixel leaves it. */
   readonly rule?: {readonly y: number; readonly color: () => string};
   readonly animate: (now: number, motion: boolean, backgroundAt: (x: number, y: number) => string | undefined) => {
@@ -77,7 +87,17 @@ export interface PlaneScroller {
     readonly overlay?: ScrollerOverlay | undefined;
   };
 }
+/** Colour alone, which may be repeated past the edge of its picture. */
+const isWater = (text: string) => text === '▄' || text === ' ' || text === '▀';
 export interface PlaneFrame {
+  /** Columns between the start surface and the edge of the screen that nothing else draws in: its last colours are carried into them. */
+  readonly bleed?: number | undefined;
+  /** The rows that go on below the visible slice, laid out only when glass over Ink's rows asks for them. */
+  readonly below?: ((count: number) => readonly Row[]) | undefined;
+  readonly pane?: PlanePane | undefined;
+  /** The Inbox on its glass: it keeps its place while `pane` comes and goes, and the two never overlap. */
+  readonly tray?: PlanePane | undefined;
+  readonly startSurface?: import('../timeline/start-shell.js').StartSurface | undefined;
   /** Just the visible slice. The absolute start and total can change as estimates are corrected. */
   readonly rows: readonly Row[];
   readonly start: number;
@@ -85,10 +105,20 @@ export interface PlaneFrame {
   readonly width: number; readonly height: number; readonly selection: SelectionRange | null; readonly motion?: boolean; readonly hoveredFoldId?: string | null; readonly side?: PlaneSide | undefined; readonly scroller?: PlaneScroller | undefined; readonly band?: PlaneBand | undefined; readonly perch?: PlanePerch | undefined; /** The timeline is the focused region: its quiet rails ease up to the speaker colour (and back); a terminal that lost focus counts as unfocused. */ readonly focus?: boolean; /** True when this frame carries a streaming text update (throttles non-essential theater ticks). */ readonly streaming?: boolean}
 export interface PlaneMetrics {readonly renderTime: number; readonly scrolled: number; readonly paintedRows: number}
 const reset = '\x1b[0m';
-function rgb(color: string | undefined, background = false): string {
-  if (!color || !/^#[\da-f]{6}$/i.test(color)) return '';
+const panesOf = (frame: PlaneFrame | undefined): readonly (PlanePane | undefined)[] => [frame?.tray, frame?.pane];
+const rgbFgCache = new Map<string, string>(), rgbBgCache = new Map<string, string>();
+const trueColor = (value: number, background: boolean) => `\x1b[${background ? 48 : 38};2;${value >> 16};${(value >> 8) & 255};${value & 255}m`;
+export function rgb(color: string | undefined, background = false): string {
+  if (!color) return '';
+  const cache = background ? rgbBgCache : rgbFgCache;
+  const known = cache.get(color);
+  if (known !== undefined) return known;
+  if (!/^#[\da-f]{6}$/i.test(color)) return '';
   const value = Number.parseInt(color.slice(1), 16);
-  return `\x1b[${background ? 48 : 38};2;${value >> 16};${(value >> 8) & 255};${value & 255}m`;
+  const encoded = trueColor(value, background);
+  if (cache.size >= 8192) cache.clear();
+  cache.set(color, encoded);
+  return encoded;
 }
 function styleOf(segment: SceneSegment, color?: string, bg?: string): string {
   return reset + rgb(segment.color ?? color) + rgb(segment.bg ?? bg, true) +
@@ -213,24 +243,110 @@ function scrollerPatches(x: number, width: number) {
   };
 }
 
-interface BandCell {readonly text: string; readonly style: string}
+// Every run starts with an absolute position. Chain colours that share one
+// channel so a half-block rarely needs both true-colour escapes. Non-colour
+// attributes (labels, selection) keep their complete self-contained style.
+function moveRight(end: number, x: number): string {
+  const gap = x - end;
+  if (gap === 1) return '\x1b[C';
+  return gap > 0 && gap < 100 ? `\x1b[${gap}C` : `\x1b[${x + 1}G`;
+}
+interface PaintRun {text: string; row: number; end: number; sent: boolean}
+function paintStartRuns(groups: Map<number | string, PaintRun>, chunks: string[]): void {
+  if (!groups.size) return;
+  type Run = {fg: number; bg: number; body: PaintRun};
+  const buckets = new Map<number, Run[]>(), runs: Run[] = [];
+  const link = (key: number, run: Run) => {
+    const list = buckets.get(key);
+    if (list) list.push(run);
+    else buckets.set(key, [run]);
+  };
+  for (const [style, body] of groups) {
+    let fg: number, bg: number;
+    if (typeof style === 'number') {
+      fg = Math.floor(style / 0x1000000); bg = style & 0xffffff;
+    } else {
+      const pair = /^\x1b\[0m\x1b\[38;2;(\d+);(\d+);(\d+)m\x1b\[48;2;(\d+);(\d+);(\d+)m$/.exec(style);
+      if (!pair) {chunks.push(style, body.text); continue;}
+      fg = +pair[1]! << 16 | +pair[2]! << 8 | +pair[3]!;
+      bg = +pair[4]! << 16 | +pair[5]! << 8 | +pair[6]!;
+    }
+    const run = {fg, bg, body};
+    runs.push(run);
+    link(fg, run); link(~bg, run);
+  }
+  const next = (key: number) => {
+    const matches = buckets.get(key)!;
+    while (matches.length) {const run = matches.pop()!; if (!run.body.sent) return run;}
+    return undefined;
+  };
+  let fg = -1, bg = -1;
+  chunks.push(reset);
+  for (const first of runs) {
+    let run: Run | undefined = first;
+    while (run && !run.body.sent) {
+      run.body.sent = true;
+      if (fg !== run.fg) chunks.push(trueColor(run.fg, false));
+      if (bg !== run.bg) chunks.push(trueColor(run.bg, true));
+      fg = run.fg; bg = run.bg;
+      chunks.push(run.body.text);
+      run = next(~bg) ?? next(fg);
+    }
+  }
+}
+
+interface BandCell {readonly text: string; readonly style: string; readonly pair?: number}
+/** Intern the two possible glyphs of each RGB pair, not entire rows. The surface owns
+ * immutable pixels; the plane owns cell arrays (stationary Sixel may pin a span of them). */
+class PictureCells {
+  // A bounded direct-mapped cache. Collisions replace entries; compare both colours before use.
+  private readonly pairs = new Array<BandCell>(16384);
+  row({pixels, width}: StartRaster, y: number, old?: BandCell[]): BandCell[] {
+    const upper = 2 * width * y, lower = upper + width;
+    let result = old?.length === width ? old : new Array<BandCell>(width);
+    let bg = -1, fg = -1;
+    for (let x = 0; x < width; x++) {
+      const top = pixels[upper + x]!, bottom = pixels[lower + x]!, flat = top === bottom;
+      // A space inherits the previous ink in a run of the same background (retro/start:cells).
+      if (!flat || top !== bg) fg = bottom;
+      bg = top;
+      const pair = fg * 0x1000000 + bg, before = result[x], text = flat ? ' ' : '▄';
+      if (before?.pair === pair && before.text === text) continue;
+      if (result === old) result = old.slice();
+      const slot = (Math.imul(fg, 0x9e3779b1) ^ Math.imul(bg, 0x85ebca77) ^ (flat ? 0x40000000 : 0)) >>> 18;
+      let known = this.pairs[slot];
+      if (known?.pair !== pair || known.text !== text) {
+        known = this.pairs[slot] = {text, style: reset + trueColor(fg, false) + trueColor(bg, true), pair};
+      }
+      result[x] = known;
+    }
+    return result;
+  }
+}
 interface PaintedCell extends BandCell {readonly x: number; readonly y: number}
-const sameCell = (a: BandCell | undefined, b: BandCell): boolean => a?.text === b.text && a.style === b.style;
+const sameCell = (a: BandCell | undefined, b: BandCell): boolean => a === b || (a?.text === b.text &&
+  (a.pair !== undefined && b.pair !== undefined ? a.pair === b.pair : a.style === b.style));
 const spriteRows = (spot: Placed): number[] => Array.from({length: spot.rows}, (_, index) => spot.y + index);
 function bandCells(line: readonly SideSegment[], width: number, now: number): BandCell[] {
   const cells: BandCell[] = [], bg = canvasBg();
-  for (const segment of line) {
+  segments: for (const segment of line) {
     const style = styleOf(segment, palette.fg, bg);
     const text = segment.clock === undefined ? segment.text : formatClock(now - segment.clock).padEnd(segment.text.length);
     const add = (glyph: string, columns: number) => {
-      if (cells.length + columns > width || !columns) return;
+      if (!columns) return;
       cells.push({text: glyph, style});
       for (let i = 1; i < columns; i++) cells.push({text: '', style});
     };
-    if (/^[\x20-\x7e▀─]*$/u.test(text)) {
-      for (const glyph of text) add(glyph, 1);
+    if (/^[\x20-\x7e▀▄─]*$/.test(text)) {
+      const limit = Math.min(text.length, width - cells.length);
+      for (let k = 0; k < limit; k++) cells.push({text: text[k]!, style});
+      if (cells.length >= width) break segments;
     } else {
-      for (const part of graphemes.segment(text)) add(part.segment, glyphWidth(part.segment));
+      for (const part of graphemes.segment(text)) {
+        const columns = glyphWidth(part.segment);
+        if (cells.length + columns > width) break segments;
+        add(part.segment, columns);
+      }
     }
   }
   const blank = {text: ' ', style: reset + rgb(bg, true)};
@@ -275,6 +391,10 @@ function clearBand(band: PlaneBand, clearBg: string): string {
 export class TerminalPlane {
   private frame: PlaneFrame | undefined;
   private previous: PlaneFrame | undefined;
+  /** The columns panes cover on each row of the screen. */
+  private reach: ReadonlyMap<number, {readonly from: number; readonly to: number}> = new Map();
+  /** What each pane showed last: the tray, then the pane. */
+  private glass: ({backdrop: PlaneBackdrop; lines: readonly string[]; light: GlowState | undefined; id: string | undefined} | undefined)[] = [];
   private previousLines: readonly string[] = [];
   private previousSide: readonly string[] = [];
   private previousScroller: readonly string[] = [];
@@ -297,6 +417,10 @@ export class TerminalPlane {
   private pendingFrame = false;
   private pendingErase = '';
   private sideBusy = false;
+  private startBusy = false;
+  private nextStartTick = 0;
+  private startCells: BandCell[][] | undefined;
+  private picture: PictureCells | undefined;
   private bandBusy = false;
   private panelLines: string[] = [];
   private bandLines: BandCell[][] = [];
@@ -367,6 +491,13 @@ export class TerminalPlane {
 
   /** Resize and clear can drop the frame independently of a React commit. */
   get hasFrame(): boolean {return this.frame !== undefined;}
+  /** Unlike height, ownership can include a band separated from history by Ink rows. */
+  owns(y: number): boolean {
+    const frame = this.frame;
+    if (!frame || y < 0) return false;
+    const {band} = frame;
+    return y < frame.height || !!band && y >= band.y && y < band.y + band.height;
+  }
   /** Output barriers need only a pending transfer. Clock ticks schedule their own paints. */
   flushPending(): void {if (this.queued || this.timer) this.flush();}
   get rows(): readonly Row[] {return this.displayedRows;}
@@ -380,6 +511,47 @@ export class TerminalPlane {
     return frame.height + (frame.band?.y === frame.height ? frame.band.height : 0);
   }
   get perchEdge(): number | undefined {return this.frame?.perch?.rule?.y;}
+  private readonly under = new BelowBackdrop();
+  /** What lies behind Ink's rows down to row `end`: the conversation, as if it went on beneath them. Undefined while no conversation is on screen. */
+  beneath(end: number): Backdrop | undefined {
+    if (this.lent && this.active && !this.closed) {
+      const {talk, screen} = this.lent;
+      return screen.over(this.under.over(talk.rows(screen.height).map((row, y) => encodeRow(decorateRow(row, this.clock, false), y, null, talk.width)), talk.width, canvasBg()));
+    }
+    const frame = this.frame;
+    if (!frame?.below || !this.active || this.closed || frame.startSurface || frame.band) return undefined;
+    const count = Math.max(0, end - frame.height), rows = count ? frame.below(count) : [];
+    const line = (row: Row, y: number) => encodeRow(decorateRow(row, this.clock, false), y, null, frame.width);
+    const lines = [...this.previousLines.slice(0, frame.height), ...rows.map((row, index) => line(row, frame.height + index))];
+    return this.under.over(lines, frame.width, canvasBg());
+  }
+  private lent: {readonly talk: CoveredTalk; readonly screen: CoveredScreen} | undefined;
+  private lentTimer: NodeJS.Timeout | undefined;
+  /** A page of glass covers the whole screen. The plane draws nothing; behind the page stays what was there, and the conversation in it goes on, a few pictures a second. */
+  lend(talk: CoveredTalk): void {
+    const before = this.lent;
+    if (this.frame || !before) {
+      const screen = new CoveredScreen(this.frame?.height ?? talk.height, talk.width, new Map(this.perchCells), this.perchSprites, canvasBg(), talk.screenRows);
+      this.hide(true);
+      this.lent = {talk, screen};
+      return;
+    }
+    this.lent = {talk, screen: before.screen.resized(talk.width, talk.screenRows, canvasBg())};
+    if (this.lentTimer || before.talk.source === talk.source) return;
+    this.lentTimer = setTimeout(() => {
+      this.lentTimer = undefined;
+      if (this.lent && this.active && !this.closed && !this.outputHeld && !this.draining) this.write('\x1b[?2026h\x1b[?2026l');
+    }, LENT_MS);
+    this.lentTimer.unref?.();
+  }
+  private recall(): void {this.lent = undefined; clearTimeout(this.lentTimer); this.lentTimer = undefined;}
+  idleComposer = false;
+  get dockInk(): InkShadow {return this.ink;}
+  get animatingDock(): boolean {
+    const frame = this.frame;
+    return this.active && !this.closed && !!frame && frame.motion !== false && terminalFocus() !== false &&
+      !!((frame.startSurface && this.startBusy) || (frame.perch && this.lastPerchBusy));
+  }
   /** Show a committed panel action before Ink's next throttled footer write. */
   panelStatus(y: number, text: string) {
     const band = this.frame?.band;
@@ -389,6 +561,7 @@ export class TerminalPlane {
   }
   noteInput(): void {this.lastInputAt = performance.now(); this.flushInput?.();}
   present(frame: PlaneFrame, manual = false): void {
+    this.recall();
     if (frame.streaming) this.lastStreamAt = performance.now();
     else this.lastPerchAt = -Infinity;
     // A dock changing height leaves the ledge fixed. Ink replaces the rows it takes over
@@ -423,10 +596,8 @@ export class TerminalPlane {
     if (text.includes('\x1b[?1049l')) {this.active = false; this.cancel(); return;}
     if (text.includes('\x1b[?1049h')) {this.active = true; this.invalidate();}
     if (!this.active || this.closed) return;
-    // The limit is exclusive. Include the composer's top border so we can restore
-    // exactly what Ink emitted (including NO_COLOR, indexed colours and background).
-    const edge = this.perchEdge;
-    if (text) this.ink.write(text, this.height, edge === undefined ? undefined : edge + 1);
+    // Keep the entire Ink dock, including the input glyph under the cursor.
+    if (text) this.ink.write(text, this.height);
     if (text.includes('\x1b[2J') || text.includes('\x1b[1;1H\x1b[J') || text.includes('\x1b[H\x1b[J')) this.invalidate();
     const band = this.frame?.band;
     if (band && [...text.matchAll(/\x1b\[(\d+);\d+H\x1b\[(?:0?J|[02]?K)/g)].some(match => {
@@ -440,6 +611,8 @@ export class TerminalPlane {
   }
   /** A cleared or repainted screen no longer shows any picture: the next frame draws them again. */
   invalidate(): void {
+    this.glass = [];
+    this.startCells = undefined; this.picture = undefined;
     this.previous = undefined; this.previousLines = []; this.previousSide = []; this.previousScroller = []; this.previousScrollerOverlay = undefined; this.displayedScrollerHeight = 0; this.shown = []; this.overlayShown = null;
     this.panelLines = []; this.bandLines = []; this.bandShown = []; this.perchCells.clear(); this.perchSprites = []; this.perchReadyCache = [];
     this.lastPerchRef = undefined; this.lastPerchAt = -Infinity; this.lastPerchBusy = false; this.perchPendingEncode = false;
@@ -535,8 +708,8 @@ export class TerminalPlane {
   endOutput(): void {this.outputHeld = false; this.flush();}
   /** Keep every surviving Ink cell (including jump text). Only missing cells borrow the line style. */
   private restoreRule(rule: NonNullable<PlanePerch['rule']>, width: number, bg: string | undefined, left = 0, right = width): string {
-    const style = this.ink.ruleStyle(rule.y, left) ?? styleOf({text: '', color: rule.color()}, palette.fg, bg);
-    return this.ink.paintRow(rule.y, width, reset, '', left, right, style);
+    const edge = this.ink.edgeCell(rule.y, left) ?? {text: '─', style: styleOf({text: '', color: rule.color()}, palette.fg, bg)};
+    return this.ink.paintRow(rule.y, width, reset, '', left, right, edge);
   }
   private erase(): void {
     if (this.active && !this.closed && !this.outputHeld && this.frame) {
@@ -548,6 +721,7 @@ export class TerminalPlane {
       const prevSpan = this.previous?.scroller ? Math.max(this.previous.width, this.previous.scroller.x + this.previous.scroller.width) : this.previous?.width ?? 0;
       const below = this.frame.height;
       const inkRows = new Set([...this.perchSprites.flatMap(spriteRows), ...[...this.perchCells.values()].map(cell => cell.y)].filter(y => y >= below));
+      for (const pane of panesOf(this.previous)) if (pane) for (let y = Math.max(below, pane.y); y < pane.y + pane.height; y++) inkRows.add(y);
       const inkSpan = side?.x ?? prevSpan;
       const restore = [...inkRows].sort((a, b) => a - b).map(y => rule && y === rule.y
         ? this.restoreRule(rule, inkSpan, fillBg)
@@ -559,7 +733,10 @@ export class TerminalPlane {
     }
     this.invalidate();
   }
-  hide(): void {this.erase(); this.frame = undefined; this.displayedRows = []; this.cancel();}
+  /** `covered`: what comes instead writes every cell in the same frame. Clearing the rows first would show an empty screen in between. */
+  hide(covered = false): void {this.recall(); if (covered) this.invalidate(); else this.erase(); this.frame = undefined; this.displayedRows = []; this.cancel();}
+  /** The window has another size: nothing on it holds any more, but a page of glass keeps what lies behind it until the conversation comes laid out anew. */
+  resized(): void {const lent = this.lent; this.hide(); this.lent = lent;}
   private cancelAnimation(): void {if (this.animationTimer) clearTimeout(this.animationTimer); this.animationTimer = undefined;}
   private armAnimation(): void {
     this.cancelAnimation();
@@ -567,6 +744,12 @@ export class TerminalPlane {
     if (!this.active || this.closed || this.draining || (unfocused && !this.glowBusy)) return;
     if (unfocused) {
       this.animationTimer = setTimeout(() => {this.animationTimer = undefined; this.flush();}, 40);
+      this.animationTimer.unref?.();
+      return;
+    }
+    if (this.startBusy && this.frame?.startSurface) {
+      // The paint and any wait for drain already count toward this tick.
+      this.animationTimer = setTimeout(() => {this.animationTimer = undefined; this.flush();}, Math.max(1, Math.ceil(this.nextStartTick - performance.now())));
       this.animationTimer.unref?.();
       return;
     }
@@ -621,7 +804,7 @@ export class TerminalPlane {
       if (!glow) return hoverImageLink(raw as SceneRow, hoveredId);
       let level = levels.get(glow.id);
       if (level === undefined) {
-        const step = glowStep(this.glows.get(glow.id), hoveredId === glow.id, this.clock, motion, glow.fadeMs);
+        const step = glowStep(this.glows.get(glow.id), hoveredId === glow.id, this.clock, motion, glow.fadeMs, glow.soft);
         next.set(glow.id, step.state); busy ||= step.busy; level = step.level; levels.set(glow.id, level);
       }
       const segments = glow.paint(level);
@@ -705,12 +888,44 @@ export class TerminalPlane {
     this.displayedRows = this.fade(frame.rows.map(row => decorateRow(row, this.clock, frame.motion !== false)), hoveredFoldId, frame.motion !== false);
     const rail = glowStep(this.railState, frame.focus === true && terminalFocus() !== false, this.clock, frame.motion !== false, 220);
     this.railState = rail.state; if (rail.busy) this.glowBusy = true;
-    const lines = Array.from({length: frame.height}, (_, index) => {
-      const row = this.displayedRows[index];
-      if (!row) return '';
-      const isHovered = Boolean(hoveredFoldId && (row as SceneRow).hover?.foldId === hoveredFoldId);
-      return encodeRow(row, index, frame.selection, frame.width, isHovered, rail.level);
-    });
+    const arrival = frame.startSurface?.animate(this.clock, frame.motion !== false && terminalFocus() !== false);
+    this.startBusy = !!arrival?.busy;
+    // Keep a steady deadline across timer jitter and extra paints (e.g. a
+    // Sixel becoming ready). Skip missed ticks rather than building a queue.
+    if (!this.startBusy) this.nextStartTick = 0;
+    else if (began >= this.nextStartTick - 1) {
+      const interval = 1000 / 30;
+      this.nextStartTick = (began - this.nextStartTick >= interval ? began : this.nextStartTick) + interval;
+    }
+    const oldCells = this.startCells;
+    const raster = arrival?.lines.raster;
+    if (!raster) this.picture = undefined;
+    const nextCells = arrival && Array.from({length: frame.height}, (_, i) =>
+      raster?.plain[i] && raster.width === frame.width ? (this.picture ??= new PictureCells()).row(raster, i, oldCells?.[i])
+        : bandCells(arrival.lines[i] ?? [], frame.width, this.clock));
+    this.startCells = nextCells;
+    const lines: string[] = arrival
+      ? new Array<string>(frame.height).fill('')
+      : Array.from({length: frame.height}, (_, index) => {
+          const row = this.displayedRows[index];
+          if (!row) return '';
+          const isHovered = Boolean(hoveredFoldId && (row as SceneRow).hover?.foldId === hoveredFoldId);
+          return encodeRow(row, index, frame.selection, frame.width, isHovered, rail.level);
+        });
+    const encodedArrival = arrival ? new Uint8Array(frame.height) : undefined;
+    const ensureLine = (index: number): string => {
+      if (!arrival || encodedArrival![index]) return lines[index]!;
+      encodedArrival![index] = 1;
+      return (lines[index] = clipEncoded(encodeSide(arrival.lines[index], this.clock), frame.width));
+    };
+    const rowCellsEqual = (a: readonly BandCell[], b: readonly BandCell[]): boolean => {
+      if (a === b) return true;
+      if (a.length !== b.length) return false;
+      for (let x = 0; x < a.length; x++) {
+        if (!sameCell(a[x], b[x]!)) return false;
+      }
+      return true;
+    };
     const side = frame.side;
     const live = side?.animate?.(this.clock, frame.motion !== false);
     this.sideBusy = Boolean(live?.busy);
@@ -720,7 +935,8 @@ export class TerminalPlane {
     const paneSpan = scroller ? Math.max(frame.width, scroller.x + scroller.width) : frame.width;
     const previous = this.previous;
     const sameBase = Boolean(previous && previous.width === frame.width && previous.height === frame.height && previous.side?.x === side?.x && previous.side?.width === side?.width && previous.scroller?.x === scroller?.x && previous.scroller?.width === scroller?.width);
-    let shifted = this.previousLines, scrolled = 0, reuseColumns = false;
+    const leavingStart = Boolean(oldCells && !arrival);
+    let shifted = leavingStart ? [] : this.previousLines, scrolled = 0, reuseColumns = false;
     let scrollHeight = frame.height;
     let delta = previous ? frame.start - previous.start : 0;
     // Measuring preceding blocks changes absolute offsets without moving the
@@ -732,7 +948,7 @@ export class TerminalPlane {
       const before = row ? previous.rows.indexOf(row) : -1;
       if (before >= 0) delta = before - middle;
     }
-    if (sameBase && delta && Math.abs(delta) < frame.height) {
+    if (sameBase && !leavingStart && delta && Math.abs(delta) < frame.height) {
       // A growing last line often wraps before its old text is complete. Scroll
       // the unchanged body and let the normal row diff repair the edited lines.
       // SU moves full physical rows. Only reuse the columns at stable geometry
@@ -751,7 +967,7 @@ export class TerminalPlane {
         while (scrollHeight > 0) {
           const i = scrollHeight - 1;
           const row = frame.rows[i] as SceneRow | undefined, old = previous!.rows[i];
-          if (lines[i] !== shifted[i] && !(row?.animation && old?.messageId === row.messageId && old.line === row.line)) break;
+          if (ensureLine(i) !== shifted[i] && !(row?.animation && old?.messageId === row.messageId && old.line === row.line)) break;
           scrollHeight--;
         }
       }
@@ -761,12 +977,12 @@ export class TerminalPlane {
       const floating = (rows: readonly Row[], index: number) => Boolean((rows[index] as SceneRow | undefined)?.glow);
       for (let i = 0; i < count; i++) {
         const now = i + Math.max(0, -delta), then = i + Math.max(0, delta);
-        const equal = lines[now] === shifted[then];
+        const equal = ensureLine(now) === shifted[then];
         if (equal || floating(frame.rows, now) || floating(previous!.rows, then)) matches++;
         if (streamScroll && equal) aligned++;
       }
       if (streamScroll && matches < count) {
-        for (let i = 0; i < scrollHeight; i++) if (lines[i] === shifted[i]) stationary++;
+        for (let i = 0; i < scrollHeight; i++) if (ensureLine(i) === shifted[i]) stationary++;
       }
       if (count > 0 && (matches === count || (streamScroll && aligned > count / 2 && aligned > stationary + 1))) {
         scrolled = delta;
@@ -802,7 +1018,9 @@ export class TerminalPlane {
     const streamingActive = performance.now() - this.lastStreamAt < STREAM_ACTIVE_WINDOW_MS;
     const minPerchGap = streamingActive ? Math.max(STREAM_THEATER_MS, frame.perch?.frameMs ?? 100) : frame.perch?.frameMs ?? 0;
     const halfblockUnderlayDirty = this.perchCells.size > 0 && ((scrolled !== 0 && !reuseColumns) || !sameBase || [...this.perchCells.values()].some(cell =>
-      this.ink.intersects(cell.y, cell.x, 1) || cell.y < lines.length && (lines[cell.y] !== shifted[cell.y] || forced.has(cell.y))));
+      this.ink.intersects(cell.y, cell.x, 1) || cell.y < lines.length && (forced.has(cell.y) || (oldCells?.[cell.y] && nextCells?.[cell.y]
+        ? !rowCellsEqual(oldCells[cell.y]!, nextCells[cell.y]!)
+        : ensureLine(cell.y) !== shifted[cell.y]))));
     const reusePerch = Boolean(
       frame.perch &&
       frame.perch === this.lastPerchRef &&
@@ -830,7 +1048,8 @@ export class TerminalPlane {
       const perchStart = perf.active ? performance.now() : 0;
       const perch = frame.perch.animate(this.clock, frame.motion !== false, backgroundAt);
       if (perf.active) perf.recordRender('theater_perch', performance.now() - perchStart);
-      perchCells = new Map((perch.cells ?? []).map(({x, y, ...cell}) =>
+      const front = frame.perch.front;
+      perchCells = new Map((perch.cells ?? []).filter(({y}) => !front || y < front.y || y >= front.y + front.height).map(({x, y, ...cell}) =>
         [`${y}:${x}`, {x, y, text: cell.text, style: styleOf(cell, palette.fg, fillBg)}]));
       let pendingEncode = false;
       perchReady = (perch.sprites ?? []).flatMap(spot => {
@@ -890,12 +1109,45 @@ export class TerminalPlane {
     // overlays touched by Ink or that restoration. History damage still goes through the row model.
     const vacated = new Map<number, {left: number; right: number}>();
     const rowDamage = new Map<number, {left: number; right: number}>();
+    // One bit of damage per start cell, not a bounding box: water changing on either
+    // side of a stationary pet must not cause its Sixel to be sent again.
+    const startDamage = new Map<number, Uint8Array>();
     const uncover = (y: number, x: number, width: number) => {
+      if (same && !scrolled && oldCells?.[y] && nextCells?.[y] && x >= 0 && x + width <= frame.width) {
+        const mask = startDamage.get(y) ?? new Uint8Array(frame.width);
+        mask.fill(1, x, x + width);
+        startDamage.set(y, mask);
+        return;
+      }
       if (y < frame.height) {damage(y); return;}
       const span = vacated.get(y);
       if (span) {span.left = Math.min(span.left, x); span.right = Math.max(span.right, x + width);}
       else vacated.set(y, {left: x, right: x + width});
     };
+    // Restore the old footprint from the timeline, including any rows carried away by SU/SD.
+    const panes = panesOf(frame), before = panesOf(previous), overhang: string[] = [], sideDamage = new Set<number>();
+    const over = (x: number, y: number, width: number) => panes.some(pane => pane && x >= pane.x && x + width <= pane.x + pane.width && y >= pane.y && y < pane.y + pane.height);
+    const movedPanes = before.map((old, slot) => {
+      const pane = panes[slot];
+      return !!old && (old.x !== pane?.x || old.y !== pane.y || old.width !== pane.width || old.height !== pane.height);
+    });
+    for (const [slot, old] of before.entries()) if (old && (scrolled || movedPanes[slot])) for (let y = old.y; y < old.y + old.height; y++) {
+      if (y < frame.height || movedPanes[slot]) uncover(y, old.x, old.width);
+      if (!movedPanes[slot]) continue;
+      if (side && y < sideLines.length && old.x + old.width > side.x) sideDamage.add(y);
+    }
+    // A sheet reaches the edge of the screen, past the columns history repaints. What it leaves there goes back to Ink or to the page, also after the model of the screen was dropped.
+    const reach = new Map<number, {readonly from: number; readonly to: number}>();
+    for (const pane of panes) if (pane) for (let y = pane.y; y < pane.y + pane.height; y++) {
+      const known = reach.get(y); reach.set(y, {from: Math.min(pane.x, known?.from ?? pane.x), to: Math.max(pane.x + pane.width, known?.to ?? 0)});
+    }
+    for (const [y, {from: left, to}] of this.reach) {
+      // Below the conversation the rows are Ink's: with the model they were lost whole.
+      const from = !previous && y >= frame.height ? left : Math.max(reach.get(y)?.to ?? 0, side && y < sideLines.length ? side.x + side.width : paneSpan);
+      if (from >= to || !previous && y >= frame.height && reach.has(y)) continue;
+      overhang.push(this.ink.has(y) ? this.ink.paintRow(y, to, reset, clearBg, from, to) : `\x1b[${y + 1};${from + 1}H${reset}${clearBg}${' '.repeat(to - from)}${reset}`);
+    }
+    this.reach = reach;
     for (const [key, before] of this.perchCells) {
       if ((scrolled && !reuseColumns) || !perchCells.has(key)) uncover(before.y, before.x, glyphWidth(before.text));
       if (before.y < frame.height && this.ink.intersects(before.y, before.x, 1)) damage(before.y);
@@ -928,20 +1180,46 @@ export class TerminalPlane {
       }
     }
     const repainted = new Set<number>();
-    const chunks: string[] = [];
+    const chunks: string[] = overhang;
     const oldBand = previous?.band, band = frame.band;
     if (oldBand && (oldBand.y !== band?.y || oldBand.width !== band.width || oldBand.height !== band.height)) {
       chunks.push(clearBand(oldBand, clearBg));
       this.panelLines = []; this.bandLines = []; this.bandShown = [];
     }
-    if (scrolled) chunks.push(reset + clearBg + `\x1b[1;${scrollHeight}r\x1b[${Math.abs(scrolled)}${scrolled > 0 ? 'S' : 'T'}\x1b[r` + reset);
+    if (scrolled) {
+      // Some terminals (xterm.js among them) bring new rows in on their own ground, not on the colour in use. Fill them whole: no part of the frame owns the gaps between its columns.
+      const first = scrolled > 0 ? scrollHeight - scrolled : 0;
+      const fresh = clearBg ? Array.from({length: Math.abs(scrolled)}, (_, i) => `\x1b[${first + i + 1};1H\x1b[2K`).join('') : '';
+      chunks.push(reset + clearBg + `\x1b[1;${scrollHeight}r\x1b[${Math.abs(scrolled)}${scrolled > 0 ? 'S' : 'T'}\x1b[r` + fresh + reset);
+    }
     const marks = reuseColumns && scrolled && scroller && !scrollerOverlay && !perchSprites.length &&
       scroller.x >= frame.width && (!side || side.x >= scroller.x + scroller.width)
       ? scrollerPatches(scroller.x, scroller.width) : undefined;
+    // Transparent Sixel sits on the water we actually sent, not on the next
+    // wave. Keep that physical cell in the diff baseline until the pose or
+    // content changes. A stopped animation then catches up without a new tick.
+    if (same && !scrolled && oldCells && nextCells && this.startBusy && frame.motion !== false && terminalFocus() !== false &&
+        previous?.startSurface === frame.startSurface && !panes.some(Boolean) && !scrollerOverlay && !this.shown.length) {
+      poses: for (const spot of perchSprites) {
+        if (!spot.spec.transparent || !this.perchSprites.some(old => samePixels(spot, old))) continue;
+        const left = Math.max(0, spot.x), right = Math.min(frame.width, spot.x + spot.cols);
+        const top = Math.max(0, spot.y), bottom = Math.min(frame.height, spot.y + spot.rows);
+        for (let y = top; y < bottom; y++) {
+          const mask = startDamage.get(y);
+          if (forced.has(y) || this.ink.intersects(y, left, right - left)) continue poses;
+          for (let x = left; x < right; x++) {
+            const before = oldCells[y]![x]!, after = nextCells[y]![x]!;
+            if (mask?.[x] || (!sameCell(before, after) && (!isWater(before.text) || !isWater(after.text)))) continue poses;
+          }
+        }
+        for (let y = top; y < bottom; y++) {
+          for (let x = left; x < right; x++) nextCells[y]![x] = oldCells[y]![x]!;
+        }
+      }
+    }
+    const water = new Map<number | string, PaintRun>(), bleed = arrival && !side && !scroller ? frame.bleed ?? 0 : 0;
     let paintedRows = 0;
     for (let i = 0; i < Math.max(lines.length, sideLines.length); i++) {
-      // A newly exposed blank row has already been cleared by SU/SD.
-      const historyDirty = i < lines.length && (!(same && lines[i] === shifted[i]) || forced.has(i));
       const rowHasScroller = scroller !== undefined && i < scrollerHeight;
       // Compare with the row SU actually moved here. Newly exposed rows
       // have no source and must be painted even when the sidebar is static.
@@ -949,8 +1227,39 @@ export class TerminalPlane {
       const source = moved ? i + scrolled : i;
       const repaintColumns = !same || (moved && (!reuseColumns || source >= scrollHeight));
       const scrollerDirty = rowHasScroller && (repaintColumns || forced.has(i) || scrollerLines[i] !== this.previousScroller[source]);
-      const sideDirty = side !== undefined && (repaintColumns || sideLines[i] !== this.previousSide[source]);
+      const sideDirty = side !== undefined && (repaintColumns || sideDamage.has(i) || sideLines[i] !== this.previousSide[source]);
+      const canCellDiff = Boolean(same && !sideDirty && !scrollerDirty && !moved && !forced.has(i) && oldCells?.[i] && nextCells?.[i] && !scrollerOverlay && !this.shown.length);
+      // A newly exposed blank row has already been cleared by SU/SD.
+      const historyDirty = i < lines.length && (
+        canCellDiff
+          ? (startDamage.has(i) || !rowCellsEqual(oldCells![i]!, nextCells![i]!))
+          : (ensureLine(i), !(same && lines[i] === shifted[i]) || forced.has(i) || startDamage.has(i))
+      );
       // Paint the canvas fill explicitly. On rows where the scroller draws, pad up to `scroller.x`; on rows below `scrollerHeight` (e.g., theater perch rows), pad across full `paneSpan` so moving Sixel sprites in columns `scroller.x..paneSpan-1` are completely erased.
+      // Batch disconnected runs by exact style across the whole picture. Only
+      // write complete graphemes, even when just their second cell was covered.
+      if (historyDirty && canCellDiff) {
+        const before = oldCells![i]!, after = nextCells![i]!;
+        const mask = startDamage.get(i) ?? new Uint8Array(frame.width);
+        startDamage.set(i, mask);
+        for (let x = 0; x < after.length; x++) {
+          const cell = after[x]!;
+          if (before[x] === cell && !mask[x] && cell.pair !== undefined) continue;
+          if (!cell.text || (sameCell(before[x], cell) && !mask[x] && !(after[x + 1]?.text === '' && mask[x + 1]))) continue;
+          const key = cell.pair ?? cell.style;
+          let group = water.get(key);
+          if (!group) {group = {text: '', row: -1, end: -1, sent: false}; water.set(key, group);}
+          if (group.row !== i) group.text += `\x1b[${i + 1};${x + 1}H`;
+          else if (group.end !== x) group.text += moveRight(group.end, x);
+          group.text += bleed && x === frame.width - 1 && isWater(cell.text) ? cell.text.repeat(1 + bleed) : cell.text;
+          group.row = i;
+          group.end = x + (cell.pair === undefined ? glyphWidth(cell.text) : 1);
+          mask[x] = 1;
+          if (group.end > x + 1) mask.fill(1, x + 1, group.end);
+        }
+        paintedRows++;
+        continue;
+      }
       const patch = historyDirty && same && !moved && !forced.has(i) && !scrollerOverlay &&
         !this.shown.length && !this.overlayShown && !perchSprites.length && rowPatch(shifted[i]!, lines[i]!);
       if (patch) {
@@ -966,9 +1275,12 @@ export class TerminalPlane {
         } else {
           chunks.push(`\x1b[${i + 1};1H${reset}${clearBg}\x1b[2K${lines[i]}${reset}`);
         }
+        const last = bleed ? nextCells?.[i]?.[frame.width - 1] : undefined;
+        if (last && isWater(last.text)) chunks.push(`\x1b[${i + 1};${frame.width + 1}H${reset}${last.style}${last.text.repeat(bleed)}${reset}`);
       }
       const mark = scrollerDirty && moved && !repaintColumns && !forced.has(i) &&
         marks?.add(i, this.previousScroller[source]!, scrollerLines[i]!);
+      if (scrollerDirty && scroller && panes.some(pane => pane && pane.x + pane.width > scroller.x)) repainted.add(i);
       if (scrollerDirty && scroller && !mark) {
         const scrollerUsed = stringWidth(scrollerLines[i]!.replace(/\x1b\[[\d;]*m/g, ''));
         const scrollerPad = Math.max(0, scroller.width - scrollerUsed);
@@ -986,12 +1298,15 @@ export class TerminalPlane {
       }
       if (historyDirty || scrollerDirty || sideDirty) paintedRows++;
     }
+    paintStartRuns(water, chunks);
+    if (water.size) chunks.push(reset);
     marks?.paint(chunks);
     if (scrollerOverlay && scrollerOverlayLines) {
       for (let j = 0; j < scrollerOverlayLines.length; j++) {
         const y = scrollerOverlay.y + j;
         if (y < 0 || y >= scrollerHeight) continue;
         if (repainted.has(y) || !overlaySame || scrolled !== 0 || !same) {
+          if (panes.some(pane => pane && pane.x < scrollerOverlay.x + scrollerOverlay.width && pane.x + pane.width > scrollerOverlay.x)) repainted.add(y);
           chunks.push(`\x1b[${y + 1};${scrollerOverlay.x + 1}H${reset}${scrollerOverlayLines[j]}${reset}`);
         }
       }
@@ -1027,14 +1342,14 @@ export class TerminalPlane {
     // Rows below the timeline belong to Ink (docked menu, pending list, the hairline): a critter that leaves them restores the cells
     // Ink drew there, and the hairline keeps its current colour.
     const rule = frame.perch?.rule ?? previous?.perch?.rule;
-    if (frame.perch || previous?.perch) {
+    if (vacated.size) {
       const inkSpan = side?.x ?? paneSpan;
       for (const [y, span] of vacated) {
         if (band && y >= band.y && y < band.y + band.height) continue;
         const right = Math.min(span.right, inkSpan);
         if (span.left >= right) continue;
         if (rule && y === rule.y) {
-          if (this.ink.ruleStyle(y, span.left) === undefined) {
+          if (this.ink.edgeCell(y, span.left) === undefined) {
             chunks.push(this.restoreRule(rule, inkSpan, fillBg));
             repainted.add(y);
           } else chunks.push(this.restoreRule(rule, inkSpan, fillBg, span.left, right));
@@ -1047,25 +1362,60 @@ export class TerminalPlane {
     }
     const overwritten = (y: number, x: number, width: number) => {
       const span = vacated.get(y) ?? rowDamage.get(y);
+      const mask = startDamage.get(y);
+      if (mask) for (let col = x; col < x + width; col++) if (mask[col]) return true;
       return repainted.has(y) || this.ink.intersects(y, x, width) || !!span && x < span.right && x + width > span.left;
     };
     let cursorX = -1, cursorY = -1, style = '';
     for (const [key, cell] of perchCells) {
       const width = glyphWidth(cell.text);
       if (!overwritten(cell.y, cell.x, width) && sameCell(this.perchCells.get(key), cell)) continue;
+      if (over(cell.x, cell.y, width)) continue;
       if (cursorY !== cell.y || cursorX !== cell.x) chunks.push(`\x1b[${cell.y + 1};${cell.x + 1}H`);
       if (style !== cell.style) {chunks.push(cell.style); style = cell.style;}
       chunks.push(cell.text);
       cursorX = cell.x + width;
       cursorY = cell.y;
     }
+    const front = frame.perch?.front, oldFront = previous?.perch?.front;
+    const frontMoved = front?.y !== oldFront?.y || front?.height !== oldFront?.height;
     const perchDrawn: Placed[] = [];
     for (const [i, {spot, data}] of perchReady.entries()) {
-      if (spriteRows(spot).some(y => overwritten(y, spot.x, spot.cols)) || spriteNeedsPaint(spot, i, this.perchSprites, perchSprites, perchDrawn)) {
+      if (frontMoved || spriteRows(spot).some(y => overwritten(y, spot.x, spot.cols)) || spriteNeedsPaint(spot, i, this.perchSprites, perchSprites, perchDrawn)) {
         chunks.push(`\x1b[${spot.y + 1};${spot.x + 1}H${reset}${data}`);
         perchDrawn.push(spot);
       }
     }
+    // A sprite is one picture and cannot be cut at a row, so what stands in front of it is written again on top.
+    if (front) for (const spot of perchDrawn) for (const y of spriteRows(spot)) {
+      if (y < front.y || y >= front.y + front.height) continue;
+      const left = Math.max(0, spot.x), right = Math.min(side?.x ?? paneSpan, spot.x + spot.cols);
+      if (left >= right) continue;
+      chunks.push(rule && y === rule.y ? this.restoreRule(rule, side?.x ?? paneSpan, fillBg, left, right)
+        : this.ink.paintRow(y, side?.x ?? paneSpan, reset, clearBg, left, right));
+    }
+    if (arrival && panes.some(Boolean)) for (let i = 0; i < frame.height; i++) ensureLine(i);
+    this.glass = panes.map((pane, slot) => {
+      if (!pane) return undefined;
+      const known = this.glass[slot], backdrop = known && sameBase ? known.backdrop : new PlaneBackdrop(paneSpan, frame.height);
+      const {light} = pane, step = light && glowStep(known?.id === light.id ? known.light : undefined, light.on, this.clock, frame.motion !== false, light.ms, true);
+      if (step?.busy) this.glowBusy = true;
+      // Only the tray lies on rows the conversation does not reach by itself.
+      const past = slot ? 0 : pane.y + pane.height - frame.height;
+      const under = past > 0 && !arrival && frame.below ? frame.below(past).map((row, index) => encodeRow(decorateRow(row, this.clock, false), frame.height + index, null, frame.width)) : [];
+      const painted = backdrop.render(pane, step?.level ?? 0, under, lines, this.ink, {x: scroller?.x ?? frame.width, lines: scrollerLines}, fillBg, perchCells, perchSprites, row => {
+        const text = clipEncoded(encodeSide(row, this.clock), pane.width);
+        return text + clearBg + ' '.repeat(Math.max(0, pane.width - stringWidth(text.replace(sgr, '')))) + reset;
+      });
+      for (const [index, line] of painted.entries()) {
+        const y = pane.y + index;
+        if (!before[slot] || movedPanes[slot] || scrolled && y < frame.height || line !== known?.lines[index] || overwritten(y, pane.x, pane.width) ||
+          perchDrawn.some(spot => cellSpanIntersects(spot, pane.x, pane.width, y))) {
+          chunks.push(`\x1b[${y + 1};${pane.x + 1}H${reset}${line}`);
+        }
+      }
+      return {backdrop, lines: painted, light: step?.state, id: light?.id};
+    });
     this.ink.endFrame();
     this.perchCells = perchCells;
     this.perchSprites = perchSprites;

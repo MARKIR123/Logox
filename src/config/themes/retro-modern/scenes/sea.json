@@ -1,0 +1,36 @@
+{
+  "night": {
+    "clay": "#A85A38",
+    "fg": "#E9EEF8",
+    "ring": "#8DB0EA",
+    "core": "#F6F1E4",
+    "dusk": "#4C68A8",
+    "edge": "#FFFFFF",
+    "back": "#204488",
+    "water": ["#172D64", "#204488", "#4676BC"],
+    "lit": "#4676BC",
+    "mirror": "#89A4DA",
+    "mid": "#4676BC",
+    "light": "#F1F3F2",
+    "glow": "#4676BC",
+    "disc": ["#FFFBEF", "#EDE6D8"],
+    "halo": ["#6E9BF2", "#8CCBF5", "#FFE0A8", "#FFAE86", "#D9789A"]
+  },
+  "day": {
+    "clay": "#DEA585",
+    "fg": "#141E36",
+    "ring": "#28559F",
+    "core": "#2B3447",
+    "dusk": "#5B7096",
+    "edge": "#C79A7C",
+    "back": "#0E1830",
+    "water": ["#D3E2F2", "#B9D2EA", "#86ABD4"],
+    "lit": "#FBE3C8",
+    "mirror": "#86ABD4",
+    "mid": "#FBE8D2",
+    "light": "#FFD9AE",
+    "glow": "#FFE3C6",
+    "disc": ["#FFC892", "#FFC892"],
+    "halo": ["#FFE9C9", "#FFDDB0", "#FFC9A0", "#F5B3A6", "#C9B6DC"]
+  }
+}

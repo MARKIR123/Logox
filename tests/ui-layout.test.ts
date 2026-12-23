@@ -33,6 +33,30 @@ test('视觉折行保留草稿原文与完整字形，行尾光标不制造额�
   assert.equal(insert(emptyDraft, '一\r\n二\r三').text, '一\n二\n三');
 });
 
+test('折行落在单词之间：放不下的空格留在上一行，标点不落单，每个光标位置都在窗内且能点回来', () => {
+  const rows = (text: string, columns: number) => layoutInput({text, cursor: 0}, columns).lines.map(line => line.text);
+  assert.deepEqual(rows('the last message ends here', 9), ['the last ', 'message ', 'ends here']);
+  assert.deepEqual(rows('one   two', 4), ['one', 'two']);
+  assert.deepEqual(rows('supercalifragilistic a', 8), ['supercal', 'ifragili', 'stic a']);
+  assert.deepEqual(rows('结论写成一段话，不要列表。', 14), ['结论写成一段', '话，不要列表。']);
+  assert.deepEqual(rows('see PR #12', 8), ['see ', 'PR #12']);
+  for (const text of ['the last message ends   here ', '中文 mixed，with words。and a_very_long_identifier  \n  indented line here', 'a '.repeat(30)]) for (const columns of [1, 2, 5, 8, 13, 40]) {
+    const parts = graphemes(text), {lines} = layoutInput({text, cursor: 0}, columns);
+    assert.equal(lines[0]!.start, 0); assert.equal(lines.at(-1)!.end, parts.length);
+    for (const [index, line] of lines.entries()) {
+      assert.ok(stringWidth(line.text) <= Math.max(2, columns));
+      assert.ok(parts.slice(line.start, line.end).join('').startsWith(line.text));
+      assert.equal(parts.slice(line.start + graphemes(line.text).length, line.end).join('').trim(), '', 'only spaces go unseen');
+      const next = lines[index + 1]; if (next) assert.ok(next.start === line.end || next.start === line.end + 1 && parts[line.end] === '\n');
+    }
+    for (let cursor = 0; cursor <= parts.length; cursor++) {
+      const layout = layoutInput({text, cursor}, columns), line = layout.lines[layout.cursorRow]!;
+      assert.ok(layout.cursorColumn <= columns);
+      if (columns > 1 && cursor - line.start < graphemes(line.text).length) assert.equal(cursorAt(layout, layout.cursorRow, layout.cursorColumn), cursor);
+    }
+  }
+});
+
 test('上下按视觉行移动，穿过短行后恢复理想列，Home/End 停在当前视觉行', () => {
   const original = {text: 'abcdef\nx\nuvwxyz', cursor: 3};
   const short = moveVertical(original, 1, 10);

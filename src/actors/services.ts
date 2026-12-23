@@ -55,6 +55,7 @@ import type {PlanBoard} from '../store/plans.js';
 import {planUnknownLinkNode} from '../prompts/runtime/plan.js';
 import {renderBrief} from '../tools/orchestration/ActorTool/brief.js';
 import {parseExpectMinutes} from '../tools/orchestration/ActorTool/expect.js';
+import type {SessionManager} from '../store/sessions.js';
 import {executeEchoes} from '../tools/coordination/EchoesTool/EchoesTool.js';
 import type {ListActorsMemo} from '../tools/coordination/ListActorsTool/ListActorsTool.js';
 import type {Activity, RuntimeSnapshot} from '../runtime/contracts.js';
@@ -86,6 +87,8 @@ export interface ActorServicesOptions {
   toolRegistry?: ToolRegistry;
   /** The session's plan board (the `Plan` tool, `node` links of dispatches); without one plans are unavailable. */
   plans?: PlanBoard;
+  historySessions?: Pick<SessionManager, 'info' | 'directory'>;
+  learningSource?: import('../tools/coordination/EchoesTool/EchoesTool.js').LearningLookup;
   sessionId: string; catalog: ActorCatalog; registry: ProviderRegistry; resources: Resources; journal: Journal; config: Config;
   deliveries?: DeliveryQueue;
   enqueue(owner: string, prompt: string, source: string, origin?: TaskOrigin): TaskHandle;
@@ -600,7 +603,7 @@ export class ActorServices {
       }
       if (canonical === 'Echoes') {
         if (context.via || context.inScript || context.sessionId !== this.options.sessionId) throw new Error('Echoes requires the current actor window.');
-        return await executeEchoes(this.options.journal, context, input);
+        return await executeEchoes(this.options.journal, context, input, this.options.historySessions, this.options.learningSource);
       }
       if (canonical === 'ListActors') {
         const roles = this.options.catalog.snapshot().definitions.reduce((acc, a) => ({...acc, [a.id]: {name: a.name, title: a.title}}), {});

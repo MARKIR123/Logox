@@ -249,6 +249,7 @@ export function standsAlone(message: Message, titled = false): boolean {
   if (message.kind !== 'tool') return false;
   const name = messageToolCall(message)?.name;
   if (message.step?.state === 'waiting' || message.step?.auto || message.step?.terminalVisibility === 'notice' || silentTool(message)) return true;
+  if (message.step?.facts?.outbound) return true;
   // Background commands own independently folding receipts, even under a native heading.
   if (name === 'Shell' && message.step?.facts?.command?.jobId) return true;
   if (name !== 'Script') return !name || independent.has(name);

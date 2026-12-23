@@ -5,7 +5,7 @@ import {immutable, type TaskOriginData} from '../runtime/contracts.js';
 import {formatEventHeader} from '../runtime/envelope.js';
 import {DIRECTOR_RESULTS_READY} from '../prompts/runtime/director.js';
 import {steeredModelText} from '../prompts/runtime/interruption.js';
-import {inputMessage, type RuntimeNotice} from '../runtime/provenance.js';
+import {EXTERNAL_REPLY, inputMessage, type RuntimeNotice} from '../runtime/provenance.js';
 import {loadReferencedImages} from '../context/images.js';
 import type {ModelMessage} from '../runtime/messages.js';
 import type {HistoryStore, TaskCheckpoint} from '../store/journal.js';
@@ -119,8 +119,8 @@ export class DeliveryQueue {
       const received = new Set(entries.filter(entry => entry.activityId === activityId).flatMap(entry => entry.deliveryIds ?? []));
       const fresh = selected.filter(item => !received.has(item.id));
       // A runtime notice is its own ledger entry (one row in the timeline, live and restored), never merged with peer traffic.
-      const groups: Delivery[][] = fresh.filter(item => item.kind === 'human_steer' || item.notice).map(item => [item]);
-      const coordination = fresh.filter(item => item.kind !== 'human_steer' && !item.notice);
+      const groups: Delivery[][] = fresh.filter(item => item.kind === 'human_steer' || item.notice || item.source === EXTERNAL_REPLY).map(item => [item]);
+      const coordination = fresh.filter(item => item.kind !== 'human_steer' && !item.notice && item.source !== EXTERNAL_REPLY);
       if (coordination.length) groups.push(coordination);
       const failures = coordination.filter(item => item.kind === 'failure' && item.providerInterruption);
       const advice = failures.length && isDirector(ownerId) ? await this.onProviderFailures?.(failures) : undefined;

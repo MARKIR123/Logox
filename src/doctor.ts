@@ -5,6 +5,10 @@ import {execFileSync} from 'node:child_process';
 import {resolveRgPath} from './tools/GrepTool/rg-path.js';
 import {resolveWorkspaceDataDir} from './host/workspace-registry.js';
 import type {ResultLine} from './runtime/command-surface.js';
+import {modelMark} from './tui/status/model-mark.js';
+
+const modelSamples = [['gpt', 'OpenAI'], ['claude', 'Claude'], ['deepseek', 'DeepSeek'], ['gemini', 'Gemini']] as const;
+const modelCheck = '  ' + modelSamples.map(([id, name]) => modelMark(id, 'brand') + ' ' + name).join('  ');
 
 export interface DoctorCheckItem {
   readonly name: string;
@@ -258,9 +262,9 @@ export function formatDoctorReport(report: DoctorReport): string {
 
   lines.push('──────────────────────────────────────────────────────────');
   lines.push('\x1b[1mFont & Powerline Alignment Check:\x1b[0m');
-  lines.push('   ◈ Logox  ⊞ Techne  ✧ Kalon  ◎ Aletheia ');
+  lines.push('   ◈ Logox  ⬡ Techne  ✧ Kalon  ◬ Aletheia ', modelCheck);
   lines.push('  \x1b[2m└─ If the glyphs above render smoothly without [?], your terminal has Nerd Font enabled.\x1b[0m');
-  lines.push('  \x1b[2m   Recommended font: Maple Mono NF CN (or any Nerd Font Mono, e.g. JetBrainsMono NFM).\x1b[0m');
+  lines.push('  \x1b[2m   For brand marks, select Nerd Fonts 3.5+ in /statusbar. The whale needs emoji support.\x1b[0m');
   lines.push('');
 
   return lines.join('\n');
@@ -276,8 +280,8 @@ export function doctorLines(report: DoctorReport, width = 58): ResultLine[] {
     if (check.detail) lines.push({text: `  └─ ${check.detail}`, tone: 'muted'});
   }
   lines.push({text: rule, tone: 'muted'}, {text: 'Font & Powerline Alignment Check:', tone: 'strong'},
-    {text: '   ◈ Logox  ⊞ Techne  ✧ Kalon  ◎ Aletheia '},
+    {text: '   ◈ Logox  ⬡ Techne  ✧ Kalon  ◬ Aletheia '}, {text: modelCheck},
     {text: '  └─ If the glyphs above render smoothly without [?], your terminal has Nerd Font enabled.', tone: 'muted'},
-    {text: '     Recommended font: Maple Mono NF CN (or any Nerd Font Mono, e.g. JetBrainsMono NFM).', tone: 'muted'});
+    {text: '     For brand marks, select Nerd Fonts 3.5+ in /statusbar. The whale needs emoji support.', tone: 'muted'});
   return lines;
 }

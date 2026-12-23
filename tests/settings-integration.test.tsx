@@ -9,8 +9,9 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createApplication} from '../src/application.js';
 import {loadConfig} from '../src/config/config.js';
-import {palette, applyTheme} from '../src/config/theme-palette.js';
-import {applyUiSettings, defaultUiSettings} from '../src/config/ui-settings.js';
+import {loadUiPreferences} from '../src/commands/pages.js';
+import {activeThemeFamily, palette, applyTheme} from '../src/config/theme-palette.js';
+import {applyUiSettings, defaultUiSettings, themeBackgroundEnabled} from '../src/config/ui-settings.js';
 import {userLabel, setUserLabel} from '../src/config/user-profile.js';
 import {waitFor} from './wait-for.js';
 import {ApplicationStage} from '../src/tui/application.js';
@@ -55,7 +56,57 @@ async function fixture(columns = 100, rows = 30, preferences?: Record<string, un
     },
   };
 }
+test('a Classic moonlight user file never shadows Retro Modern, including background and restart', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'logox-themes-'));
+  try {
+    const dir = join(root, '.logox', 'themes'); await mkdir(dir, {recursive: true});
+    await writeFile(join(dir, 'moonlight.json'), JSON.stringify({base: 'tokyo-night'}));
+    await writeFile(join(root, '.logox', 'ui-preferences.json'), JSON.stringify({theme: 'moonlight', themeBackgrounds: {moonlight: false}}));
+    const ui = await loadUiPreferences(root, undefined, false);
+    const classic = {...palette}; assert.equal(activeThemeFamily(), 'classic');
+    await ui.save({themeFamily: 'retro-modern'});
+    await loadUiPreferences(root, undefined, false);
+    assert.equal(activeThemeFamily(), 'retro-modern'); assert.notDeepEqual({...palette}, classic);
+    assert.equal(themeBackgroundEnabled('moonlight', palette.bg), true);
+    await ui.save({themeBackgrounds: {moonlight: true, 'retro-modern/moonlight': false}});
+    assert.equal(themeBackgroundEnabled('moonlight', palette.bg), false);
+    await ui.save({themeFamily: 'classic'});
+    await loadUiPreferences(root, undefined, false);
+    assert.equal(themeBackgroundEnabled('moonlight', palette.bg), true); assert.deepEqual({...palette}, classic);
+  } finally {await rm(root, {recursive: true, force: true});}
+});
+
 const down = (count: number) => '\x1b[B'.repeat(count);
+
+test('Appearance keeps independent palettes and restores nested previews before discarding the family', async () => {
+  const f = await fixture(100, 30, {theme: 'tokyo-night'});
+  try {
+    const classic = {...palette};
+    await f.open();
+    assert.match(f.text(), /Style +.*Classic/);
+    await f.key(down(1)); await f.key('\x1b[C');
+    assert.match(f.text(), /Retro Modern/); assert.match(f.text(), /Theme +moonlight/);
+    const moon = {...palette}; assert.notDeepEqual(moon, classic);
+    await f.key('\x1b[A'); await f.key('\r');
+    const nested = f.app.surfaces.getSnapshot();
+    assert.ok(nested?.kind === 'settings' && nested.theme);
+    assert.deepEqual(nested.theme.themes.map(t => t.name), ['moonlight', 'morning']);
+    await f.key(down(1)); const morning = {...palette}; assert.notDeepEqual(morning, moon);
+    await f.key('\x1b'); assert.deepEqual({...palette}, moon);
+    await f.key('\x1b'); await f.key('y'); assert.deepEqual({...palette}, classic);
+    assert.equal(JSON.parse(await readFile(f.uiPath, 'utf8')).themeFamily, undefined);
+    await f.open(); await f.key(down(1)); await f.key('\x1b[C'); await f.key('\x13');
+    assert.deepEqual({...palette}, moon);
+    await f.open('/theme'); await f.key(down(1)); await f.key('\r');
+    await waitFor(() => f.app.surfaces.getSnapshot(), value => value === null, {timeoutMs: 5000, label: 'saving morning'});
+    for (const expected of [classic, morning]) {
+      await f.open(); await f.key(down(1)); await f.key('\r'); await f.key('\x13');
+      assert.deepEqual({...palette}, expected);
+    }
+    const saved = JSON.parse(await readFile(f.uiPath, 'utf8'));
+    assert.equal(saved.theme, 'tokyo-night'); assert.equal(saved.themeFamily, 'retro-modern');
+  } finally {await f.close();}
+});
 
 test('/settings and its legacy alias open the data-driven page, the old two-tab page is gone', async () => {
   const f = await fixture();
@@ -63,7 +114,7 @@ test('/settings and its legacy alias open the data-driven page, the old two-tab 
     for (const command of ['/settings', '/animations']) {
       await f.open(command);
       const surface = f.app.surfaces.getSnapshot(); assert.equal(surface?.kind, 'settings');
-      assert.ok(surface?.kind === 'settings' && surface.items.length === 25 && surface.pages.map(page => page.id).join() === 'theme,providers,statusbar,permissions,models,shortcuts');
+      assert.ok(surface?.kind === 'settings' && surface.items.length === 26 && surface.pages.map(page => page.id).join() === 'theme,providers,statusbar,permissions,models,shortcuts');
       assert.deepEqual(surface.items.filter(item => item.key.startsWith('theater'))
         .map(({key, group, value, options}) => [key, group, value, options]), [
         ['theater', 'appearance', 'always', ['auto', 'always', 'off']], ['theaterGraphics', 'appearance', 'auto', ['auto', 'sixel', 'halfblock']],
@@ -77,18 +128,18 @@ test('/settings and its legacy alias open the data-driven page, the old two-tab 
   } finally {await f.close();}
 });
 
-test('Default mode and Your name save through the same stores as /permissions and /name, with a success receipt', async () => {
+test('Permission mode and Your name save through the same stores as /permissions and /name, with a success receipt', async () => {
   const f = await fixture();
   try {
     await f.open();
     const surface = f.app.surfaces.getSnapshot();
     assert.ok(surface?.kind === 'settings');
     const entries = settingsEntries(surface.items, surface.pages, '');
-    const modeRow = entries.findIndex(entry => entry.label === 'Default mode');
+    const modeRow = entries.findIndex(entry => entry.label === 'Permission mode');
     const nameRow = entries.findIndex(entry => entry.label === 'Your name');
     assert.ok(modeRow > nameRow && nameRow >= 0);
-    await f.key(down(modeRow)); assert.match(f.text(), /❯ Default mode/);
-    await f.key('\x1b[C'); assert.match(f.text(), /‹ auto ›/); assert.equal(f.app.permissions.mode, 'default', 'a draft changes nothing until saved');
+    await f.key(down(modeRow)); assert.match(f.text(), /❯ Permission mode/);
+    await f.key('\x1b[C'); assert.match(f.text(), /‹ auto: rarely asks ›/); assert.equal(f.app.permissions.mode, 'default', 'a draft changes nothing until saved');
     await f.key('\x1b[A'.repeat(modeRow - nameRow)); assert.match(f.text(), /❯ Your name/);
     await f.key('\r'); await f.key('Ada'); await f.key('\r'); assert.match(f.text(), /Settings · 2 unsaved/);
     await f.key('\x13');
@@ -98,7 +149,7 @@ test('Default mode and Your name save through the same stores as /permissions an
     assert.equal(JSON.parse(await readFile(join(f.root, '.logox', 'user-profile.json'), 'utf8')).name, 'Ada');
     const receipts = f.app.store.getSnapshot().messages.filter(message => message.systemPresentation === 'status' && message.text === 'Settings saved');
     assert.equal(receipts.length, 1);
-    await f.open(); await f.key(down(modeRow)); assert.match(f.text(), /❯ Default mode +‹ auto › •/, 'reopening reads the saved mode');
+    await f.open(); await f.key(down(modeRow)); assert.match(f.text(), /❯ Permission mode +‹ auto: rarely asks › •/, 'reopening reads the saved mode');
     assert.equal(f.calls, 0);
   } finally {await f.close();}
 });
@@ -151,7 +202,7 @@ test('Theme Back restores the preview and leaves parent drafts intact', async ()
   try {
     const original = {...palette};
     await f.open();
-    await f.key(down(2)); await f.key(' '); await f.key('\x1b[H'); await f.key('\r');
+    await f.key(down(3)); await f.key(' '); await f.key('\x1b[H'); await f.key('\r');
     await f.key(down(1));
     await f.key('\x1b[D');
     assert.match(f.text(), /Theme · previewing /);
@@ -221,7 +272,7 @@ test('a failed save keeps the page, the drafts and shows the error; fixing the c
   try {
     await writeFile(join(f.root, 'blocker'), 'x');
     await f.open();
-    await f.key(down(1) + '\x1b[C');
+    await f.key(down(2) + '\x1b[C');
     await act(async () => {await import('node:fs/promises').then(fs => fs.mkdir(join(f.root, '.logox'), {recursive: true}));});
     await writeFile(f.uiPath, '{broken');
     await f.key('\x13');
@@ -238,11 +289,11 @@ test('a failed save keeps the page, the drafts and shows the error; fixing the c
 
 test('Start page: the welcome splash shows by default and plain text replaces it when turned off', async () => {
   const on = await fixture();
-  try {assert.match(on.text(), /A terminal coding ensemble/); assert.match(on.text(), /Session /);} finally {await on.close();}
+  try {assert.match(on.text(), /A persistent workspace for LLMs/); assert.match(on.text(), /Session /);} finally {await on.close();}
   const off = await fixture(100, 30, {startPage: false});
   try {
     const welcome = off.lines().slice(0, 15).join('\n');
-    assert.doesNotMatch(welcome, /A terminal coding ensemble/);
+    assert.doesNotMatch(welcome, /A persistent workspace for LLMs/);
     assert.doesNotMatch(welcome, /[█▀▄]{4}/);
     assert.match(off.text(), /Session /, 'the welcome text is still there');
   } finally {await off.close();}

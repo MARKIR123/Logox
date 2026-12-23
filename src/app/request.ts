@@ -52,6 +52,7 @@ import type {SessionState} from './state.js';
 
 export interface RequestAssemblyDeps {
   session: string; cwd: string; stateDir: string; config: Config; state: SessionState;
+  terminalTools: import('../extensions/terminal-tools.js').TerminalTools;
   store: RuntimeStore; journal: Journal; deliveries: DeliveryQueue; tools: Tools; toolRegistry: ToolRegistry;
   registry: ProviderRegistry; modelPool: ModelPool; actors: ActorCatalog; actorServices: ActorServices;
   taskModels: TaskModels; contexts: ContextManager; permissions: PermissionEngine; extensions: ProjectExtensions;
@@ -207,7 +208,9 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     const unavailableTools = [...assembly.unavailableTools ?? []];
     if (!deps.terminalReload) unavailableTools.push('Reload');
     if (!await webSearchAvailable(context)) unavailableTools.push('WebSearch');
-    const base = await agentRequestBase(cwd, context.ownerId, mcpRegistrations(extensions.mcp),
+    const extra = [...mcpRegistrations(extensions.mcp)];
+    if (isDirector(context.ownerId) && !context.via) extra.push(...deps.terminalTools.registrations());
+    const base = await agentRequestBase(cwd, context.ownerId, extra,
       resources, {prompt: role.prompt, execution: role.execution, collaboration: role.collaboration,
         compression: role.compression, visibility: policy}, true, undefined, undefined, toolRegistry,
       {...assembly, history, unavailableTools}, memory);
@@ -240,7 +243,10 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
         const {command, skill, template} = method;
         let body = template;
         if (skill) {
-          const result = await readSkill(skill, (path, revision, loaded) => tools.onSkillRead?.(path, context, revision, loaded), false, skill.revision);
+          const result = await readSkill(skill, (path, revision, loaded, pkg) => {
+            tools.onSkillRead?.(path, context, revision, loaded);
+            return tools.history.skill(loaded, pkg);
+          }, false, skill.revision);
           if (result.isError) throw new Error(result.text);
           body = result.text;
         }

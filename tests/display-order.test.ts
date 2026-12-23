@@ -152,11 +152,11 @@ test('inside a card a peer block breaks out to the header column with its own ra
   f.store.message('s', 'techne', 'user', '[Message from kalon · Anchor group]\nKalon here, art is ready.', {activityId: 'ta', inputKind: 'collaboration', source: 'kalon'});
   f.call('Shell', {command: 'echo done'});
   const rows = f.view('logox', {ta: true}), lines = texts(rows);
-  const header = lines.findIndex(text => text.startsWith('⊞ Techne ·')), peer = lines.findIndex(text => text.startsWith('✧ Kalon'));
+  const header = lines.findIndex(text => text.startsWith('⬡ Techne ·')), peer = lines.findIndex(text => text.startsWith('✧ Kalon'));
   assert.ok(peer > header, lines.join('\n'));
   assert.ok(lines[peer + 1]!.startsWith('│ Kalon here'), 'the body hangs under the peer header in the same column\n' + lines.join('\n'));
   assert.equal(lines[peer + 2]!.trim(), '', 'a blank row sets the two speakers apart');
-  assert.equal(lines[peer + 3]!.trim(), '⊞ Techne', 'the actor resumes with its own header at the same level');
+  assert.equal(lines[peer + 3]!.trim(), '⬡ Techne', 'the actor resumes with its own header at the same level');
   assert.ok(lines[peer + 4]!.startsWith('│ ▮ Shell'), lines.join('\n'));
   // The peer's rail is the sender's colour, not the actor's.
   const rail = (row: SceneRow) => row.segments?.find(segment => segment.text === '│ ')?.color;
@@ -177,7 +177,7 @@ test('the person\'s steered words break out the same way', () => {
   assert.ok(at > 0, lines.join('\n'));
   assert.ok(lines[at + 1]!.startsWith('│ Also cover the tests.'), 'the person\'s words always show whole');
   assert.equal(lines[at + 2]!.trim(), '', 'a blank row sets the two speakers apart');
-  assert.equal(lines[at + 3]!.trim(), '⊞ Techne');
+  assert.equal(lines[at + 3]!.trim(), '⬡ Techne');
 });
 
 // 4. corner rows in time order
@@ -200,23 +200,24 @@ test('an open ended card carries its result in the header; none at the bottom', 
   f.call('Read', {file_path: 'a.ts'});
   f.end('completed');
   const open = texts(f.view('logox', {ta: true}));
-  assert.ok(/^⊞ Techne · Pelican ▾\s+1 tool use · 12s$/.test(open.find(text => text.startsWith('⊞ Techne'))!), open.join('\n'));
+  assert.ok(/^⬡ Techne · Pelican ▾\s+1 tool use · 12s$/.test(open.find(text => text.startsWith('⬡ Techne'))!), open.join('\n'));
   assert.ok(!open.some(text => text.includes('⎿ Done')));
   const folded = texts(f.view('logox'));
   assert.ok(folded.some(text => text.includes('⎿ Done · 1 tool use · 12s')) && !/Completed/.test(folded.join('\n')));
 });
 
-test('an open failed card: `Failed` in the header, the reason corner closes the card where its rail ends, still expandable', () => {
+test('an open failed card: `Failed` in the header, the reason corner closes the card, indented as when folded, still expandable', () => {
   const f = fixture();
   f.call('Read', {file_path: 'a.ts'});
   f.end('failed', 'Failure reason: provider quota exhausted\nsecond line of detail');
   const rows = f.view('logox', {ta: true}), lines = texts(rows);
-  assert.ok(/Pelican ▾\s+Failed$/.test(lines.find(text => text.startsWith('⊞ Techne'))!), lines.join('\n'));
-  const head = lines.findIndex(text => text.startsWith('⊞ Techne'));
+  assert.ok(/Pelican ▾\s+Failed$/.test(lines.find(text => text.startsWith('⬡ Techne'))!), lines.join('\n'));
+  const head = lines.findIndex(text => text.startsWith('⬡ Techne'));
   const corner = lines.findIndex(text => text.includes('⎿ Failed · provider quota exhausted'));
   assert.ok(corner > lines.findIndex(text => text.includes('Read')), 'the corner comes after the body\n' + lines.join('\n'));
   assert.ok(lines.slice(head + 1, corner).every(text => text.startsWith('│')), 'the rail runs unbroken from the header to the corner\n' + lines.join('\n'));
   assert.equal(lines.filter(text => text.includes('⎿ Failed')).length, 1, 'drawn once');
+  assert.equal(lines[corner]!.indexOf('⎿'), texts(f.view('logox')).find(text => text.includes('⎿ Failed'))!.indexOf('⎿'), 'the corner does not move when the card opens');
   const open = texts(f.view('logox', {ta: true, [faultFoldId(resultId('ta'))]: true}));
   assert.ok(open.some(text => text.includes('second line of detail')), open.join('\n'));
   const color = rows[head]!.segments!.find(segment => segment.text.includes('Failed'))?.color;

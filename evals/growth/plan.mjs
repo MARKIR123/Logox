@@ -6,6 +6,7 @@ import {evalRoot} from '../../dist/src/store/eval-reports.js';
 import {effortSchema} from '../../dist/src/config/model-preferences.js';
 import {graderHash, hash, loadSuite} from './suite.mjs';
 import {snapshot} from './session.mjs';
+import {editionSnapshot} from './edition.mjs';
 import {providerEndpoint, examEnvironment} from './transport.mjs';
 import {findBaseline} from './evidence.mjs';
 
@@ -48,11 +49,13 @@ export async function plan(options) {
   const root = resolve(options.out ?? evalRoot()), tier = options.tier ?? 'full';
   const tasks = await loadSuite(options.tasks,tier);
   const fingerprint = await conditions(options,tasks);
-  const personal = await snapshot(options);
+  const pinned = options.edition !== undefined || options.workspace !== undefined;
+  const personal = await (pinned ? editionSnapshot(options) : snapshot(options));
   const paired = Boolean(options.paired || personal.files.size);
   const baseline = paired && (tier === 'quick' || options.reuseFresh) ? await findBaseline(root,fingerprint,tasks) : undefined;
   const estimate = {
     tasks:tasks.map(t => t.id), freshMode:baseline ? 'reused' : 'paired',
+    ...(pinned ? {edition:personal.importedAssets[0]} : {}),
     ...(baseline ? {reusedFreshRunId:baseline.runId} : {}),
     note:baseline ? 'Verified fresh baseline. Only personal will run.' :
       paired ? 'Both fresh and personal will run.' : 'Only fresh will run.',

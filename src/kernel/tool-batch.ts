@@ -5,6 +5,7 @@ import type {ModelMessage, ModelRequest, ModelTurn, Provider, ToolCall} from '..
 import {modelKey} from '../context/cost.js';
 import type {AutomaContextSignal, Step} from '../runtime/contracts.js';
 import {estimateRequest} from '../context/budget.js';
+import {toolRevision} from '../tools/tool-editions.js';
 import {validateToolCall, formatToolValidationError, canonicalToolName, type ToolResult} from '../tools/tools.js';
 import {extractDiscoveredToolNames, resolveToolLoad} from '../tools/discovery.js';
 import {loadToolsSchema} from '../tools/protocol/LoadToolsTool/LoadToolsTool.js';
@@ -198,7 +199,8 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
   let requestTokens = turn.usage?.input || undefined;
   run.repeat.beginReply();
   const toolIds = new Map(calls.map(call => [call.id, steps.tool(call,
-    instruction.pool?.find(item => item.definition.name === (canonicalToolName(call.name) ?? call.name))?.metadata.terminalVisibility)]));
+    instruction.pool?.find(item => item.definition.name === (canonicalToolName(call.name) ?? call.name))?.metadata.terminalVisibility,
+    neverRan(call) ? undefined : options.previewExtra?.(call))]));
   try {
     const execute = async (call: ToolCall): Promise<ToolResult> => {
       const context = run.context;
@@ -343,10 +345,12 @@ export async function runToolBatch(run: AgentRun, batch: ToolBatch): Promise<Too
             ...(unexecuted ? {unexecuted: true as const} : {}),
           };
           // Live cards still have the original result; replay uses the stored projection.
-          const facts = result.facts;
+          const facts = step.facts;
           const replay = readRef && read?.kind === 'text' ? {...facts, read: {...read, reused: true as const}}
             : output.file ? indexedFacts(facts) : inline?.facts;
-          await run.persist(toolMessage, signal || replay || result.programRuns ? {...step,
+          const revision = !unexecuted && toolRevision(call.name);
+          await run.persist(toolMessage, signal || replay || result.programRuns || revision ? {...step,
+            ...(revision ? {toolRevision: revision} : {}),
             ...(replay ? {facts: replay} : {}), ...(result.programRuns ? {programRuns: result.programRuns} : {}),
             ...(signal ? {automaContextSignal: signal} : {})} : step);
           const fingerprint = !unexecuted && !schemaErrors.size ? toolProgressFingerprint(call, result) : undefined;

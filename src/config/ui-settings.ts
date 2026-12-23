@@ -3,7 +3,8 @@ import {z} from 'zod';
 import {StateFile} from './model-preferences.js';
 import {relativeLuminance} from './theme-legibility.js';
 import {loadUserName, saveUserName, setUserLabel} from './user-profile.js';
-import {invalidateTheme} from './theme-palette.js';
+import {defaultTheme} from './theme-presets.js';
+import {activeThemeFamily, invalidateTheme, themeFamilies, type ThemeFamily} from './theme-palette.js';
 
 /** Presentation preferences that renderers read live; `/settings` edits them and `~/.logox/ui-preferences.json` keeps them. */
 export const toolTintChoices = ['none', 'subtle', 'standard'] as const;
@@ -24,7 +25,9 @@ const defaultTheaterShadow = 'light';
 
 export const uiPreferencesSchema = z.object({
   version: z.number().default(1),
-  theme: z.string().default('logox-dark'),
+  themeFamily: z.enum(themeFamilies).default('classic'),
+  theme: z.string().default(defaultTheme('classic')),
+  retroTheme: z.string().default(defaultTheme('retro-modern')),
   cursor: z.string().default('Block █'),
   toolTint: z.enum(toolTintChoices).default('standard'),
   themeBackgrounds: z.record(z.string(), z.boolean()).default({}),
@@ -37,6 +40,7 @@ export const uiPreferencesSchema = z.object({
   notify: z.enum(notifyChoices).default('off'),
   enterKey: z.enum(enterKeyChoices).default('send'),
   theater: z.enum(theaterChoices).default(defaultTheater),
+  theaterBeforeOff: z.enum(['auto', 'always']).optional(),
   theaterGraphics: z.enum(theaterGraphicsChoices).default('auto'),
   theaterSize: z.enum(theaterSizeChoices).default(defaultTheaterSize),
   theaterShadow: z.enum(theaterShadowChoices).default(defaultTheaterShadow),
@@ -47,10 +51,10 @@ export const uiPreferencesSchema = z.object({
   sidebarActive: z.string().optional(),
 });
 export type UiPreferencesData = z.infer<typeof uiPreferencesSchema>;
-/** The render-relevant part; theme and cursor are applied by the application. */
-export type UiSettings = Pick<UiPreferencesData, 'toolTint' | 'themeBackgrounds' | 'startPage' | 'emblem' | 'tagline' | 'thinkingDisplay' | 'diffLayout' | 'toolOutput' | 'notify' | 'enterKey' | 'theater' | 'theaterGraphics' | 'theaterSize' | 'theaterShadow'>;
+/** The render-relevant part; the hardware cursor and theme are applied by the application. */
+export type UiSettings = Pick<UiPreferencesData, 'cursor' | 'toolTint' | 'themeBackgrounds' | 'startPage' | 'emblem' | 'tagline' | 'thinkingDisplay' | 'diffLayout' | 'toolOutput' | 'notify' | 'enterKey' | 'theater' | 'theaterGraphics' | 'theaterSize' | 'theaterShadow'>;
 export const defaultUiSettings: Readonly<UiSettings> = Object.freeze({
-  toolTint: 'standard', themeBackgrounds: Object.freeze({}), startPage: true, emblem: 'auto', tagline: 'fixed', thinkingDisplay: 'folded', diffLayout: 'auto', toolOutput: 'concise', notify: 'off', enterKey: 'send',
+  cursor: 'Block █', toolTint: 'standard', themeBackgrounds: Object.freeze({}), startPage: true, emblem: 'auto', tagline: 'fixed', thinkingDisplay: 'folded', diffLayout: 'auto', toolOutput: 'concise', notify: 'off', enterKey: 'send',
   theater: defaultTheater, theaterGraphics: 'auto', theaterSize: defaultTheaterSize, theaterShadow: defaultTheaterShadow,
 });
 
@@ -81,10 +85,15 @@ export function applyUiSettings(next: Partial<UiSettings>): void {
 export function themeBackgroundDefault(bgHex: string): boolean {
   return relativeLuminance(bgHex) > 0.5;
 }
+/** User filenames cannot contain a slash. Preserve existing Classic keys verbatim. */
+export function themeBackgroundKey(name: string, family: ThemeFamily): string {
+  return family === 'classic' ? name : family + '/' + name;
+}
 /** Whether background fill is enabled for `name`, checking per-theme overrides before falling back to luminance. */
-export function themeBackgroundEnabled(name: string | undefined, bgHex: string, overrides: Readonly<Record<string, boolean>> = uiSettings().themeBackgrounds): boolean {
-  if (name !== undefined && Object.hasOwn(overrides, name)) return overrides[name]!;
-  return themeBackgroundDefault(bgHex);
+export function themeBackgroundEnabled(name: string | undefined, bgHex: string, overrides: Readonly<Record<string, boolean>> = uiSettings().themeBackgrounds, family = activeThemeFamily()): boolean {
+  const key = name === undefined ? undefined : themeBackgroundKey(name, family);
+  if (key !== undefined && Object.hasOwn(overrides, key)) return overrides[key]!;
+  return family !== 'classic' || themeBackgroundDefault(bgHex);
 }
 /** Fraction of the stock expanded-card tint each choice keeps. */
 export const toolTintScale: Readonly<Record<UiSettings['toolTint'], number>> = {none: 0, subtle: 0.5, standard: 1};
@@ -115,6 +124,10 @@ export class UiPreferences {
   get(): Readonly<UiPreferencesData> {return this.data;}
   /** True when a preference file was read (or written); false means everything is still the default. */
   get saved(): boolean {return this.existed;}
+  /** Toggle the latest saved choice, even after a restart or another terminal's change. */
+  toggleTheater(): Promise<void> {
+    return this.update(current => ({theater: current.theater === 'off' ? current.theaterBeforeOff ?? defaultTheater : 'off'}));
+  }
   /** Reads the saved file; a missing file keeps the defaults and applies them. */
   async load(): Promise<Readonly<UiPreferencesData>> {
     this.publishName(await loadUserName(this.homeDir));
@@ -123,17 +136,23 @@ export class UiPreferences {
     this.apply();
     return this.data;
   }
-  async save(patch: Partial<UiPreferencesData>): Promise<void> {
+  save(patch: Partial<UiPreferencesData>): Promise<void> {
+    return this.update(() => patch);
+  }
+  private async update(change: (current: UiPreferencesData) => Partial<UiPreferencesData>): Promise<void> {
     let next!: UiPreferencesData;
-    await this.file.update(current => {
-      next = uiPreferencesSchema.parse({...(current ?? this.data), ...patch});
+    await this.file.update(saved => {
+      const current = saved ?? this.data, patch = change(current);
+      next = uiPreferencesSchema.parse({...current, ...patch});
+      if (next.theater !== 'off') delete next.theaterBeforeOff;
+      else if (current.theater !== 'off') next.theaterBeforeOff = current.theater;
       return next;
     });
     this.data = next; this.existed = true;
     this.apply();
   }
   private apply(): void {
-    const {toolTint, themeBackgrounds, startPage, emblem, tagline, thinkingDisplay, diffLayout, toolOutput, notify, enterKey, theater, theaterGraphics, theaterSize, theaterShadow} = this.data;
-    applyUiSettings({toolTint, themeBackgrounds, startPage, emblem, tagline, thinkingDisplay, diffLayout, toolOutput, notify, enterKey, theater, theaterGraphics, theaterSize, theaterShadow});
+    const {cursor, toolTint, themeBackgrounds, startPage, emblem, tagline, thinkingDisplay, diffLayout, toolOutput, notify, enterKey, theater, theaterGraphics, theaterSize, theaterShadow} = this.data;
+    applyUiSettings({cursor, toolTint, themeBackgrounds, startPage, emblem, tagline, thinkingDisplay, diffLayout, toolOutput, notify, enterKey, theater, theaterGraphics, theaterSize, theaterShadow});
   }
 }

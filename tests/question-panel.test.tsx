@@ -69,8 +69,15 @@ test('original interactive demo applies grouped spacing to every question and ke
     assert.doesNotMatch(screen(), /left\b/, 'No remaining-question count is shown');
     await key('\r'); grouped('Notes', 3, []);
     await key('preserve drafts'); await key('\x1b[H'); await key('\x1b[D');
+    assert.match(screen(), /My view: preserve drafts/, 'The caret stops at the start of the answer text');
+    assert.match(screen(), /Anything else we should preserve\?/, '← while editing never changes question');
+    await key('\x1b[A'); // ↑ on the first row reaches the question bar the page draws
+    assert.match(screen(), / ← ☒ Approach {3}☒ Checks {3}❯ ☐ Notes {3}✔ Submit →/, 'The focused bar marks its active tab');
+    await key('\x1b[D'); // ← changes question only while the bar has the keyboard
     assert.match(screen(), /\[■\] UI tests/); assert.match(screen(), /\[■\] Keyboard and mouse/);
-    await key('\x1b[C'); assert.match(screen(), /My view: preserve drafts/);
+    assert.doesNotMatch(screen(), /My view: preserve drafts/, 'The other question owns the page');
+    await key('\x1b[A'); await key('\x1b[C');
+    assert.match(screen(), /My view: preserve drafts/, '→ returns to the question with its draft kept');
     await key('\r'); // the last answer opens the review page under the tab bar
     assert.match(screen(), /☒ Approach {3}☒ Checks {3}☒ Notes {3}✔ Submit/); assert.match(screen(), /→ preserve drafts/); assert.match(screen(), /❯ Submit/);
     await key('\r'); assert.ok(output.lines.some(line => line === 'Keep this chat draft'));

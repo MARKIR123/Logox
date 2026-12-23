@@ -7,6 +7,7 @@ import {App, type AppProps} from '../src/tui/app.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {TerminalScreen} from './terminal-screen.js';
+import {activeTheme, activeThemeFamily, setActiveTheme} from '../src/config/theme-palette.js';
 import type {SubmitDelivery} from '../src/application.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
@@ -168,6 +169,33 @@ const rowOf = (f: Awaited<ReturnType<typeof fixture>>, needle: string) => f.outp
 const click = async (f: Awaited<ReturnType<typeof fixture>>, x: number, y: number) => {
   await f.key('\x1b[<0;' + (x + 1) + ';' + (y + 1) + 'M'); await f.key('\x1b[<0;' + (x + 1) + ';' + (y + 1) + 'm');
 };
+
+test('the floating menu covers queued actions up to the composer and releases them on Escape', async () => {
+  const family = activeThemeFamily(), name = activeTheme(), store = new RuntimeStore(), sent: string[] = [];
+  addDirector(store, 'run');
+  const id = addPending(store, 'Waiting here');
+  setActiveTheme('morning', 'retro-modern');
+  const f = await fixture({store, onSendPending: key => {sent.push(key);}});
+  try {
+    const y = rowOf(f, 'Waiting here'), line = f.output.lines[y]!;
+    const x = line.indexOf('Send now');
+    assert.ok(x >= 0);
+    await f.key('/');
+    const choice = f.output.lines[y]!.match(/\/\w+/)?.[0];
+    assert.ok(choice, 'last choice touches the composer edge');
+    await click(f, x, y);
+    assert.deepEqual(sent, []);
+    const selected = () => f.output.lines.find(row => /^❯.\/\w/.test(row))?.match(/\/\w+/)?.[0];
+    assert.equal(selected(), choice);
+    await f.key(`\x1b[<64;${x + 1};${y + 1}M`);
+    assert.ok(selected() && selected() !== choice, 'wheel moves the menu selection');
+    await act(async () => {f.input.write('\x1b'); await new Promise(resolve => setTimeout(resolve, 40));});
+    await f.flush();
+    assert.equal(f.output.lines[y], line);
+    await click(f, x, y);
+    assert.deepEqual(sent, [id]);
+  } finally {await f.close(); setActiveTheme(name, family);}
+});
 
 test('pending messages sit directly above the composer with Queued · Send now controls and stay out of the timeline', {timeout: 10000}, async () => {
   const store = new RuntimeStore(); addDirector(store, 'run');

@@ -72,8 +72,10 @@ export type SessionHit = {region: Region} & (
 );
 
 export function sessionLayout({panes, top, height, padding, scope, list, index, current, accent, pointer,
-  rightLevel, searchLabel, showSearch, empty, canPin, browser, workspaceIndex = 0, addLabel, columns, rename}: {
+  rightLevel, searchLabel, showSearch, empty, canPin, browser, workspaceIndex = 0, addLabel, columns, rename, stripFocused}: {
   showSearch?: boolean;
+  /** The scope strip owns the arrows: its active scope is underlined, with no shift of the hit regions. */
+  stripFocused?: boolean | undefined;
   rename?: {id: string; draft: Draft; workspace?: boolean} | undefined;
   browser?: WorkspaceBrowser | undefined; workspaceIndex?: number; addLabel?: string | undefined; columns?: number;
   panes: ReturnType<typeof planSplitPane>; top: number; height: number; padding: number; scope: Scope;
@@ -162,10 +164,11 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
   const strip = Number(split);
   if (browser && !floor) {
     const labels = scopes.map(name => name + ' ' + counts[name]);
+    const focus = {...(stripFocused ? {underline: true} : {})};
     if (compact || displayWidth(labels.join(' | ')) > x1 - x0) {
       const text = scope + '▾ ' + counts[scope];
       const hover = hit({kind: 'cycle', region: span(strip, x0, x0 + displayWidth(text))});
-      paint(strip, [{text, color: accent, bold: hover}]);
+      paint(strip, [{text, color: accent, bold: hover, ...focus}]);
     } else {
       let x = x0;
       const parts: Seg[] = [];
@@ -173,7 +176,8 @@ export function sessionLayout({panes, top, height, padding, scope, list, index, 
         if (i) {parts.push({text: ' | ', color: palette.line}); x += 3;}
         const text = labels[i]!, end = x + displayWidth(text);
         const hover = hit({kind: 'scope', scope: name, region: span(strip, x, end)});
-        parts.push({text, color: hover || name === scope ? accent : palette.muted, bold: hover || name === scope});
+        parts.push({text, color: hover || name === scope ? accent : palette.muted, bold: hover || name === scope,
+          ...(name === scope ? focus : {})});
         x = end;
       });
       paint(strip, parts);

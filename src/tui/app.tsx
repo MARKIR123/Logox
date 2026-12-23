@@ -1,7 +1,7 @@
 import {isRunnable, isUnfinished, isWorking} from '../runtime/activity-status.js';
 import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
-import {useCallback, useContext, useEffect, useInsertionEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
-import {Box, Text, useApp, useCursor, usePaste, useStdin, useStdout, useWindowSize, type DOMElement} from 'ink';
+import {useCallback, useContext, useEffect, useInsertionEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
+import {Box, Text, useApp, usePaste, useStdin, useStdout, useWindowSize, type DOMElement} from 'ink';
 import {TerminalPlaneContext} from './terminal/terminal.js';
 import {RuntimeStore} from '../runtime/store.js';
 import {emptyCommandContext, type CommandContext} from '../commands.js';
@@ -10,19 +10,20 @@ import type {CommandSurfaces} from '../commands/surfaces.js';
 import {RenameSession} from './panels/rename-session.js';
 import {Picker} from './panels/picker.js';
 import {presentSessionOpening, presentWorkspaceBrowser, SessionPicker} from './panels/session-picker.js';
-import {COMPOSER_EXPAND_LABEL, COMPOSER_EXPAND_PADDING} from './input/fullscreen-editor.js';
+import {dockShell, startShell} from './input/dock-shell.js';
+import {dockBudget, placeComposer} from './input/dock.js';
 import type {LoginFlow} from '../providers/login.js';
 import type {StageStatus} from '../runtime/stage-status.js';
 import type {SubmitDelivery} from '../application.js';
 import type {StatusbarId, StatusbarPreferences} from '../config/statusbar-preferences.js';
-import {statusbarLayout, type WidgetRegion} from './status/statusbar.js';
-import {useFooterClock} from './status/use-footer-clock.js';
-import {calculatePillsWidth} from './status/actor-pills.js';
+import {useFooterFacts} from './status/footer-facts.js';
+import {useFooterLayout} from './status/footer-shell.js';
 import {MouseHost, type MouseSubscriber, type SgrMouseEvent} from './terminal/mouse.js';
 import {EmbeddedLogin, LoginDialog} from './login/login.js';
 import {useContentHeight} from './terminal/metrics.js';
-import {inboxStatus, pendingEntries, pendingHitAt, pendingLayout, reportSummary, type PendingControl} from './input/pending-list.js';
+import {inboxStatus, pendingEntries, pendingHitAt, pendingLayout, reportStats, type PendingControl} from './input/pending-list.js';
 import type {MailboxSource} from '../runtime/mailbox.js';
+import {menuLayer, useFloatingMenu} from './commands/floating-menu.js';
 import {CommandMenu, commandMenuLayout} from './commands/command-menu.js';
 import type {PortfolioActivities} from '../demo/portfolio.js';
 import {RowDocument, type RowSource} from './timeline/row-document.js';
@@ -40,12 +41,14 @@ import {actorStyleResolver, ownerColor, type ActorStyle, type ActorStyles} from 
 import {uiSettings, uiSettingsRevision} from '../config/ui-settings.js';
 import {palette} from './appearance/theme.js';
 import {canvasBg, windowAccent} from './appearance/colors.js';
-import {clipLine, displayWidth as stringWidth, safeText} from './terminal/text.js';
-import {draftSelection, emptyDraft, inputViewport, insert, layoutInput, selectedText, type Draft} from './input/editor.js';
+import {Caret} from './terminal/caret.js';
+import {clipLine, safeText} from './terminal/text.js';
+import {emptyDraft, inputViewport, insert, layoutInput, selectedText, type Draft} from './input/editor.js';
 import type {SceneRow, SceneSegment} from './timeline/scene.js';
 import {activityLookupId, demoActorFoldId} from './timeline/fold-id.js';
 import {timelineRows, viewport, type Anchor, type Row} from './timeline/viewport.js';
-import {JUMP_ID, overlayView, rulePill, timelineView} from './timeline/timeline-overlay.js';
+import {JUMP_ID, overlayView, timelineView, type RulePill} from './timeline/timeline-overlay.js';
+import type {PlanePane} from './terminal/plane-backdrop.js';
 import {copyToClipboard, pasteClipboard, pastedImagePath, clipboardInsertion} from './terminal/clipboard.js';
 import {pastedImageDir} from '../kernel/scratchpad.js';
 import {selectionRange, selectionInViewport, type ContentSelection} from './timeline/selection.js';
@@ -53,34 +56,33 @@ import {getInteractionUI} from '../tools/ui-registry.js';
 import {subscribeTheme, themeRevision} from '../config/theme-palette.js';
 import {deferImageDecodes, imageRevision, subscribeImages} from './terminal/image-source.js';
 import {userLabelRevision} from '../config/user-profile.js';
-import {useSplash} from './timeline/use-splash.js';
+import type {StartRecent} from './timeline/start-shell.js';
+import {editorShell} from './input/editor-shell.js';
+import {startChoice} from './timeline/start-shell.js';
+import {useSplash, useStartSurface} from './timeline/use-splash.js';
 import {initialResponse, interactionState, type ResponseDraft} from './interactions/response-draft.js';
 import {TimelinePane} from './timeline/timeline-pane.js';
 import {PendingRows, useInboxFlash} from './input/pending-rows.js';
-import {ComposerLines} from './input/composer-lines.js';
-import {ComposerRule, historyCounter, RecallLight, ruleInset} from './input/composer-fade.js';
+import {ruleInset} from './input/composer-fade.js';
 import {focusRegion} from './input/focus-regions.js';
-import {FooterBar} from './status/footer-bar.js';
 import {useComposerActions} from './input/composer-actions.js';
 import {useInputHistory} from './input/use-input-history.js';
 import {choiceSummaryText} from './interactions/choice-summary.js';
 import {useReading} from './timeline/use-reading.js';
 import {overlayPage} from './panels/overlay-page.js';
-import {footerKeyLabel, footerNoteSegments, statusLeftText} from './status/footer-model.js';
 import {screenHeights} from './input/screen-heights.js';
 import {onShellProcessExit} from '../tools/process.js';
 import {subscribeTerminalFocus, terminalFocus} from './terminal/focus.js';
 import {reassertInput, useTerminalInput, type TerminalPointerCapture} from './terminal/terminal-input.js';
 import {useNotices} from './status/use-notices.js';
-import {useActivePills, useShellJobs, type ShellJobsSource} from './status/use-active-pills.js';
-import {usePersistentNotices} from './status/use-persistent-notices.js';
+import type {ShellJobsSource} from './status/use-active-pills.js';
 import {runNoticeAction} from './input/notice-actions.js';
-import type {NoticeAction, NoticeBoard, PersistentNotice} from '../runtime/notices.js';
-import {createAnswerActions} from './interactions/answer-actions.js';
+import type {NoticeAction, NoticeBoard} from '../runtime/notices.js';
+import {createAnswerActions, moveApproval, selectAnswer} from './interactions/answer-actions.js';
+import {APPROVAL_SETTLE_MS} from './interactions/approval-view.js';
 import {createMouseHandler, locateActor} from './input/mouse-router.js';
 import {perf} from '../runtime/perf.js';
-import {useKeyboard} from './input/keyboard.js';
-import {echoesControl} from './input/echoes-control.js';
+import {useKeyboard, useQuestionNav} from './input/keyboard.js';
 import {useMessageActions, type MessageRewind} from './input/message-actions.js';
 import {useStudio} from './studio/use-studio.js';
 import {workroom} from './studio/workspace.js';
@@ -91,7 +93,8 @@ import {echoesHistory} from './panels/echoes-history.js';
 import type {EchoesEntry, EchoesQuote} from './panels/echoes-types.js';
 import {ownerStyle} from './appearance/actor-style.js';
 import type {Gesture, ShellContext} from './input/shell-context.js';
-import {QuestionDock, questionDockRows} from './interactions/question-dock.js';
+import {ApprovalDock, approvalDockLayout} from './interactions/approval-dock.js';
+import {QuestionDock, questionAccent, questionDockLayout, questionDockRows, questionPane} from './interactions/question-dock.js';
 import {useTeamSidebar} from './panels/use-team-sidebar.js';
 import {messageFrame} from '../runtime/message-frame.js';
 import {sameTeamInputs, TeamStream} from '../runtime/team-events.js';
@@ -100,7 +103,7 @@ import {FileChangeStream} from './panels/changes-model.js';
 import type {UsageEntry} from './panels/sidebar-pages.js';
 import type {PlanBoard} from '../store/plans.js';
 import {stageFacts} from './theater/facts.js';
-import {useTheater, type StageHover} from './theater/use-theater.js';
+import {useTheater, useTheaterMode, type StageHover} from './theater/use-theater.js';
 import type {StageFacts} from './theater/director.js';
 
 /** Keep only reading and editing state when the terminal parks a session. */
@@ -137,6 +140,8 @@ export interface AppProps {
   demoScene?: boolean;
   stage?: boolean;
   scenario?: PortfolioActivities;
+  startRecent?: readonly StartRecent[] | undefined;
+  openRecent?(id: string): Promise<void>;
   openWorkspaceBrowser?(): Promise<void>;
   openStudioUrl?(url: string): Promise<void>;
   studioSkills?(): readonly SkillResource[];
@@ -175,7 +180,7 @@ const noLoginSnapshot = () => null;
 const noMailboxRevision = () => 0;
 const noStageFacts: StageFacts = {roster: [], actors: {}, events: []};
 
-export function App({projectRoot, store, savedView, messageRewind, backgroundBusy, backgroundWaiting = 0, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusRevision, statusbar, shellJobs, registerInterrupt, sessionId, imageDir = pastedImageDir(projectRoot, sessionId), demoScene = false, stage = false, scenario, openWorkspaceBrowser, openStudioUrl, studioSkills, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onForceExit, onDraft}: AppProps) {
+export function App({projectRoot, store, savedView, messageRewind, backgroundBusy, backgroundWaiting = 0, plans, authentication, surfaces, notices: noticeBoard, getCommandContext, getActors, getStatus, statusRevision, statusbar, shellJobs, registerInterrupt, sessionId, imageDir = pastedImageDir(projectRoot, sessionId), demoScene = false, stage = false, scenario, startRecent, openRecent, openWorkspaceBrowser, openStudioUrl, studioSkills, onSubmit, onSendPending, onDiscardPending, mailbox, onCancel, onCancelTool, onClose, onForceExit, onDraft}: AppProps) {
   const plane = useContext(TerminalPlaneContext);
   setLivePlans(plans); // a Plan card in the timeline reads the plan as it stands now
   const directPlaneStream = Boolean(plane) && stage && !demoScene;
@@ -219,7 +224,6 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
   const {exit} = useApp();
   const {stdin} = useStdin();
   const {stdout} = useStdout();
-  const {setCursorPosition} = useCursor();
 
   const [sceneUi, setScene] = useState<DemoSceneUi>(() => savedView?.folds ? {...initialDemoSceneState, folds: savedView.folds} : initialDemoSceneState);
   const scene = useMemo(() => scenario ? projectPortfolioScene(sceneUi, snapshot, sessionId, scenario) : {...initialDemoSceneState, ...sceneUi}, [sceneUi, snapshot, sessionId, scenario]);
@@ -378,7 +382,7 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
   ), [snapshot.interactions, sessionId, currentView]);
   const request = pending.find(item => item.requestId === selectedRequestId) ?? pending[0];
   const inlineRequest = stage && request || demoScene && request && (request.activityId === scenario?.techne || request.activityId === scenario?.kalon);
-  const response = request ? responses[request.requestId] ?? initialResponse(request) : undefined;
+  const response = useMemo(() => request ? responses[request.requestId] ?? initialResponse(request) : undefined, [request, responses]);
   const activities = useMemo(() => snapshot.activities.filter(activity =>
     activity.sessionId === sessionId && activity.kind !== 'anamnesis' &&
     (isDirector(currentView) || activity.ownerId === currentView)
@@ -410,7 +414,7 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
     return teamSource.current;
   }, [snapshot]);
   const events = useMemo(() => teamStream.get({snapshot: teamSnapshot, sessionId}), [teamStream, teamSnapshot, sessionId]);
-  const planSidebar = useTeamSidebar({board: plans, surfaces, revision: structureRev, teamRevision: teamStream.computed, sessionId, delegations: () => teamStream.delegations,
+  const planSidebar = useTeamSidebar({overlayPlane: !!plane && stage, board: plans, surfaces, revision: structureRev, teamRevision: teamStream.computed, sessionId, delegations: () => teamStream.delegations,
     team: () => events, closes: () => closes.get(teamSnapshot.activities),
     changes: () => changes.get(frame), usage: () => usageEntries(getStatus, roles), columns, width, screenRows, roles, themeVersion, motion: layout?.motion ?? true, welcome: Boolean(welcome), focus, windowColor: windowAccent(currentView, ownerColor(currentView, roles)),
     setFocus, flash});
@@ -422,72 +426,59 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
   const dockQuestion = !loginState && !surface && !demoScene && request?.kind === 'question' &&
     (!stage || stageFoldOpen(snapshot, request.requestId, sceneUi.folds));
 
-  const stageControls = useMemo(() => ({
-    projectRoot,
-    stopping,
-    focusedStop: focus === 'stop' ? focusedStop : '',
-    hoveredStop,
-    focusedQuestionId: dockQuestion ? request.requestId : '',
-    activeShortcutsId: focus === 'question' && approvalExplicit && request?.kind === 'permission' ? request.requestId : '',
-  }), [projectRoot, stopping, focus, focusedStop, hoveredStop, dockQuestion, request, approvalExplicit]);
+  // Start at commit, not at arrival: a queued request can be hours old when it takes the keyboard.
+  const approvalReadyAt = useRef(Infinity);
+  const shownApprovalId = !loginState && !surface && !composerExpanded && request?.kind === 'permission' ? request.requestId : undefined;
+  const deferredSheet = shownApprovalId && sceneUi.folds[shownApprovalId] === false;
+  useLayoutEffect(() => {
+    approvalReadyAt.current = Date.now() + APPROVAL_SETTLE_MS;
+  }, [sessionId, currentView, shownApprovalId, deferredSheet]);
+  const {changeResponse, confirmScenePermission, confirmSceneStyle, actorNameOf, choosePermission, commitAnswer} = createAnswerActions({
+    store, roles, scenario, scene, request, response, approvalReadyAt, setResponses, setScene, setFocus, setEditingCustom, setDetailOffset, setNotice});
   const liveWindowTasks = useMemo(() => activities.filter(item => item.ownerId === currentView && isWorking(item.status)), [activities, currentView]);
   const selectedSteerTask = selectedActivityId ? activities.find(item => item.activityId === selectedActivityId)
     : liveWindowTasks.length === 1 ? liveWindowTasks[0] : undefined;
   const steerTarget = selectedSteerTask && isWorking(selectedSteerTask.status) ? selectedSteerTask : undefined;
   const own = !isDirector(currentView);
-  // The footer's shared one-second clock: it re-reads the status (cache refresh times and keep-alive state change without a store update) and
-  // redraws the cache countdown, and only runs while the cache widget has a countdown to show.
-  const [footerClock, setFooterClock] = useState(() => Date.now());
-  const cachedStageStatus = useMemo(() => {
-    if (!getStatus) return undefined;
-    return getStatus(currentView);
-  }, [getStatus, currentView, structureRev, themeVersion, footerClock, statusRevision]);
-  useFooterClock(Boolean(cachedStageStatus?.cache) && Boolean(layout?.modules.some(module => module.id === 'cache' && module.enabled)), setFooterClock);
-  // A live status is already laid out below at the actual width left by the pills.
-  const statusLeft = cachedStageStatus ? notice : statusLeftText({notice, cachedStageStatus, width, layout, demoScene, own, currentView, roles, request, scenario, pending, activities, scene});
-  const statusLeftColor = notice
-    ? windowAccent(currentView, ownerColor(currentView, roles))
-    : own
-      ? ownerColor(currentView, roles)
-      : palette.muted;
-  const footerKeys = footerKeyLabel({own, closing, width});
-  /** Row 1 is the status line; row 2 (notices, hover detail, key hints) needs a real status source and some height. */
-  const footerHeight = screenRows < 2 ? 0 : getStatus && screenRows >= 8 ? 2 : 1;
+  const {composer, inbox, tray, footer, menu, loginRows} = dockShell();
+  const footerInput = useFooterFacts({getStatus, currentView, structureRev, themeVersion, statusRevision, layout, snapshot, sessionId, shellJobs,
+    noticeBoard, backgroundWaiting, roles, demoScene, own, request, scenario, pending, activities, scene, notice, noticeTone, closing});
+  const footerFacts = footerInput.facts;
+  const footerHeight = footer.height(screenRows, footerFacts.hasStatus);
   const footerStatusY = screenRows - footerHeight;
-  const hairlineHeight = screenRows >= 4 ? 2 : 0;
   const freeAnswer = (!inlineRequest || stage) && focus === 'question' && request && response &&
     getInteractionUI(request)?.describe(interactionState(request, response)).editing;
   const questionPanel = dockQuestion && response ? request : undefined;
+  const questionFocused = focus === 'question';
+  const questionNav = useQuestionNav(questionPanel?.requestId, questionFocused);
   const activeDraft = editingCustom ? customDraft : draft;
   // The composer keeps its draft on screen while the plan sidebar has the keyboard (it just shows no caret).
   const editableComposer = focus === 'input' || focus === 'plan' || editingCustom;
   const windowColor = windowAccent(currentView, ownerColor(currentView, roles));
+  const questionColor = request ? questionAccent(request.ownerId, roles, windowColor) : windowColor;
   const promptGlyph = editingCustom ? 'Extra preference › ' : '❯ ';
   const historyPosition = editableComposer && !editingCustom ? historyFor(currentView).position(draft) : undefined;
-  const composerRule = windowColor, composerPrompt = windowColor;
-  const composerRulePaint = useRef(composerRule);
+  const composerRulePaint = useRef(windowColor);
   const readComposerRule = useCallback(() => composerRulePaint.current, []);
-  const promptWidth = stringWidth(promptGlyph);
-  const showExpandButton = !closing && !composerExpanded && editableComposer && !editingCustom && !loginState && !surface && width >= 6;
-  const expandButtonWidth = showExpandButton ? stringWidth(COMPOSER_EXPAND_LABEL) + COMPOSER_EXPAND_PADDING * 2 : 0;
-  const composerTextWidth = width - (showExpandButton ? expandButtonWidth + 1 : 0);
-  const inputColumns = Math.max(1, composerTextWidth - promptWidth - (showExpandButton || promptWidth > 0 ? 1 : 0));
-  const inputLayout = layoutInput(activeDraft, inputColumns);
-  const inputMaxHeight = Math.max(1, Math.min(5, screenRows - footerHeight - hairlineHeight - 1));
-  const inputHeight = editableComposer ? Math.min(inputMaxHeight, inputLayout.lines.length) : 1;
+  const canExpand = !closing && !composerExpanded && editableComposer && !editingCustom && !loginState && !surface;
+  const composerModel = {draft: activeDraft, editable: editableComposer, editingCustom, canExpand, history: historyPosition};
+  const composerLayout = useMemo(() => composer.layout(composerModel, width, screenRows - footerHeight),
+    [composer, activeDraft, editableComposer, editingCustom, canExpand, historyPosition?.current, historyPosition?.total, width, screenRows, footerHeight, themeVersion]);
+  const {inputLayout, inputColumns, inputHeight, promptWidth} = composerLayout;
+  const budget = dockBudget(composerLayout, screenRows, footerHeight);
+  const {pendingRoom, pendingCap, hairlineHeight} = budget;
   const pendingAll = useMemo(() => stage && !demoScene ? snapshot.pending.filter(item => item.sessionId === sessionId && (item.ownerId === currentView || item.windowId === currentView)) : [],
     [stage, demoScene, snapshot.pending, sessionId, currentView]);
   const mailboxHere = useMemo(() => stage && !demoScene && mailbox ? mailbox.items(currentView) : [], [stage, demoScene, mailbox, mailboxRevision, currentView]);
   const pendingEntriesAll = useMemo(() => pendingEntries(pendingAll, mailboxHere), [pendingAll, mailboxHere]);
   const inboxText = useMemo(() => mailboxHere.length ? inboxStatus({ownerId: currentView, items: mailboxHere, roles,
     activities: snapshot.activities.filter(activity => activity.sessionId === sessionId)}) : '', [mailboxHere, currentView, roles, snapshot.activities, sessionId]);
-  const inboxSummaries = useMemo(() => new Map(mailboxHere.map(item => [item.id, reportSummary(item, snapshot)] as const)), [mailboxHere, snapshot]);
-  const pendingRoom = Math.max(0, screenRows - inputHeight - hairlineHeight - footerHeight - 2);
+  const inboxSummaries = useMemo(() => new Map(mailboxHere.map(item => [item.id, reportStats(item, snapshot)] as const)), [mailboxHere, snapshot]);
   const pendingVisible = pendingEntriesAll.length > 0 && !closing && !loginState && !surface;
   /** Open rows grow the list over the timeline up to two thirds of the screen; it scrolls inside beyond that. */
   const pendingLaid = useMemo(() => pendingLayout({entries: pendingEntriesAll, width, currentView, roles, hover: pendingHover, windowColor, status: inboxText, summaries: inboxSummaries, open: openPending},
-    pendingRoom, Math.floor(screenRows * 2 / 3), pendingScroll, revealPending ?? undefined),
-  [pendingEntriesAll, width, currentView, roles, pendingHover, windowColor, inboxText, inboxSummaries, openPending, pendingRoom, screenRows, pendingScroll, revealPending, themeVersion]);
+    pendingRoom, pendingCap, pendingScroll, revealPending ?? undefined, inbox),
+  [pendingEntriesAll, width, currentView, roles, pendingHover, windowColor, inboxText, inboxSummaries, openPending, pendingRoom, pendingCap, pendingScroll, revealPending, themeVersion, inbox]);
   const pendingHeight = pendingVisible ? pendingLaid.height : 0;
   /** The newest lines sit nearest the composer; the wheel scrolls older ones into view. */
   const pendingView = pendingLaid.window;
@@ -498,20 +489,19 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
   const inputKey = currentView + ':' + (editingCustom ? 'custom' : freeAnswer ? request?.requestId : 'main');
   const inputView = inputViewport(inputLayout, inputHeight, inputStarts.current.get(inputKey) ?? 0);
   inputStarts.current.set(inputKey, inputView.start);
-  const inputSelection = draftSelection(activeDraft);
-  const pendingPermissions = pending.filter(item => item.kind === 'permission');
-  const approvalPosition = request?.kind === 'permission' && pendingPermissions.length > 1
+  const pendingPermissions = useMemo(() => pending.filter(item => item.kind === 'permission'), [pending]);
+  const approvalPosition = useMemo(() => request?.kind === 'permission' && pendingPermissions.length > 1
     ? {index: Math.max(0, pendingPermissions.findIndex(item => item.requestId === request.requestId)), total: pendingPermissions.length}
-    : undefined;
-  const choiceSummary = choiceSummaryText({demoScene, inlineRequest, request, response, scene, approvalPosition});
+    : undefined, [request, pendingPermissions]);
+  const choiceSummary = choiceSummaryText({demoScene, inlineRequest, request, response, scene, approvalPosition, width});
 
   const query = completionQuery(draft, currentView);
   const mayComplete = stage && !composerExpanded && !loginState && !surface && focus === 'input' && !editingCustom &&
     (draft.text.startsWith('/') || draft.text.includes('@')) && !/[\r\n]/.test(draft.text) && !(completion.query === query && completion.dismissed);
-  const suggestions = mayComplete ? commandSuggestions(draft, getCommandContext?.(currentView) ?? emptyCommandContext) : [];
+  const suggestions = useMemo(() => mayComplete ? commandSuggestions(draft, getCommandContext?.(currentView) ?? emptyCommandContext) : [],
+    [mayComplete, draft, currentView, getCommandContext, structureRev, roles, statusRevision, themeVersion]);
   const suggestionIndex = completion.query === query ? Math.min(completion.selected, Math.max(0, suggestions.length - 1)) : 0;
-  const {count: menuCount, height: menuHeight, showCounts: menuShowCounts} = commandMenuLayout(suggestions.length,
-    Math.max(0, screenRows - inputHeight - pendingHeight - hairlineHeight - footerHeight - (screenRows >= 8 ? 1 : 0)));
+  const {count: menuCount, height: inlineHeight, showCounts: menuShowCounts} = commandMenuLayout(suggestions.length, budget.menuRoom(pendingHeight));
   const moveSuggestion = (direction: number) => {
     if (!suggestions.length) return;
     setCompletion(previous => {
@@ -519,49 +509,74 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
       return {query, selected: (selected + direction + suggestions.length) % suggestions.length, dismissed: false};
     });
   };
-  const menuKeys = width < 45 ? 'Arrows select · Tab complete · Esc close' : 'Arrows select · Tab complete · Enter confirm · Esc close';
-  const renderedFooterKeys = menuHeight ? menuKeys : footerKeys;
-  const jobsSeen = useShellJobs(demoScene ? undefined : shellJobs);
-  const runningJobsRef = useRef(0); runningJobsRef.current = jobsSeen.running;
-  const {activePills} = useActivePills({snapshot, sessionId, roles, width, themeVersion, jobs: jobsSeen.pill});
-
-  const pillsWidth = calculatePillsWidth(activePills);
-  const footerStatus = cachedStageStatus;
-  const footerStatusWidth = Math.max(0, width - pillsWidth - (pillsWidth > 0 ? 1 : 0));
-  const noticeInline = Boolean(notice) && (!getStatus || footerHeight < 2);
-  // The same layout draws row 1 and answers hover and click hit tests.
-  const footerLayout = useMemo(() => footerStatus
-    ? statusbarLayout(footerStatus, footerStatusWidth, layout?.modules, layout ?? undefined, {hovered: hoveredWidget, now: footerClock})
-    : {parts: [], regions: [] as WidgetRegion[], width: 0},
-  [footerStatus, footerStatusWidth, layout, hoveredWidget, themeVersion, footerClock]);
-  const footerStatusParts = footerLayout.parts;
-  const footerStatusText = footerStatus && !noticeInline ? footerStatusParts.map(part => part.text).join('') : clipLine(statusLeft, footerStatusWidth);
-  const queuedHere = pendingAll.length;
-  const localNotices = usePersistentNotices({board: demoScene ? undefined : noticeBoard, snapshot, sessionId, roles});
-  const persistentList = useMemo<readonly PersistentNotice[]>(() => backgroundWaiting ? [{
-    id: 'background-sessions', kind: 'pending', at: 0, tone: 'warning',
-    parts: [{text: backgroundWaiting + (backgroundWaiting === 1 ? ' session needs input' : ' sessions need input') + ' · Ctrl+R', action: {kind: 'command', name: 'resume'}}],
-  }, ...localNotices] : localNotices, [backgroundWaiting, localNotices]);
+  const runningJobsRef = useRef(0); runningJobsRef.current = footerFacts.running;
 
   const activityRef = useRef<DOMElement>(null);
   const activityContentHeight = useContentHeight(activityRef);
   const detailRef = useRef<DOMElement>(null);
   const detailContentHeight = useContentHeight(detailRef);
-  const heights = {loginState, loginFolded, surface, screenRows, inputHeight, pendingHeight,
-    hairlineHeight, footerHeight, menuHeight, demoScene, stage, activity, activityContentHeight, expanded, questionPanel, request, inlineRequest,
+  const theaterMode = useTheaterMode();
+  const planOverlay = planSidebar.overlay && planSidebar.panelVisible && !surface;
+  // The sheet covers the scroll rail and Inbox, not the sidebar. Its bounds don't depend on history overflow.
+  const canFloat = plane && menu && !planOverlay && theaterMode[0] !== sessionId && !questionPanel && !request && !demoScene;
+  // Without a sidebar it reaches the edge of the screen, like the composer it rises from.
+  const menuWidth = planSidebar.panelVisible ? paneWidth : width + 1;
+  const layer = useMemo(() => canFloat ? menuLayer(menu, {items: suggestions, selected: suggestionIndex, query: draft.text},
+    {width: menuWidth, height: budget.composerTop, accent: windowColor}) : undefined,
+    [canFloat, menu, suggestions, suggestionIndex, draft.text, menuWidth, budget.composerTop, windowColor, themeVersion]);
+  // A list on its own glass opens over the conversation; the rows behind it stay where they are.
+  const trayReady = Boolean(plane && tray && pendingHeight && !demoScene && !composerExpanded && !echoesOpen && theaterMode[0] !== sessionId), trayOpens = trayReady && !planOverlay && !welcome;
+  // One free row of glass above the first words, as on the menu; a short window keeps it for the conversation.
+  const trayHead = trayReady && screenRows >= 30 ? 1 : 0;
+  const heights = {loginState, loginFolded, surface, screenRows, inputHeight, pendingHeight: (trayOpens ? pendingLaid.folded : pendingHeight) + trayHead,
+    hairlineHeight, footerHeight, menuHeight: layer ? 0 : inlineHeight, demoScene, stage, activity, activityContentHeight, expanded, questionPanel, request, inlineRequest,
+    loginRows: loginRows && loginState?.phase === 'wizard' ? (height: number) => loginRows(loginState, width, height) : undefined,
     questionRows: questionPanel && response ? (height: number) => questionDockRows(questionPanel, response, width, height) : undefined,
     requestContentHeight: detailContentHeight};
   const ActivePicker = browsingSessions ? SessionPicker : surface?.kind === 'picker' && surface.layout === 'rename' ? RenameSession : Picker;
-  const {loginHeight, pickerHeight, activityHeight, questionHeight, timelineHeight: readingHeight} = screenHeights(heights);
-  const inputY = readingHeight + (loginFolded ? loginHeight : 0) + activityHeight + questionHeight + menuHeight + pendingHeight + (hairlineHeight ? 1 : 0);
+  const [panelHover, setPanelHover] = useState<{requestId: string; x: number; y: number}>();
+  // Both sheets span the menu pane, leaving the Inbox accessible. Measure even a deferred
+  // approval: its one-line return target is safe only while the entire sheet would fit.
+  const layerHeight = budget.composerTop - pendingHeight - trayHead;
+  const approval = !demoScene && request?.kind === 'permission' ? request : undefined;
+  const panel = questionPanel ?? approval;
+  const shortcuts = questionFocused && approvalExplicit;
+  const candidate = useMemo(() => {
+    if (!plane || !stage || !panel || !response || planOverlay || surface || loginState || composerExpanded || paneWidth < 1 || layerHeight < 1) return;
+    const area = {width: paneWidth, height: layerHeight, motion: layout?.motion ?? true, windowColor: questionColor,
+      pointer: panelHover?.requestId === panel.requestId ? panelHover : undefined};
+    const measured = panel.kind === 'permission'
+      ? approvalDockLayout(panel, response, {actorName: actorNameOf(panel), focused: questionFocused, shortcuts, multi: approvalPosition}, area)
+      : questionDockLayout(panel, response, area, {focused: questionFocused, tabFocused: questionNav.tabFocused});
+    if (!measured || measured.height <= 0 || measured.height > layerHeight) return;
+    const pane = questionPane(measured, paneWidth, layerHeight - measured.height);
+    return pane && {layout: measured, pane};
+  }, [plane, stage, panel, response, planOverlay, surface, loginState, composerExpanded, paneWidth, layerHeight, layout?.motion, questionColor, questionFocused, questionNav.tabFocused, themeVersion, panelHover, roles, shortcuts, approvalPosition]);
+  const panelLayout = approval && sceneUi.folds[approval.requestId] === false ? undefined : candidate;
+  const approvalsAway = Boolean(approval && candidate);
+  const focusedQuestionId = dockQuestion ? request.requestId : approval && panelLayout ? approval.requestId : '';
+  const activeShortcutsId = shortcuts && request?.kind === 'permission' ? request.requestId : '';
+  const stageControls = useMemo(() => ({
+    projectRoot, stopping, focusedStop: focus === 'stop' ? focusedStop : '', hoveredStop,
+    focusedQuestionId, activeShortcutsId, approvalsAway,
+  }), [projectRoot, stopping, focus, focusedStop, hoveredStop, focusedQuestionId, activeShortcutsId, approvalsAway]);
+  const {loginHeight, pickerHeight, activityHeight, questionHeight: inlineQuestionHeight, timelineHeight: readingHeight, questionY, menuY, composerY} =
+    screenHeights(panelLayout ? {...heights, questionRows: () => 0} : heights);
+  const pendingY = composerY - pendingHeight, trayY = pendingY - trayHead;
+  const questionHeight = panelLayout?.layout.height ?? inlineQuestionHeight;
+  const {inputY, jumpY: jumpRowY, echoesY, perchY, caret, atExpandButton} = placeComposer(composerLayout, composerY, inputView.start);
   const theaterEnabled = Boolean(plane) && !demoScene;
   const {theater: theaterSetting, theaterGraphics, theaterSize, theaterShadow} = uiSettings();
   const facts = useMemo(() => theaterEnabled && theaterSetting !== 'off'
     ? stageFacts(snapshot, sessionId, events, roles) : noStageFacts,
   [snapshot, structureRev, sessionId, events, roles, theaterEnabled, theaterSetting]);
-  const planOverlay = planSidebar.overlay && planSidebar.panelVisible && !surface;
-  const theater = useTheater({sessionId, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || questionHeight || composerExpanded || planOverlay), hovered: hoveredStageActor,
-    cols: paneWidth, screenRows, timelineHeight: readingHeight, composerBorder: hairlineHeight ? inputY - 1 : undefined,
+  const docked = inlineHeight ? menuY : pendingHeight ? trayY : undefined;
+  const theater = useTheater({sessionId, modeState: theaterMode, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || (questionHeight && !panelLayout) || composerExpanded || planOverlay), hovered: hoveredStageActor,
+    cols: paneWidth, screenRows, timelineHeight: readingHeight, composerBorder: panelLayout ? panelLayout.pane.y - 1 : perchY,
+    // The asker stands on the sheet. Behind a menu or an open Inbox the whole troupe keeps its place.
+    standing: panelLayout && panel ? {id: panel.ownerId, asking: panel.kind === 'permission' ? 'approval' : 'question'} : undefined,
+    front: panelLayout ? undefined : layer?.y ?? docked,
+    inkFront: panelLayout ? undefined : layer ? layer.y + layer.height : trayReady && docked !== undefined ? composerY : docked,
     setting: theaterSetting, graphics: theaterGraphics, size: theaterSize, shadow: theaterShadow, ruleColor: readComposerRule});
   const timelineHeight = readingHeight - theater.rows;
   // Scroller runs to the bottom of the timeline viewport whether theater perch is on or off (`0` in full theater).
@@ -628,6 +643,9 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
     scrollerVisibleMapRef.current.set(key, overflows);
     return {messageRows: built, scrollerReserve: prevReserve, contentWidth: firstWidth};
   }, [browsingSessions, themeVersion, demoScene, stage, responses, liveSnapshot, sessionId, currentView, sceneUi.folds, scene, visibleMessages, paneWidth, timelineHeight, scrollerHeight, welcome, hoveredFoldId, roles, stageControls]);
+  const menuHeight = layer?.height ?? inlineHeight;
+  const pickSuggestion = (selected: number) => setCompletion({query, selected, dismissed: false});
+  const floating = useFloatingMenu(layer, pickSuggestion, moveSuggestion);
   const foldActivityId = (id: string | undefined) => {
     if (!id) return '';
     const block = messageRows instanceof RowDocument ? messageRows.blockFor(id) : undefined;
@@ -639,21 +657,28 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
     if (direct) return direct.activityId;
     return frame.findLast(message => message.id === id || message.step?.groupId === id)?.activityId ?? '';
   };
-  const footerNote = useMemo(() => footerNoteSegments({hoveredPill, activePills, jobs: jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
-    width, footerHeight, own, queuedHere, menuHeight, closing, persistent: demoScene ? [] : persistentList, hoveredNotice,
-    ...(theater.top !== undefined && hoveredStageActor ? {theaterHover: {id: hoveredStageActor.id, fact: facts.actors[hoveredStageActor.id]}} : {})}),
-  [hoveredPill, activePills, jobsSeen.jobs, snapshot, getStatus, roles, notice, noticeInline, noticeTone, hoveredWidget, footerStatus, windowColor,
-    width, footerHeight, own, queuedHere, menuHeight, closing, demoScene, persistentList, hoveredNotice, theater.top, hoveredStageActor, facts]);
+  const {footerLayout, footerStatusText, noticeInline, activePills, footerNote, bar} = useFooterLayout(footer, footerInput, {
+    width, footerHeight, roles, windowColor, hoveredPill, hoveredNotice, hoveredWidget, menuHeight, queuedHere: pendingAll.length,
+    theaterHover: theater.top !== undefined && hoveredStageActor ? {id: hoveredStageActor.id, fact: facts.actors[hoveredStageActor.id]} : undefined,
+  });
   const timelineWelcome = theater.full && theater.rows ? undefined : welcome;
   const splashActive = Boolean(timelineWelcome && !surface);
   useEffect(() => {
     if (!splashActive) updateSplashPointer(null);
   }, [splashActive, updateSplashPointer]);
-  const splash = useSplash({welcome: timelineWelcome, width: paneWidth, timelineHeight, roles, themeVersion,
+  const start = startShell(), [startPick, setStartPick] = useState<string>(), startPickRef = useRef<string>(undefined);
+  // The ref is the choice, the state only paints it: an arrow and Enter can arrive together, before the next frame.
+  const chooseStart = useCallback((id: string | undefined) => {startPickRef.current = id; setStartPick(id);}, []);
+  useEffect(() => {chooseStart(undefined);}, [startRecent, chooseStart]);
+  const startReady = splashActive && !draft.text && !composerExpanded && !planOverlay && !loginState && !questionPanel;
+  const startSurface = useStartSurface({shell: start, welcome: plane ? timelineWelcome : undefined, width: timelineWidth,
+    timelineHeight, themeVersion, pointer: splashActive ? splashPointer : null, motion: layout?.motion ?? true, recent: startRecent, pick: draft.text ? null : startPick, active: startReady});
+  const splash = useSplash({welcome: start ? undefined : timelineWelcome, width: paneWidth, timelineHeight, roles, themeVersion,
     pointer: splashActive ? splashPointer : null, motion: layout?.motion ?? true});
-  const welcomeUnderPerch = Boolean(timelineWelcome && theater.perch);
+  const welcomeUnderPerch = Boolean(timelineWelcome && (theater.perch || layer || startSurface || panelLayout));
   const welcomeRows = useMemo(() => {
     if (!welcomeUnderPerch || !timelineWelcome) return undefined;
+    if (startSurface) return [];
     const lines: readonly (readonly SceneSegment[])[] = splash ?? welcomeLines.map((line, index) => [
       {text: clipLine(line.text, paneWidth) || ' ', color: timelineWelcome.systemTitle && index === 0 ? palette.accent : palette.muted},
     ]);
@@ -661,9 +686,10 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
       line, messageId: timelineWelcome.id, text: segments.map(segment => segment.text).join(''), segments,
       railColor: palette.muted, gutterCols: 0, noSelect: true, softWrap: false, tone: 'body',
     }));
-  }, [welcomeUnderPerch, timelineWelcome, splash, welcomeLines, paneWidth, timelineHeight, themeVersion]);
+  }, [welcomeUnderPerch, startSurface, timelineWelcome, splash, welcomeLines, paneWidth, timelineHeight, themeVersion]);
   // The sidebar's lines for this frame: a column of the plane beside the timeline when docked, the overlay's lines otherwise.
-  const sidebarPanel = planSidebar.render(planSidebar.overlay ? screenRows : readingHeight);
+  const sidebarPanel = planSidebar.render(planSidebar.overlay ? screenRows : readingHeight,
+    plane && planOverlay && !questionPanel && !loginState && !welcome && !theater.full ? {width: timelineWidth, height: timelineHeight} : undefined);
   const layoutRevision = messageRows instanceof RowDocument ? messageRows.revision : 0;
   const readingView = useMemo(() => {
     // The stage validates the window and width. Keep the streamed count with its
@@ -672,13 +698,17 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
     if (delivered?.rows === messageRows && delivered.revision === layoutRevision && delivered.height === timelineHeight && delivered.anchor === anchor) return delivered.view;
     return timelineView(messageRows, timelineHeight, timelineWidth, anchor, baselines, currentView, windowColor);
   }, [browsingSessions, messageRows, layoutRevision, timelineHeight, timelineWidth, anchor, currentView, windowColor]);
+  // A floating way back keeps one row of the conversation between itself and the composer, and gives way to every other sheet.
+  const jumpFloats = Boolean(plane && composer.floatJump && timelineHeight >= 5);
+  const jumpY = jumpFloats ? Math.min(timelineHeight, trayOpens ? trayY : timelineHeight) - 2 : jumpRowY;
   const [jump] = useState(ruleInset);
-  const jumpRuleWidth = planSidebar.docked ? paneWidth : width;
+  const jumpRuleWidth = planSidebar.docked && !jumpFloats ? paneWidth : width;
   const perchX = theater.perchArea?.x;
-  const historySpace = historyCounter(historyPosition)?.reserve;
-  const jumpLayout = useCallback((count: number) => rulePill(jumpRuleWidth, perchX === undefined ? undefined : {x: perchX}, count, windowColor, historySpace),
-    [jumpRuleWidth, perchX, windowColor, themeVersion, historySpace]);
-  const showJump = hairlineHeight && timelineHeight > 0 && !surface && !loginState && !composerExpanded && !planOverlay;
+  const historySpace = composer.historyReserve(historyPosition);
+  const jumpLayout = useCallback((count: number) => composer.jump(jumpRuleWidth, jumpFloats ? {x: perchX !== undefined && perchX >= 24 ? Math.min(perchX, timelineWidth) : timelineWidth} : perchX === undefined ? undefined : {x: perchX}, count, windowColor, historySpace),
+    [composer, jumpRuleWidth, jumpFloats, timelineWidth, perchX, windowColor, themeVersion, historySpace]);
+  const showJump = jumpY !== undefined && jumpY >= 0 && timelineHeight > 0 && !surface && !loginState && !composerExpanded && !planOverlay &&
+    !(jumpFloats && (sidebarPanel?.pane || panelLayout || layer || timelineWelcome));
   const quoteToDraft = (quote: EchoesQuote) => {
     if (!quote.text.trim()) return;
     setEchoes(null);
@@ -697,12 +727,11 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
   const selection = contentSelection.current ? selectionInViewport(selectionRange(messageRows, contentSelection.current), view.start) : null;
   const hasRounds = echoesAvailable && messageRows.length > 0 && !timelineWelcome && !!scrollerIndex(messageRows)?.rounds.length;
   const welcomeResume = Boolean(
-    echoesAvailable && timelineWelcome?.reentry && openWorkspaceBrowser && !draft.text,
+    echoesAvailable && timelineWelcome?.reentry && openWorkspaceBrowser && !draft.text && !startSurface?.browses,
   );
-  const echoesPill = hairlineHeight && echoesAvailable && (hasRounds || quoteReady || welcomeResume)
-    ? echoesControl(width, windowColor, quoteReady ? 'quote' : welcomeResume ? 'resume' : 'echoes', hoveredFoldId === '__echoes__')
+  const echoesPill = echoesY !== undefined && echoesAvailable && (hasRounds || quoteReady || welcomeResume)
+    ? composer.echoes(width, windowColor, quoteReady ? 'quote' : welcomeResume ? 'resume' : 'echoes', hoveredFoldId === '__echoes__')
     : undefined;
-  const pendingY = inputY - (hairlineHeight ? 1 : 0) - pendingHeight;
   const pendingAt = (point: {x: number; y: number}) => {
     const index = point.y - pendingY, line = index >= 0 ? pendingShown[index] : undefined;
     const hit = pendingHitAt(line, point.x);
@@ -713,7 +742,7 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
    * the timeline instead of pushing it up; folding the last one lets it follow again unless the reader moved meanwhile.
    */
   const changeOpen = (next: ReadonlySet<string>) => {
-    if (next.size && !openPending.size && (anchors.current[currentView] ?? null) === null) {
+    if (!trayOpens && next.size && !openPending.size && (anchors.current[currentView] ?? null) === null) {
       const pinned: Anchor = {messageId: '__top__', line: view.start};
       inboxPin.current = {view: currentView, anchor: pinned};
       setAnchor(pinned);
@@ -774,15 +803,18 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
     else return false;
     return true;
   };
-  const atExpandButton = (point: {x: number; y: number}) => showExpandButton && point.y === inputY &&
-    point.x >= width - expandButtonWidth && point.x < width;
+  const showExpandButton = !!composerLayout.expand;
   useEffect(() => {setExpandHovered(false);}, [showExpandButton, currentView, sessionId, inputY, width]);
   const detailMax = Math.max(0, detailContentHeight - questionHeight);
   const detailStart = Math.min(detailOffset, detailMax);
-  if (!(questionPanel && focus === 'question') && !(loginState?.phase === 'wizard' && !loginFolded)) setCursorPosition((!loginState || loginFolded) && !surface && !composerExpanded && editableComposer && focus !== 'plan' && !composerBlurred && !closing ? {
-    x: Math.min(width - 1, promptWidth + inputLayout.cursorColumn),
-    y: inputY + inputLayout.cursorRow - inputView.start,
-  } : undefined);
+  const answering = ((questionPanel || panelLayout?.layout.caret) && questionFocused) || (loginState?.phase === 'wizard' && !loginFolded);
+  const composerCaret = !answering && (!loginState || loginFolded) && !surface && !composerExpanded && editableComposer && focus !== 'plan' && !composerBlurred && !closing ? caret : undefined;
+  const idleComposer = !!composerCaret && !draft.text && !editingCustom && !loginState && !planOverlay;
+  useInsertionEffect(() => {
+    if (!plane) return;
+    plane.idleComposer = idleComposer;
+    return () => {plane.idleComposer = false;};
+  }, [plane, idleComposer]);
   useEffect(() => { if (!request) {setFocus('input'); setEditingCustom(false); setApprovalExplicit(false);} }, [request]);
   const deferredApprovals = useRef(new Set<string>());
   const deferApproval = (requestId?: string) => {
@@ -828,8 +860,7 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
     if (scene.runtime?.styleRequest?.status === 'pending') setScene(prev => ({...prev, folds: {...prev.folds, [demoActorFoldId('techne')]: false, [demoActorFoldId('kalon')]: true}}));
   }, [scene.runtime?.styleRequest?.requestId]);
 
-  const {changeResponse, confirmScenePermission, confirmSceneStyle, actorNameOf, choosePermission, commitAnswer} = createAnswerActions({
-    store, roles, scenario, scene, request, response, setResponses, setScene, setFocus, setEditingCustom, setDetailOffset, setNotice});
+
   const close = () => {
     if (closingRef.current) return;
     if (backgroundBusy?.() && exitDeadline.current <= Date.now()) {
@@ -879,9 +910,23 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
   }, [store, snapshot.activities, frame, stopping]);
   const region = focusRegion({focus, timelineChosen: composerBlurred, editingCustom, takeover: Boolean(surface) || Boolean(loginState)});
   const composerActive = region === 'composer';
-  const {presentReading, pushStreamRows, copySelection, readingRows, scroll} = useReading({updateJump: jump.update, focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded: composerExpanded || echoesOpen, surface,
+  const jumpGlass = useRef<{pill: RulePill; y: number; color: string; hovered: boolean; theme: number; pane: PlanePane}>(undefined);
+  const jumpPane = () => {
+    const pill = jumpFloats && jumpY !== undefined ? jump.read() : undefined, hovered = hoveredFoldIdRef.current === JUMP_ID, last = jumpGlass.current;
+    if (!pill || jumpY === undefined) return undefined;
+    if (last && last.pill === pill && last.y === jumpY && last.color === windowColor && last.hovered === hovered && last.theme === themeVersion) return last.pane;
+    const pane = composer.floatJump!(pill, jumpY, windowColor, hovered);
+    jumpGlass.current = {pill, y: jumpY, color: windowColor, hovered, theme: themeVersion, pane};
+    return pane;
+  };
+  const trayDraws = trayReady && !(timelineWelcome && !welcomeRows) && (!planOverlay || Boolean(sidebarPanel?.pane));
+  // A menu that rises over the list covers its rows whole: glass never lies on glass.
+  const trayRows = trayDraws ? Math.max(0, Math.min(composerY, layer?.y ?? composerY) - trayY) : 0;
+  const trayPane = useMemo(() => trayRows && tray ? tray(pendingShown, {y: trayY, height: trayRows, head: trayHead, width: width + 1, accent: windowColor, flash: inboxFlash}) : undefined,
+    [trayRows, tray, pendingShown, trayY, trayHead, width, windowColor, inboxFlash, themeVersion]);
+  const {presentReading, pushStreamRows, copySelection, readingRows, scroll} = useReading({updateJump: jump.update, focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded: composerExpanded || echoesOpen, glassCover: composerExpanded && !!editorShell().glass, screenRows: rows, surface,
     welcome: timelineWelcome, width: timelineWidth, layout, contentSelection, hoveredFoldIdRef, view, decorateView: messagesUI.decorateView, baselines, selection, setAnchor, side: sidebarPanel?.side,
-    band: theater.band, perch: theater.perch, welcomeRows, planOverlay, scrollerWidth: scrollerReserve, scrollerHeight, scrollerHoverRef, scrollerIndex, windowColor});
+    band: theater.band, perch: theater.perch, pane: sidebarPanel?.pane ?? panelLayout?.pane ?? floating.pane, jumpPane, tray: trayPane, startSurface, bleed: width + 1 - timelineWidth, welcomeRows, planOverlay: planOverlay && !sidebarPanel?.pane, scrollerWidth: scrollerReserve, scrollerHeight, scrollerHoverRef, scrollerIndex, windowColor});
   presentReadingRef.current = presentReading;
 
   const studio = useStudio({owner: currentView, session: sessionId, open: openStudioUrl, flash,
@@ -902,7 +947,8 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
     }
     theater.reactToCommand(source ?? currentView, text);
     if (!savedView) return onSubmit(text, source, delivery);
-    const owner = source ?? currentView, sent = drafts[owner];
+    // A command picked from the menu is typed and sent in one step: what was sent is the saved draft, not the last rendered one.
+    const owner = source ?? currentView, sent = savedView.drafts?.[owner];
     return onSubmit(text, source, delivery).then(() => {
       // A successful switch can unmount the composer before React clears its input.
       if (sent?.text === text && savedView.drafts?.[owner] === sent) savedView.drafts = {...savedView.drafts, [owner]: emptyDraft};
@@ -995,22 +1041,48 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
     focusedStop, setFocusedStop, editingCustom, setEditingCustom, loginState, loginFolded, surface, composerExpanded, setComposerMode, closing, close,
     interrupt, exitDeadline, notice, setNotice, flash, changeResponse, choosePermission, commitAnswer, focusRequest, deferApproval, approvalExplicit, setApprovalExplicit, actorNameOf, confirmScenePermission,
     confirmSceneStyle, draft, latestDrafts, activeDraft, editableComposer, edit, setDraft, historyFor, inputLayout, inputView, inputColumns, inputKey, inputY, jumpPill: jump.read,
-    inputHeight, promptWidth, inputDrag, sendSceneInput, steerInput, sendPending, takePendingBack, pendingAt, pressPending, scrollPending, toggleNewestPending, handleInboxKey, setPendingHover, atExpandButton,
+    inputHeight, promptWidth, jumpY, jumpFloats, echoesY, menuY: layer?.y ?? menuY, floatingMenu: floating.mouse, inputDrag, sendSceneInput, steerInput, sendPending, takePendingBack, pendingAt, pressPending, scrollPending, toggleNewestPending, handleInboxKey, setPendingHover, atExpandButton,
     setImageHover, setExpandHovered, menuHeight, suggestions, suggestionIndex, query, setCompletion, moveSuggestion, complete, stopActor, cancelledInputs,
     escArmedUntil, width, screenRows, timelineHeight, theater, setHoveredStageActor, activityHeight, questionHeight, messageRows, view, selection, anchors, setAnchor, scroll,
     presentReading, readingRows, copySelection, clearSelection, stopEdgeScroll, contentSelection, gesture, edgeTimer, edgePointer, statusSelectionRef,
     lastClickRef, foldTimerRef, lastHoverRef, mouseListeners, hoveredFoldIdRef, setHoveredFoldId, hoveredStopRef, setHoveredStop, hoveredPillRef,
-    setHoveredPill, hoveredWidgetRef, setHoveredWidget, notices: persistentList, noticeBoard, noticeRow: footerNote.notice, hoveredNoticeRef, setHoveredNotice,
+    setHoveredPill, hoveredWidgetRef, setHoveredWidget, notices: footerFacts.persistent, noticeBoard, noticeRow: footerNote.notice, hoveredNoticeRef, setHoveredNotice,
     jumpLater: action => {jumpAfterSwitch.current = action;}, footerHeight, footerStatusY, footerLayout, footerStatusText, noticeInline, activePills,
-    surfaces, composerMode, setCursorPosition, subscribeMouse, windowColor, motion: layout?.motion ?? true, planSidebar, timelineWidth,
-    splashActive, setSplashPointer: updateSplashPointer,
+    surfaces, composerMode, subscribeMouse, windowColor, motion: layout?.motion ?? true, planSidebar, timelineWidth,
+    questionPane: panelLayout?.pane, questionTabsShown: panelLayout?.layout.hits.some(hit => typeof hit.action === 'object'),
+    hoverQuestion: panel && panelLayout && ((x, y) => {
+      const hit = panelLayout.layout.hits.find(h => y >= h.y && y < h.y + h.height && x >= h.x && x < h.x + h.width);
+      if (!hit) {if (panelHover) setPanelHover(undefined); return;}
+      if (panelHover?.requestId !== panel.requestId || panelHover.x !== hit.x || panelHover.y !== hit.y)
+        setPanelHover({requestId: panel.requestId, x: hit.x, y: hit.y});
+    }),
+    splashActive, setSplashPointer: pointer => {
+      updateSplashPointer(pointer);
+      // The hand and the arrows move the same choice: whichever moved last has it.
+      const over = pointer && startSurface?.hitAt(pointer.x, pointer.y);
+      if (over) chooseStart(over);
+    },
+    startKeys: startReady && openRecent && startRecent?.length ? {
+      move: step => {
+        const ids = startSurface?.sessions ?? [];
+        if (ids.length) chooseStart(ids[Math.max(0, Math.min(ids.length - 1, ids.indexOf(startChoice(ids, startPickRef.current)!) + step))]);
+      },
+      // With no list on the page Enter is still the short way back to the last session.
+      open: () => {void openRecent(startChoice(startSurface?.sessions ?? [], startPickRef.current) ?? startRecent[0]!.sessionId).catch(error => flash(String(error), 2500, 'error'));},
+    } : undefined,
+    clickRecent: startSurface && openRecent && ((x, y) => {
+      const target = startSurface.hitAt(x, y);
+      if (target === undefined) return false;
+      void (target === null ? openWorkspaceBrowser?.() ?? Promise.resolve() : openRecent(target)).catch(error => flash(String(error), 2500, 'error'));
+      return true;
+    }),
     scrollerReserve, scrollerX: timelineWidth, scrollerHeight, scrollerHoverRef, scrollerDragRef, scrollerIndex,
     locateActor: ownerId => {if (!locateActor(shell, ownerId)) flash(`${roles[ownerId]?.name ?? ownerId} has no card in the timeline yet.`, 3000, 'info');},
   };
   locateRef.current = shell.locateActor;
   shellRef.current = shell;
   mouseHandlerRef.current = createMouseHandler(shell);
-  useKeyboard(shell);
+  useKeyboard(shell, questionNav);
   // A notice action that needed another window runs once that window is shown.
   useEffect(() => {
     const action = jumpAfterSwitch.current;
@@ -1054,7 +1126,6 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
 
   const bg = canvasBg();
   if (echoesOpen) {
-    setCursorPosition(undefined);
     return <Box flexDirection="column" width={width} height={screenRows} overflow="hidden" backgroundColor={bg}>
       <MouseHost subscribe={subscribeMouse} color={windowColor}>
         <EchoesPage width={width} height={screenRows} entries={echoes.entries} onClose={() => setEchoes(null)}
@@ -1070,10 +1141,10 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
       </MouseHost>
     </Box>;
   }
-  const overlay = overlayPage(shell);
+  const overlay = sidebarPanel?.pane ? null : overlayPage(shell);
   if (overlay) {
     const login = loginState && authentication ? (height: number, y: number) => <LoginDialog embedded flow={authentication} state={loginState}
-      width={width} height={height} y={y} onCursor={setCursorPosition} onClose={close} notice={notice}/> : undefined;
+      width={width} height={height} y={y} onClose={close} notice={notice}/> : undefined;
     return <Box flexDirection="column" width={width} height={screenRows} overflow="hidden" backgroundColor={bg}>
       <EmbeddedLogin.Provider value={login}>{overlay}</EmbeddedLogin.Provider></Box>;
   }
@@ -1083,7 +1154,7 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
   return <Box flexDirection="column" width={width} height={screenRows} overflow="hidden" backgroundColor={bg}>
     <TimelinePane splash={welcomeUnderPerch ? undefined : splash} welcome={welcomeUnderPerch ? undefined : timelineWelcome} welcomeLines={welcomeLines}
       plane={plane} view={view} selection={selection} width={timelineWidth} timelineHeight={timelineHeight} stageHeight={theater.rows} side={sidebarPanel?.side} scroller={fallbackScroller}/>
-    {loginState?.phase === 'wizard' && authentication && <MouseHost subscribe={subscribeMouse} color={palette.accent}><LoginDialog flow={authentication} state={loginState} width={width} height={loginHeight} y={timelineHeight} onCursor={setCursorPosition} onClose={close} notice={notice}/></MouseHost>}
+    {loginState?.phase === 'wizard' && authentication && <MouseHost subscribe={subscribeMouse} color={palette.accent}><LoginDialog flow={authentication} state={loginState} width={width} height={loginHeight} y={timelineHeight} onClose={close} notice={notice}/></MouseHost>}
     {surface?.kind === 'picker' && surfaces ? <MouseHost subscribe={subscribeMouse} color={windowColor}><ActivePicker key={surface.id} title={surface.title} description={surface.description}
       items={surface.items} current={surface.current} status={surface.status} error={surface.error} width={surface.layout === 'sessions' ? columns : width} height={pickerHeight} y={timelineHeight}
       {...(surface.emptyText !== undefined ? {emptyText: surface.emptyText} : {})} {...(surface.focus !== undefined ? {focus: surface.focus} : {})}
@@ -1105,12 +1176,18 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
         void surfaces.choose(surface.id, id, effort);
         if (plane && surface.browser) presentSessionOpening(plane, surfaces.getSnapshot(), columns, screenRows);
       }} onCancel={() => surfaces.cancel()}/></MouseHost>
-      : loginState && authentication && !loginFolded ? loginState.phase === 'wizard' ? null : <MouseHost subscribe={subscribeMouse} color={palette.accent}><LoginDialog flow={authentication} state={loginState} width={width} height={loginHeight} y={timelineHeight} onCursor={setCursorPosition} onClose={close} notice={notice}/></MouseHost> : <>
+      : loginState && authentication && !loginFolded ? loginState.phase === 'wizard' ? null : <MouseHost subscribe={subscribeMouse} color={palette.accent}><LoginDialog flow={authentication} state={loginState} width={width} height={loginHeight} y={timelineHeight} onClose={close} notice={notice}/></MouseHost> : <>
     {!demoScene && !stage && activity && activityHeight > 0 && <Box height={activityHeight} flexShrink={0} overflow="hidden" flexDirection="column">
       <Box ref={activityRef} flexDirection="column" flexShrink={0}><ActivityCard activity={activity} expanded={expanded} hovered={hoveredFoldId === activity.activityId}/></Box>
     </Box>}
-    {questionPanel && response && questionHeight > 0 && <QuestionDock panel={questionPanel} response={response} height={questionHeight} detailStart={detailStart}
-      width={width} y={readingHeight + activityHeight - detailStart} focused={focus === 'question'} motion={layout?.motion ?? true} windowColor={windowColor} subscribeMouse={subscribeMouse}
+    {approval && panelLayout && <ApprovalDock key={approval.requestId} layout={panelLayout.layout} x={panelLayout.pane.x} y={panelLayout.pane.y} width={panelLayout.pane.width}
+      focused={questionFocused} windowColor={questionColor} subscribeMouse={subscribeMouse}
+      onChoose={index => selectAnswer(shell, approval.requestId, index)}
+      onMove={delta => moveApproval(shell, approval, delta)}
+      onFocus={() => focusRequest(approval)}
+      onJump={index => {const target = pendingPermissions[index]; if (target) focusRequest(target);}}/>}
+    {questionPanel && response && questionHeight > 0 && <QuestionDock {...questionNav} panel={questionPanel} response={response} height={questionHeight} detailStart={detailStart}
+      floating={panelLayout?.layout} width={panelLayout?.pane?.width ?? width} y={panelLayout?.pane?.y ?? questionY - detailStart} focused={questionFocused} motion={layout?.motion ?? true} windowColor={questionColor} subscribeMouse={subscribeMouse}
       setFocus={setFocus} changeResponse={changeResponse} commit={commitAnswer}/>}
     {!questionPanel && !stage && (!demoScene || !inlineRequest) && request && response && questionHeight > 0 && <Box height={questionHeight} flexShrink={0} overflow="hidden" contentOffsetY={detailStart} flexDirection="column">
       <Box ref={detailRef} flexDirection="column" flexShrink={0}>
@@ -1118,25 +1195,18 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
           {...(approvalPosition ? {pendingIndex: approvalPosition.index, pendingCount: approvalPosition.total} : {})}/>
       </Box>
     </Box>}
-    {menuHeight > 0 && <MouseHost subscribe={subscribeMouse} color={windowColor}>
+    {!layer && menuHeight > 0 && <MouseHost subscribe={subscribeMouse} color={windowColor}>
       <CommandMenu items={suggestions} selected={suggestionIndex} width={width} query={draft.text} maxVisible={menuCount} showCounts={menuShowCounts}
-        y={readingHeight + activityHeight + questionHeight}
-        onPick={selected => setCompletion({query, selected, dismissed: false})}
+        y={menuY}
+        onPick={pickSuggestion}
         onWheelStep={moveSuggestion}/>
     </MouseHost>}
-    {pendingHeight > 0 && <PendingRows shown={pendingShown} height={pendingHeight} accent={windowColor} active={composerActive} motion={layout?.motion ?? true} flash={inboxFlash}/>}
-    <RecallLight enabled={!!historyPosition && composerActive && (layout?.motion ?? true)}>
-      {hairlineHeight > 0 && <ComposerRule color={composerRule} width={width} active={composerActive} motion={layout?.motion ?? true} paintedColor={composerRulePaint}
-        history={historyPosition} perchX={perchX} inset={jump} hovered={hoveredFoldId === JUMP_ID}/>}
-      <ComposerLines editable={editableComposer} height={inputHeight} width={width} textWidth={composerTextWidth} view={inputView} selection={inputSelection}
-        promptWidth={promptWidth} promptGlyph={promptGlyph} promptColor={composerPrompt} active={composerActive} motion={layout?.motion ?? true} editingCustom={editingCustom} showExpandButton={showExpandButton}
-        recalling={!!historyPosition} imageHover={imageHover} expandHovered={expandHovered} choiceSummary={choiceSummary}/>
-      {hairlineHeight > 0 && <ComposerRule color={composerRule} width={width} active={composerActive} motion={layout?.motion ?? true}
-        recalling={!!historyPosition} fixed={echoesPill} hovered={hoveredFoldId === '__echoes__'}/>}
-    </RecallLight>
-    {footerHeight > 0 && <FooterBar height={footerHeight} width={width} hasStatus={Boolean(getStatus)} noticeInline={noticeInline} demoScene={demoScene} notice={notice}
-      statusLeft={statusLeft} statusLeftColor={statusLeftColor} statusText={footerStatusText} layout={footerLayout} pills={activePills} pillsWidth={pillsWidth}
-      hoveredPill={hoveredPill} keys={renderedFooterKeys} note={footerNote.segments}/>}
+    {pendingHeight > 0 && (trayDraws ? <Box height={heights.pendingHeight} flexShrink={0}/> : <PendingRows shown={pendingShown} height={pendingHeight} accent={windowColor} active={composerActive} motion={layout?.motion ?? true} flash={inboxFlash}/>)}
+    <composer.View model={composerModel} layout={composerLayout} view={inputView} choiceSummary={choiceSummary} accent={windowColor}
+      active={composerActive} motion={layout?.motion ?? true} imageHover={imageHover} expandHovered={expandHovered} paintedColor={composerRulePaint}
+      perchX={perchX} jump={jump} jumpHovered={hoveredFoldId === JUMP_ID} echoes={echoesPill} echoesHovered={hoveredFoldId === '__echoes__'}/>
+    {bar}
     </>}
+    {composerCaret && <Caret at={composerCaret}/>}
   </Box>;
 }

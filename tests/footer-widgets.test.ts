@@ -7,7 +7,8 @@ import type {StageStatus} from '../src/runtime/stage-status.js';
 import {cacheHitRate, cacheLook, formatCountdown, formatMinutes, contextRamp, gaugeCells, gaugeTrack, statusbarLayout, statusbarParts, statusbarPriority, statusbarText} from '../src/tui/status/statusbar.js';
 import {footerHints, notificationSegments, pillDetail, widgetCommand, widgetDetail, formatTokens} from '../src/tui/status/notification-line.js';
 import {computeActivePills, FAILED_PILL_MS, PILL_GLYPHS} from '../src/tui/status/actor-pills.js';
-import {palette} from '../src/tui/appearance/theme.js';
+import {applyTheme, palette} from '../src/tui/appearance/theme.js';
+import {contrastRatio, TEXT_CONTRAST} from '../src/config/theme-legibility.js';
 
 const categories = {system: 9200, prompt: 6400, assistant: 26000, thinking: 7700, tools: 72000};
 const status: StageStatus = {
@@ -88,7 +89,7 @@ test('gauge percent text: tones follow the watermark, estimates get ~ and overru
   assert.equal(toneOf({tokens: 100_000, estimated: true}).text, '~50%');
   assert.equal(toneOf({tokens: 250_000, over: true}).text, '>100%');
   assert.equal(toneOf({tokens: 250_000, over: true}).color, palette.error);
-  assert.equal(statusbarText(noContext, 120, all(['context'])), 'ctx N/A');
+  assert.equal(statusbarText(noContext, 120, all(['context'])), '');
 });
 
 test('gauge without a category split still draws the used span', () => {
@@ -115,12 +116,44 @@ test('layout regions come from the rendering plan: every part of a widget lies i
   }
 });
 
-test('hover tints only the hovered widget with the actor colour', () => {
+test('model marks follow model identity rather than the transport; actor marks follow the profile', () => {
+  for (const [model, mark] of [['gpt-6.3-astra', '\uec81'], ['openai/o3-mini', '\uec81'], ['anthropic/claude-opus-5-5', '\uec82'],
+    ['us.anthropic.claude-sonnet-4-5', '\uec82'], ['deepseek/DeepSeek-V3', '🐋'], ['gemini-4-neon-high', '✦'], ['my-gpt-proxy', '\uf4b8']] as const) {
+    const local = {...status, symbol: '△', model: {provider: 'openai', model}};
+    assert.equal(statusbarText(local, 140, all(['role', 'model'])), '△ Logox │ \uf4b8 ' + model);
+    assert.equal(statusbarText(local, 140, all(['role', 'model']), {modelMarks: 'brand'}), '△ Logox │ ' + mark + ' ' + model);
+  }
+});
+
+test('hover changes ink and weight, not surfaces, gauges, or hit regions', () => {
+  const modules = all(['role', 'model', 'context', 'permission']);
+  for (const style of ['pipes', 'starship'] as const) for (const colorScheme of ['theme', 'gruvbox', 'dracula'] as const) {
+    const draw = (hovered?: 'role' | 'context' | 'model' | 'permission') => statusbarLayout(status, 140, modules, {style, colorScheme}, {hovered: hovered ?? null});
+    const rest = draw();
+    for (const widget of ['role', 'context', 'model', 'permission'] as const) {
+      const focus = draw(widget);
+      assert.deepEqual(focus.regions, rest.regions);
+      assert.deepEqual(focus.parts.map(p => p.backgroundColor), rest.parts.map(p => p.backgroundColor));
+      assert.ok(focus.parts.some((p, i) => p.widget === widget && p.bold && p.color !== rest.parts[i]?.color));
+      focus.parts.forEach((p, i) => {if (p.gauge || p.widget !== widget) assert.deepEqual(p, rest.parts[i]);});
+    }
+  }
+});
+
+test('light status bars keep a pale actor mark and model hover readable', () => {
+  applyTheme({bg: '#f6f8fc', strong: '#0f172a'});
+  try {
+    const parts = statusbarParts({...status, ownerId: 'techne', name: 'Techne', color: '#ffbb66'}, 80, all(['role', 'model']), {}, {hovered: 'model'});
+    for (const p of parts.filter(p => p.widget)) assert.ok(contrastRatio(p.color!, palette.bg) >= TEXT_CONTRAST);
+  } finally {applyTheme();}
+});
+
+test('hover emphasizes only the hovered widget with the actor colour', () => {
   const plain = statusbarLayout(status, 140, all(['role', 'model', 'permission']), {});
   const hovered = statusbarLayout(status, 140, all(['role', 'model', 'permission']), {}, {hovered: 'model'});
   assert.ok(plain.parts.every(part => !part.backgroundColor));
-  const tinted = hovered.parts.filter(part => part.backgroundColor);
-  assert.ok(tinted.length > 0 && tinted.every(part => part.widget === 'model'));
+  assert.ok(hovered.parts.every(part => !part.backgroundColor));
+  assert.ok(hovered.parts.some(part => part.widget === 'model' && part.bold && part.color === palette.accent));
   assert.equal(text(plain.parts), text(hovered.parts), 'hover never changes the layout');
 });
 
@@ -365,4 +398,36 @@ test('cache hover detail: lifetime with confidence, countdown, keep-alive, degra
   assert.match(detail(warm(-5_000)), /TTL 5m [(]known[)] · cold/);
   assert.equal(detail(withCache(undefined)), 'cache hit 90% · 900 cached of 1k', 'no lifetime facts: only what is measured');
   assert.equal(detail(noUsage), 'No cache data yet');
+});
+
+test('the critter switch names its state, runs its command and is on even in a saved layout that predates it', async t => {
+  const {applyUiSettings, uiSettings, UiPreferences} = await import('../src/config/ui-settings.js');
+  const {StatusbarPreferences} = await import('../src/config/statusbar-preferences.js');
+  const {widgetCommand} = await import('../src/tui/status/notification-line.js');
+  const {mkdtemp, mkdir, rm, writeFile} = await import('node:fs/promises');
+  const {tmpdir} = await import('node:os');
+  const {join} = await import('node:path');
+  const previous = uiSettings(), home = await mkdtemp(join(tmpdir(), 'logox-critters-'));
+  t.after(async () => {applyUiSettings(previous); await rm(home, {recursive: true, force: true});});
+  assert.equal(widgetCommand('critters'), '/critters');
+  await mkdir(join(home, '.logox'));
+  const path = join(home, '.logox', 'statusbar.json');
+  await writeFile(path, JSON.stringify({version: 1, modules: [{id: 'model', enabled: true}]}));
+  const bar = new StatusbarPreferences(path); await bar.load();
+  assert.deepEqual(bar.getSnapshot().modules.filter(module => module.enabled).map(module => module.id), ['model', 'critters']);
+  const ui = new UiPreferences(home); await ui.load();
+  await ui.save({theater: 'auto'});
+  assert.equal(statusbarText(status, 140, all(['critters'])).trim(), 'Critters');
+  await ui.toggleTheater();
+  assert.equal(uiSettings().theater, 'off');
+  assert.equal(statusbarText(status, 140, all(['critters'])).trim(), 'Critters off');
+  const next = new UiPreferences(home); await next.load();
+  assert.equal(next.get().theater, 'off', 'the choice is saved');
+  await next.toggleTheater();
+  assert.equal(uiSettings().theater, 'auto', 'they come back the way they were shown even after a restart');
+  await Promise.all([next.toggleTheater(), next.toggleTheater()]);
+  assert.equal(uiSettings().theater, 'auto', 'two quick clicks cancel each other');
+  await next.save({theater: 'off'});
+  await ui.toggleTheater();
+  assert.equal(uiSettings().theater, 'auto', 'a second terminal toggles the latest preference');
 });

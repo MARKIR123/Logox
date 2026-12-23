@@ -11,10 +11,11 @@ import {useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {clipLine} from '../terminal/text.js';
 import {moveToggle, planToggleList, ToggleList, toggleZone} from '../panels/toggle-list.js';
 import {statusbarParts} from './statusbar.js';
+import {genericModelMark} from './model-mark.js';
 import {footerHints, notificationSegments, widgetDetail} from './notification-line.js';
 
-/** Rows before the module list: Style, Palette and Gauge width. */
-const HEAD = 3;
+/** Rows before the module list: Style, Palette, Gauge width and Model marks. */
+const HEAD = 4;
 
 /** A local composition draft. Preview never writes preferences or publishes runtime state. */
 export function StatusbarEditor({items, appearance, status, width, height, y, x = 0, active, disabled, isLocked, error,
@@ -28,11 +29,12 @@ export function StatusbarEditor({items, appearance, status, width, height, y, x 
   const [selected, setSelected] = useState(0);
   const selectedRef = useRef(0);
   const select = (at: number) => {selectedRef.current = at; setSelected(at);};
-  const expanded = height >= 10;
-  const tiny = height < 4;
-  const showPreview = height >= 7;
-  const moduleTop = expanded ? 7 : showPreview ? 5 : 3;
-  const count = Math.max(0, height - moduleTop - (height >= 5 ? 1 : 0));
+  const expanded = height >= HEAD + 6;
+  const tiny = height <= HEAD;
+  const showPreview = height >= HEAD + 4;
+  const moduleTop = HEAD + (expanded ? 4 : showPreview ? 2 : 0);
+  const showHint = height >= HEAD + 2;
+  const count = Math.max(0, height - moduleTop - (showHint ? 1 : 0));
   const start = Math.max(0, Math.min(selected - HEAD - Math.floor(count / 2), items.length - count));
   const styles = ['pipes', 'starship'] as const, schemes = ['theme', 'gruvbox', 'dracula'] as const;
   const adjust = (at: number, direction: number) => {
@@ -43,6 +45,7 @@ export function StatusbarEditor({items, appearance, status, width, height, y, x 
       const known = Math.max(0, gaugeCellChoices.indexOf((current.gaugeCells ?? defaultGaugeCells) as typeof gaugeCellChoices[number]));
       return {...current, gaugeCells: gaugeCellChoices[(known + gaugeCellChoices.length + direction) % gaugeCellChoices.length]!};
     });
+    else if (at === 3) onAppearance(current => ({...current, modelMarks: current.modelMarks === 'brand' ? 'generic' : 'brand'}));
     else {
       select(Math.max(0, Math.min(items.length - 1, at - HEAD + direction)) + HEAD);
       onItems(current => moveToggle(current, at - HEAD, direction).items);
@@ -108,20 +111,22 @@ export function StatusbarEditor({items, appearance, status, width, height, y, x 
     const hovered = hoverRow?.at === at && selected !== at;
     const look = selectionLook({selected: active && selected === at && !disabled, hovered, windowColor: hoverColor});
     const text = clipLine((active && selected === at ? SELECT_LEAD : SELECT_BLANK) + label + ': ' + value, Math.max(1, width - stringWidth(controls)));
-    return <Box height={1} flexShrink={0} overflow="hidden"><Text color={look.color} bold={look.bold} wrap="truncate">
+    return <Box key={at} height={1} flexShrink={0} overflow="hidden"><Text color={look.color} bold={look.bold} wrap="truncate">
       {text + ' '.repeat(Math.max(0, width - stringWidth(text) - stringWidth(controls)))}{controls ? <>
         <Text> </Text><Text {...(hoverRow?.at === at && hoverRow.zone === 'dec' ? {color: hoverColor, bold: true} : {})}>‹</Text><Text> </Text>
         <Text {...(hoverRow?.at === at && hoverRow.zone === 'inc' ? {color: hoverColor, bold: true} : {})}>›</Text></> : null}
     </Text></Box>;
   };
   const gaugeValue = String(appearance.gaugeCells ?? defaultGaugeCells) + ' cells';
+  const brand = appearance.modelMarks === 'brand';
+  const marks = width >= 35 ? ['Model marks', brand ? 'Nerd Fonts 3.5+' : 'Generic'] as const
+    : width >= 20 ? ['Marks', brand ? 'Nerd' : genericModelMark] as const : ['M', brand ? 'NF' : genericModelMark] as const;
+  const choices = [['Style', appearance.style === 'pipes' ? 'Pipes' : 'Starship'], ['Palette', appearance.colorScheme], ['Gauge', gaugeValue], marks] as const;
   if (tiny) return <Box height={height} overflow="hidden" flexDirection="column">{selected < HEAD
-    ? choice(selected === 0 ? 'Style' : selected === 1 ? 'Palette' : 'Gauge', selected === 0 ? appearance.style : selected === 1 ? appearance.colorScheme : gaugeValue, selected)
+    ? choice(choices[selected]![0], choices[selected]![1], selected)
     : <ToggleList plan={rows} count={height}/>}</Box>;
   return <Box height={height} overflow="hidden" flexDirection="column">
-    {choice('Style', appearance.style === 'pipes' ? 'Pipes' : 'Starship', 0)}
-    {choice('Palette', appearance.colorScheme, 1)}
-    {choice('Gauge', gaugeValue, 2)}
+    {choices.map(([label, value], at) => choice(label, value, at))}
     {showPreview && <>
       {expanded && <Text color={palette.muted}>Preview</Text>}
       <Box height={1} flexShrink={0} overflow="hidden"><Text wrap="truncate">{parts.length
@@ -132,7 +137,7 @@ export function StatusbarEditor({items, appearance, status, width, height, y, x 
       {expanded && <Text color={palette.muted} wrap="truncate">{clipLine('Modules · ' + items.filter(item => item.enabled).length + ' active · ' + items.filter(item => !item.enabled).length + ' available', width)}</Text>}
     </>}
     {count > 0 && <ToggleList plan={rows} count={count}/>}
-    {height >= 5 && <Text color={error ? palette.error : palette.muted} wrap="truncate">{clipLine(error || (selected < HEAD
-      ? '←→ Style / palette / gauge width · ↓ Modules' : '←→ Reorder · Space Toggle · Order sets display order'), width)}</Text>}
+    {showHint && <Text color={error ? palette.error : palette.muted} wrap="truncate">{clipLine(error || (selected < HEAD
+      ? '←→ Change · ↓ Modules' : '←→ Reorder · Space Toggle · Order sets display order'), width)}</Text>}
   </Box>;
 }

@@ -5,20 +5,24 @@ import type {CommandSurface} from '../../runtime/command-surface.js';
 import type {LoginState} from '../../providers/login.js';
 
 export function screenHeights({loginState, loginFolded, surface, screenRows, inputHeight, pendingHeight, hairlineHeight, footerHeight, menuHeight, stageHeight = 0, demoScene, stage,
-  activity, activityContentHeight, expanded, questionPanel, questionRows, request, requestContentHeight = 0, inlineRequest}: {
+  activity, activityContentHeight, expanded, questionPanel, questionRows, loginRows, request, requestContentHeight = 0, inlineRequest}: {
   loginState: LoginState | null; loginFolded: boolean; surface: CommandSurface | null; screenRows: number; inputHeight: number; pendingHeight: number;
   hairlineHeight: number; footerHeight: number; menuHeight: number; stageHeight?: number; demoScene: boolean; stage: boolean; activity: Activity | undefined; activityContentHeight: number;
   expanded: boolean; questionPanel: Interaction | undefined; request: Interaction | undefined; inlineRequest: unknown;
   /** Rows the docked question draws when offered a height; the dock takes no more, so short questions leave no blank rows. */
   questionRows?: ((height: number) => number) | undefined;
+  /** Rows the sign-in wizard draws when offered a height; the page above it keeps the rest. */
+  loginRows?: ((height: number) => number) | undefined;
   /** Measured height of the permission card body (0 before the first measure). */
   requestContentHeight?: number;
 }) {
+  const wizardCap = Math.max(1, Math.min(24, screenRows - 2));
+  const wizardHeight = loginRows ? Math.max(1, Math.min(wizardCap, loginRows(wizardCap))) : wizardCap;
   const loginHeight = loginState
     ? Math.min(
         screenRows,
         loginState.phase === 'wizard'
-          ? loginFolded ? Math.min(4, screenRows) : Math.max(1, Math.min(24, screenRows - 2))
+          ? loginFolded ? Math.min(4, screenRows) : wizardHeight
           : loginState.phase === 'accounts' ? Math.min(18, Math.max(10, (loginState.accounts?.items.length ?? 0) + 9)) : 8,
       )
     : 0;
@@ -41,5 +45,8 @@ export function screenHeights({loginState, loginFolded, surface, screenRows, inp
     : !loginState && !surface && !stage && (!demoScene || !inlineRequest) && request
       ? Math.min(requestCap, requestContentHeight || requestCap) : 0;
   const timelineHeight = Math.max(0, screenRows - fixedHeight - activityHeight - questionHeight - stageHeight);
-  return {loginHeight, pickerHeight, activityHeight, questionHeight, timelineHeight};
+  const questionY = timelineHeight + (loginFolded ? loginHeight : 0) + activityHeight;
+  const menuY = questionY + questionHeight;
+  const pendingY = menuY + menuHeight;
+  return {loginHeight, pickerHeight, activityHeight, questionHeight, timelineHeight, questionY, menuY, pendingY, composerY: pendingY + pendingHeight};
 }

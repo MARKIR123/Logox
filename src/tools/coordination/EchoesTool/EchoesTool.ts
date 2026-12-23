@@ -1,17 +1,21 @@
+import {join} from 'node:path';
 import {setImmediate} from 'node:timers/promises';
 import {z} from 'zod';
 import {parseSynopsis} from '../../../context/synopsis.js';
 import {steeredText} from '../../../prompts/runtime/interruption.js';
 import {echoesMatch, searchTerms} from '../../../runtime/echoes-search.js';
 import {inputKind} from '../../../runtime/provenance.js';
-import type {HistoryEntry, Journal} from '../../../store/journal.js';
+import {Journal, type HistoryEntry} from '../../../store/journal.js';
+import type {SessionManager} from '../../../store/sessions.js';
 import {defineTool} from '../../metadata.js';
 import type {ToolResult} from '../../types.js';
 import {parseAssignmentForDisplay} from '../../orchestration/ActorTool/brief.js';
 import {ECHOES_DESCRIPTION} from './prompt.js';
 
 const positive = z.number().int().positive();
-const schema = z.strictObject({queries: z.array(z.string().trim().min(1).max(128)).min(1).max(5).optional(),
+export type LearningLookup = (kind: 'memory' | 'skill', name: string) => Promise<import('../../../store/asset-history.js').LearningSource | undefined>;
+const schema = z.strictObject({learning: z.string().regex(/^(memory|skill)\/[a-z0-9][a-z0-9_-]{0,63}$/).optional(), sessionId: z.string().trim().min(1).max(256).optional(),
+  queries: z.array(z.string().trim().min(1).max(128)).min(1).max(5).optional(),
   humanOnly: z.boolean().optional(), before: positive.optional(), round: positive.optional(), offset: z.number().int().nonnegative().optional()});
 export const tool = defineTool({metadata: {name: 'Echoes', roles: 'all', category: 'coordination', readOnly: true,
   terminalVisibility: 'card', description: 'Search your closed rounds or read past wording by T number.'}, schema, description: ECHOES_DESCRIPTION});
@@ -52,18 +56,45 @@ function readPage(parts: Passage[], offset: number) {
 }
 
 const result = (value: object): ToolResult => ({text: JSON.stringify({history: true, ...value}), isError: false});
-export async function executeEchoes(journal: Journal, identity: {sessionId: string; ownerId: string; signal: AbortSignal}, input: unknown): Promise<ToolResult> {
-  const {sessionId, ownerId, signal} = identity;
-  const {queries, humanOnly, round, before, offset} = schema.parse(input);
-  if (round ? queries || before || humanOnly : offset !== undefined) throw new Error('Use queries/before to find or round/offset to read.');
+export async function executeEchoes(current: Journal, identity: {sessionId: string; ownerId: string; signal: AbortSignal},
+  input: unknown, sessions?: Pick<SessionManager, 'info' | 'directory'>, lookup?: LearningLookup): Promise<ToolResult> {
+  const {ownerId, signal} = identity;
+  const {learning, sessionId: requested, queries, humanOnly, round, before, offset} = schema.parse(input);
+  if (learning && (requested || round) || (round || learning ? queries || before || humanOnly : offset !== undefined)) {
+    throw new Error('Use queries/before to find, round/offset to read, or learning/offset alone.');
+  }
   signal.throwIfAborted();
+  const unavailable = () => result({unavailable: 'No verified write round for this item in your history.'});
+  const resolve = () => lookup?.(learning!.startsWith('memory/') ? 'memory' : 'skill', learning!.split('/')[1]!)?.catch(() => undefined);
+  const source = learning ? await resolve() : undefined;
+  if (learning && (!source?.activityId || source.actor !== ownerId || source.via === 'dream')) return unavailable();
+  const sessionId = source?.sessionId ?? requested ?? identity.sessionId;
+  const external = sessionId !== identity.sessionId;
+  // Never keep another session's (possibly large) ledger in the active window's cache.
+  const journal = external && sessions ? new Journal(join(sessions.directory, 'sessions')) : current;
+  async function checkSource() {
+    // Do not reconstruct deleted or unregistered sessions from leftover files.
+    if (!sessions || !await sessions.info(sessionId).catch(() => undefined) || await journal.pending(sessionId)) {
+      throw new Error('Source session unavailable.');
+    }
+    signal.throwIfAborted();
+  }
+  if (external) await checkSource();
+  else if (source && await journal.pending(sessionId)) return unavailable();
   const entries = await journal.load(sessionId, ownerId);
+  signal.throwIfAborted();
   const records = await journal.rounds(sessionId, ownerId, entries);
   async function deliver(value: object) {
     signal.throwIfAborted();
+    if (source) {
+      const latest = await resolve();
+      if (latest?.activityId !== source.activityId || latest?.actor !== ownerId || latest.sessionId !== sessionId || latest.via !== source.via ||
+          await journal.pending(sessionId)) return unavailable();
+    }
+    if (external) await checkSource();
     if (await journal.load(sessionId, ownerId) !== entries) throw new Error('History changed while reading Echoes. Retry on the current branch.');
     signal.throwIfAborted();
-    return result(value);
+    return result(external ? {sessionId, ...value} : value);
   }
   const alternatives = queries?.map(searchTerms);
   const hits = [];
@@ -73,6 +104,7 @@ export async function executeEchoes(journal: Journal, identity: {sessionId: stri
     signal.throwIfAborted();
     const t = record.ordinal;
     if (!t || (round && t !== round) || (before && t >= before)) continue;
+    if (source && !entries.slice(record.start, record.end).some(entry => entry.activityId === source.activityId)) continue;
     const parts: Passage[] = [];
     for (let i = record.start; i < record.end; i++) {
       const entry = entries[i]!;
@@ -83,6 +115,7 @@ export async function executeEchoes(journal: Journal, identity: {sessionId: stri
     }
     if (!parts.length) continue;
     const meta = {round: t, status: record.status};
+    if (source) return deliver({...meta, learning, via: source.via, sessionId, ...readPage(parts, offset ?? 0)});
     if (round) return deliver({...meta, ...readPage(parts, offset ?? 0)});
     const title = humanOnly ? parts[0]!.text : record.memory?.title ?? record.summary.title;
     if (!humanOnly && record.memory?.source === 'model') parts.push({by: 'title', text: title}, {by: 'synopsis', text: record.memory.summary});
@@ -100,5 +133,6 @@ export async function executeEchoes(journal: Journal, identity: {sessionId: stri
       fields: [...new Set(indices.map(i => parts[i]!.by))]} : {}),
       ...(part ? {excerpt: {...part, text: part.text.slice(from, from + 168)}} : {})});
   }
+  if (source) return unavailable();
   return deliver(round ? {round, unavailable: 'No readable closed round here.'} : {hits});
 }

@@ -7,6 +7,7 @@ import {runExam} from './transport.mjs';
 import {ledgerSchema, usageFileName} from '../../dist/src/context/usage.js';
 import {usageShard, aggregateTelemetry} from '../../dist/src/runtime/telemetry.js';
 import {programName} from '../../dist/src/store/program-usage.js';
+import {isSkillEntry, readSkillPackage} from '../../dist/src/resources/skill-package.js';
 import {describeSkill} from '../../dist/src/resources/skill-archive.js';
 import {programAssetId, skillAssetId} from '../../dist/src/runtime/workbench-contracts.js';
 import {projectDataDir} from '../../scripts/project-data.mjs';
@@ -16,6 +17,7 @@ import {sumUsage} from './evidence.mjs';
 // Freeze only explicitly selected assets once, before the first trial. Never copy config, auth, journals or hooks.
 export async function snapshot(options) {
   const files = new Map(), importedAssets = [];
+  const budget = {remaining:64 * 1024 * 1024};
   const user = options.userDir ?? options.user, project = options.projectDir ?? options.project;
   for (const [scope, source] of [['user',user], ['project',project]]) {
     if (!source) continue;
@@ -26,13 +28,31 @@ export async function snapshot(options) {
       if (!entries.includes(folder)) continue;
       const base = join(dir,folder), program = folder === 'programs';
       const kind = program ? 'program' : folder === 'skills' ? 'skill' : 'memory';
+      // Script use() resolves both origins under the project. Refuse ambiguous pins.
+      const target = join(program || scope === 'project' ? 'work' : 'home','.logox',folder);
       async function collect(parts) {
         const path = join(base,...parts), relative = parts.join('/');
         const stat = await lstat(path);
         if (stat.isSymbolicLink() || await realpath(path) !== path) throw Error('Linked snapshot entry: ' + path);
         if (stat.isDirectory()) {
           if (program && relative && !programName.test(relative)) throw Error('Invalid program folder: ' + relative);
-          for (const entry of (await readdir(path)).sort()) {
+          const children = (await readdir(path)).sort();
+          const entry = kind === 'skill' && children.find(isSkillEntry);
+          if (entry) {
+            if (!parts.length) throw Error('Expected SKILL.md inside a skill directory');
+            const file = join(path,entry);
+            const pkg = await readSkillPackage(file,base,budget);
+            const text = new TextDecoder('utf-8',{fatal:true}).decode(pkg.entry).trim();
+            const {name} = describeSkill(base,file,{text,path:file});
+            for (const item of pkg.files) {
+              if (item.path.includes(':')) throw Error('Invalid snapshot entry: ' + item.path);
+              files.set(join(target,...parts,item.path),item.bytes);
+            }
+            importedAssets.push({kind,assetId:skillAssetId(scope,name),name,digest:pkg.revision,
+              originRef:scope + ':' + folder + '/' + relative + '/' + entry});
+            return;
+          }
+          for (const entry of children) {
             if (entry.startsWith('.') && !program) continue;
             if (entry.startsWith('.') || /[\\/:\x00-\x1f\x7f]/.test(entry)) throw Error('Invalid snapshot entry: ' + entry);
             await collect([...parts,entry]);
@@ -52,12 +72,11 @@ export async function snapshot(options) {
           if (opened.dev !== stat.dev || opened.ino !== stat.ino || opened.nlink !== 1) throw Error('Snapshot changed: ' + path);
           data = await file.readFile();
         } finally {await file.close();}
-        if (kind === 'skill' && !/(^|\/)(agent|.*\.reference)\.md$/i.test(relative)) {
+        if (kind === 'skill' && !/(^|\/)agent\.md$/i.test(relative)) {
           name = describeSkill(base,path,{text:data.toString('utf8'),path}).name;
         }
         const assetId = program ? programAssetId(name) : kind === 'skill' ? skillAssetId(scope,name) : 'memory:' + scope + ':' + name;
-        // Script use() resolves both origins under the project. Refuse ambiguous pins.
-        const dest = join(program || scope === 'project' ? 'work' : 'home','.logox',folder,...parts);
+        const dest = join(target,...parts);
         if (files.has(dest)) throw Error('Duplicate program: ' + name);
         files.set(dest,data);
         importedAssets.push({kind,assetId,name,digest:hash(data),originRef:scope + ':' + folder + '/' + relative});

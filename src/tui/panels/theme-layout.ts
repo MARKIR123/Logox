@@ -93,6 +93,8 @@ export function themeLayout(input: {
   saving: boolean; error: string;
   /** The actor colour of the window showing the page: the selected theme takes it (default: the theme accent). */
   windowColor?: string | undefined;
+  /** An embedded, read-only example still shows the current theme, without a navigable cursor. */
+  focused?: boolean;
 }): ThemeLayout {
   const {themes, current, background = false, view, width, height, y, saving, error, windowColor} = input;
   const padding = panePadding(width), columns = Math.max(1, width - 2 * padding), frame = panelRows(height, false, {width, tabDivider: true}), body = frame.bodyHeight;
@@ -118,7 +120,7 @@ export function themeLayout(input: {
   const listRow = (offset: number): SampleRow => {
     const index = scroll + offset, theme = themes[index];
     if (!theme) return fitRow([], listWidth);
-    const here = index === selected, saved = theme.name === current && !theme.unavailable;
+    const here = input.focused !== false && index === selected, saved = theme.name === current && !theme.unavailable;
     const look = selectionLook({selected: here, windowColor, rest: {color: palette.muted}});
     const segs: Seg[] = [{text: look.lead, color: look.leadColor, bold: here}];
     if (theme.unavailable) {

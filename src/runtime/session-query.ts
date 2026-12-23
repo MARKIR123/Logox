@@ -1,3 +1,5 @@
+import {galleryPosition} from '../commands/gallery.js';
+
 /** Local reads shared by slash commands and embedded clients. Exact matches only:
  * a template, an arbitrary argument or a settings editor must not enter this lane. */
 const queries = {
@@ -18,6 +20,7 @@ export function sessionQuery(input: string): SessionQuery | undefined {
 type LocalCommand =
   | {kind: 'query'; query: SessionQuery}
   | {kind: 'jobs' | 'notices' | 'ensemble' | 'skills' | 'sessions'}
+  | {kind: 'gallery'; address: string}
   | {kind: 'team' | 'sidebar'; argument: string};
 
 export function localCommand(input: string): LocalCommand | undefined {
@@ -26,6 +29,8 @@ export function localCommand(input: string): LocalCommand | undefined {
   const query = sessionQuery(text);
   if (query) return {kind: 'query', query};
   if (text === '/resume') return {kind: 'sessions'};
+  const gallery = /^\/gallery(?:[ \t]+([^\s]+))?$/i.exec(text);
+  if (gallery && galleryPosition(gallery[1] ?? '')) return {kind: 'gallery', address: gallery[1] ?? ''};
   switch (text.toLowerCase()) {
     case '/jobs': return {kind: 'jobs'};
     case '/notices': return {kind: 'notices'};

@@ -26,6 +26,19 @@ export interface ActorStyle {
 }
 export type ActorStyles = Readonly<Record<string, ActorStyle>>;
 
+// The same stock motifs may also arrive from an installed or exported profile.
+// Resolve them at layout time, never rewriting an actor or its other preferences.
+const stockMotifs: Readonly<Record<string, string>> = {
+  logox: '·⋄◇◈◆◈◇⋄', kalon: '·⋄✧✦★✦✧⋄', aletheia: '·○⊙⊚◉⊚⊙○',
+  techne: '\u{F08A1}\u{F00CB}\u{F00C7}\u{F11D9}\u{F0570}\u{F11D9}\u{F00C7}\u{F00CB}',
+};
+export function customActivityFrames(owner: string, role: ActorStyle | undefined): readonly string[] | undefined {
+  const frames = role?.thinkingAnimation;
+  if (!frames || !Object.hasOwn(stockMotifs, owner)) return frames;
+  const stock = [...stockMotifs[owner]!];
+  return frames.length === stock.length && frames.every((glyph, i) => glyph === stock[i]) ? undefined : frames;
+}
+
 /** A mounted window keeps its styles while activity progress changes. Preserve
  * first-appearance order for past roles, including when history is cleared. */
 export function actorStyleResolver() {
@@ -70,6 +83,9 @@ export function ownerSurface(ownerId: string, expanded: boolean, roles: ActorSty
 }
 export function ownerColor(ownerId: string, roles: ActorStyles = cast): string {
   const raw = ownerId === 'user' ? palette.user : ownerStyle(ownerId, roles)?.color ?? palette.accent;
+  return readableActorColor(raw);
+}
+export function readableActorColor(raw: string): string {
   if (!isLightCanvas() || contrastRatio(raw, palette.bg) >= TEXT_CONTRAST) return raw;
   for (const share of LIGHT_COLOR_MIX_STEPS) {
     const candidate = mixHex(raw, palette.strong, share);

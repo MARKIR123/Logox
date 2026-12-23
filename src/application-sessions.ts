@@ -77,6 +77,12 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   const earlyNotices: string[] = [];
   const diagnose = (text: string) => {if (current) current.systemNotice(text); else earlyNotices.push(text);};
   let closed = false, transition: Promise<void> | undefined;
+  const restartBlocker = (hasDraft = draftCheck): string | undefined => {
+    if (!hub || closed) return 'terminal unavailable';
+    if (transition) return 'session change in progress';
+    if (starting.size) return 'a submission is starting';
+    return hub.restartBlocker(hasDraft);
+  };
   let entry: Promise<void> = Promise.resolve();
   let snapshot = Object.freeze({revision: 0 as number, ...focus});
   const listeners = new Set<() => void>();
@@ -425,7 +431,6 @@ export async function createManagedApplication(options: ApplicationOptions, crea
     throw new Error('Usage: /new, /resume [session ID], /rename [new title], /clear or /rewind');
   }
   let initial: typeof current | undefined;
-  let startupIssue: string | undefined;
   try {
     let manager: SessionManager;
     if (hub) {
@@ -438,8 +443,8 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       earlyNotices.push(...host.notices);
       host.noticeSink = diagnose;
     }
-    const recent = requested === undefined ? await manager.recent() : undefined;
-    const sessionId = requested?.trim() ?? recent ?? (resumeRecent ? undefined : randomUUID());
+    // Logox opens on its start page; the last session is one key away there. `--resume` skips it.
+    const sessionId = requested?.trim() ?? (resumeRecent ? await manager.recent() : randomUUID());
     if (!sessionId) throw new Error('No session to resume');
     const start = async (id: string) => {
       if (hub) return focusSession(focus.workspaceKey, id, true);
@@ -453,16 +458,9 @@ export async function createManagedApplication(options: ApplicationOptions, crea
       select(initial, lease);
     };
     try {await start(sessionId);}
-    catch (error) {
-      const formatted = sessionOpenError(error);
-      if (requested !== undefined || resumeRecent || !recent) throw formatted;
-      await initial?.close(); await lease!?.release();
-      startupIssue = 'Cannot open the recent session: ' + recent + '\n' + formatSessionOpenError(formatted) + '\nSelect another session or start a new temporary session.';
-      await start(randomUUID());
-    }
+    catch (error) {throw sessionOpenError(error);}
     for (const message of earlyNotices.splice(0)) diagnose(message);
     if (!hub && await host!.journal.pending(sessionId)) notice('The last rewind did not finish. Use /rewind to retry; new model tasks are blocked until it completes.');
-    if (startupIssue) {notice(startupIssue); await sessionCommand('/resume');}
   } catch (error) {
     if (hub) await hub.shutdown();
     else try {await initial?.close();} finally {try {await lease!?.release();} finally {await host!?.close();}}
@@ -471,15 +469,20 @@ export async function createManagedApplication(options: ApplicationOptions, crea
   let closeTask: Promise<void> | undefined;
   return {
     terminal, backgroundBusy, activeSession, workspaceHub: hub, openWorkspaceBrowser: openResume,
+    async openRecent(view: typeof snapshot, id: string) {
+      if (view !== snapshot) throw new InputRejected('The session view changed. Choose the session again.');
+      assertCurrent(activeSession());
+      if (!hub || !current.startRecent?.some(row => row.sessionId === id)) throw new InputRejected('Choose a recent session from this project.');
+      await resume(id);
+    },
     previewMessageRewind, confirmMessageRewind,
     get projectRoot() {return hub?.session(focus.workspaceKey, focus.sessionId)?.projectRoot ?? current.projectRoot;},
     switchWorkspace: (key: string, id?: string) => change(id, !id, key),
     bindViews(check: typeof draftCheck, forget: typeof forgetView, reset: typeof resetView) {draftCheck = check; forgetView = forget; resetView = reset;},
     onReloadRequest(handler: (activityId: string) => string) {requestReload = handler;},
     /** A terminal host may replace its process only between tasks, including parked sessions. */
-    canRestart(hasDraft = draftCheck) {
-      return !!hub && !closed && !transition && !starting.size && hub.canRestart(hasDraft);
-    },
+    restartBlocker,
+    canRestart: (hasDraft = draftCheck) => !restartBlocker(hasDraft),
     getBackgroundWaiting: () => waiting.size - Number(waiting.has(identity(focus.workspaceKey, focus.sessionId))),
     subscribeAttention(listener: () => void) {attentionListeners.add(listener); return () => {attentionListeners.delete(listener);};},
     get sessionId() {return current.sessionId;}, get store() {return current.store;}, get ensemble() {return current.ensemble;},

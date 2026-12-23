@@ -275,20 +275,20 @@ async function mount(data: EnsembleData) {
     close: async () => {await act(async () => {instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy();}};
 }
 
-test('/skills page: s asks before sharing and runs on the second s; Esc cancels; x asks before retiring; u unshares at once', async () => {
+test('/skills page: h asks before sharing and runs on the second h; Esc cancels; x asks before retiring; u unshares at once', async () => {
   const ui = await mount(pageData(join('C:', 'p'), join('C:', 'h')));
   try {
     // Open the folders and the skill by mouse: Project › techne › eng › ship-it.
     await ui.click('techne'); await ui.click('eng'); await ui.click('ship-it');
     assert.match(ui.screen(), /personal to techne/);
-    assert.match(ui.screen(), /s share/); assert.match(ui.screen(), /x retire/);
-    await ui.key('s');
-    assert.match(ui.screen(), /Share ship-it with every actor\? s confirm · Esc cancel/);
+    assert.match(ui.screen(), /h share/); assert.match(ui.screen(), /x retire/);
+    await ui.key('h');
+    assert.match(ui.screen(), /Share ship-it with every actor\? h confirm · Esc cancel/);
     assert.equal(ui.calls.skill.length, 0, 'the first press only asks');
     await ui.key('\x1b');
     assert.doesNotMatch(ui.screen(), /Share ship-it with every actor/, 'Esc cancels the question and stays on the page');
     assert.match(ui.screen(), /personal to techne/);
-    await ui.key('s'); await ui.key('s');
+    await ui.key('h'); await ui.key('h');
     assert.deepEqual(ui.calls.skill.map(item => [item.kind, item.name, item.actorId]), [['share', 'ship-it', 'techne']]);
   } finally {await ui.close();}
   const mouse = await mount(pageData(join('C:', 'p'), join('C:', 'h')));
@@ -303,7 +303,7 @@ test('/skills page: s asks before sharing and runs on the second s; Esc cancels;
   try {
     await unshare.click('public'); await unshare.click('eng'); await unshare.click('common');
     assert.match(unshare.screen(), /shared with every actor/);
-    assert.doesNotMatch(unshare.screen(), /s share/);
+    assert.doesNotMatch(unshare.screen(), /h share/);
     assert.match(unshare.screen(), /u only Techne/, 'the hint names who keeps the skill');
     await unshare.click('u only Techne');
     assert.deepEqual(unshare.calls.skill.map(item => [item.kind, item.name, item.actorId]), [['unshare', 'common', 'techne']]);
@@ -313,9 +313,9 @@ test('/skills page: s asks before sharing and runs on the second s; Esc cancels;
   try {
     await declared.click('public'); await declared.click('eng'); await declared.click('pinned-list');
     assert.match(declared.screen(), /visible to techne, kalon \(frontmatter actors\)/);
-    assert.doesNotMatch(declared.screen(), /shared with every actor|s share|u only/);
+    assert.doesNotMatch(declared.screen(), /shared with every actor|h share|u only/);
     assert.match(declared.screen(), /x retire/);
-    await declared.key('u'); await declared.key('s');
+    await declared.key('u'); await declared.key('h');
     assert.equal(declared.calls.skill.length, 0);
     assert.match(declared.calls.notices.join('\n'), /frontmatter actors: list decides who sees it/);
   } finally {await declared.close();}
@@ -329,7 +329,7 @@ test('/skills page: a retired skill is marked in the tree and on its page, and r
     assert.match(ui.lines()[ui.rowOf('old', ui.rowOf('Archived'))]!, /retired/);
     await ui.click('old', ui.rowOf('Archived'));
     assert.match(ui.screen(), /Retired · only r here restores it/);
-    assert.doesNotMatch(ui.screen(), /x retire|s share/, 'an archived skill offers neither retire nor share');
+    assert.doesNotMatch(ui.screen(), /x retire|h share/, 'an archived skill offers neither retire nor share');
     await ui.key('r');
     assert.deepEqual(ui.calls.restored, ['old']);
   } finally {await ui.close();}

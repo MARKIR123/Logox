@@ -13,6 +13,7 @@ import {isOutageWake} from './runtime/outage.js';
 import {formatOutageNotice, formatRetryNotice} from './runtime/retry-notice.js';
 import type {ResourceOptions} from './resources/manager.js';
 import type {ExtensionApproval} from './extensions/mcp.js';
+import {TerminalTools} from './extensions/terminal-tools.js';
 import {ProjectExtensions, observeTasks, observeExtra} from './extensions/runtime.js';
 import {createHash} from 'node:crypto';
 import {homedir} from 'node:os';
@@ -54,6 +55,7 @@ import {ensureProjectBulletin} from './actors/bulletin.js';
 import {RuntimeStore} from './runtime/store.js';
 import {automaNotice} from './runtime/provenance.js';
 import {Journal} from './store/journal.js';
+import {SessionManager} from './store/sessions.js';
 import type {SubmitDelivery} from './runtime/delivery.js';
 export type {SubmitDelivery} from './runtime/delivery.js';
 import type {PermissionEngine} from './permissions/engine.js';
@@ -242,6 +244,8 @@ export async function createSessionApplication(options: SessionApplicationOption
   await plans.load();
   const actorServices = new ActorServices({onRework: (owner, id) => systems.recordAction('rework', owner, id),
     sessionId: session, catalog: actors, registry, resources, journal, config, deliveries, toolRegistry, plans,
+    historySessions: SessionManager.forData(options.dataDir, cwd),
+    learningSource: (kind, name) => anamnesis.lifecycle.learningSource(kind, name),
     consult: (to, question, context) => consultColleague({cwd, actors, taskModels, resources, tools, contexts, snapshot: store.getSnapshot(),
       memories: anamnesis.lifecycle.memoryIndex(), configureMeter: sessionStatus.configureMeter}, to, question, context),
     notice: text => notice(text, 'task_notice', DIRECTOR_ID),
@@ -365,16 +369,17 @@ export async function createSessionApplication(options: SessionApplicationOption
     loginError = key;
     if (current?.error && changed) notice(current.error, 'command_error', state.loginOwner, undefined, {presentation: 'silent'});
   });
+  const terminalTools = new TerminalTools();
   const extraTools = [...actorServices.definitionsForValidation(), ...extensions.mcp.definitions()];
   const sessionStatus = createSessionStatus({gitStatus: options.gitStatus, session, cwd, stateDir, config, store, actors, registry, taskModels, contexts, permissions, statusbar, usage});
   const anamnesis = await createAnamnesis({session, cwd, homeDir, stateDir, dataDir: options.dataDir, config, store, journal, actors, registry, provider: options.provider, busy,
     renameTitle: options.renameTitle,
     settled: who => settledForHarvest(store.getSnapshot(), deliveries.snapshot(), who, asksFor(store)),
-    configureMeter: sessionStatus.configureMeter, contexts, snapshots: tools.snapshots, skillUsage: options.skillUsage, resources, options: options.anamnesis,
+    configureMeter: sessionStatus.configureMeter, contexts, snapshots: tools.snapshots, history: tools.history, skillUsage: options.skillUsage, resources, options: options.anamnesis,
     postNotice: input => {notices.board.postNotice(input);},
     sessionNotices: () => notices.board.records()});
   surfaces.applyTitle = anamnesis.api.applyTitle;
-  const {requestBase, keepAlive, automaContextPolicy, automaJournal} = createRequestAssembly({session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry,
+  const {requestBase, keepAlive, automaContextPolicy, automaJournal} = createRequestAssembly({terminalTools, session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry,
     modelPool, actors, actorServices, taskModels, contexts, permissions, extensions, plans, terminalReload: !!options.requestReload,
     directorReports, harvest: anamnesis.lifecycle.harvest,
     configureMeter: sessionStatus.configureMeter, memoryPrompt: anamnesis.lifecycle.memoryPromptFor, recall: anamnesis.lifecycle.recall,
@@ -412,9 +417,12 @@ export async function createSessionApplication(options: SessionApplicationOption
       if (update.kind === 'task-state' && update.data?.slot === 'plan' && typeof update.data.token === 'string') plans.commit(context.ownerId, update.data.token);
       if (update.kind === 'environment-change') notice('Execution environment updated:\n' + update.text, 'environment_change', context.ownerId, context.activityId, {presentation: 'silent'});},
 
-    resources, extraTools, extraApprovalHandled: extraTools.map(tool => tool.name),
+    resources, get extraTools() {return [...extraTools, ...terminalTools.registrations().map(item => item.definition)];},
+    previewExtra: call => terminalTools.preview(call),
+    extraApprovalHandled: extraTools.map(tool => tool.name),
     executeExtra: observeExtra(extensions.hooks, async (call, context) => {
       if (call.name === 'mcp') return extensions.mcp.execute(call, context, run => tools.withWorkspaceAudit(context, run));
+      if (terminalTools.has(call.name)) return terminalTools.execute(call, context);
       return actorServices.execute(call, context);
     }),
   })), {
@@ -480,6 +488,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     }});
   const telemetryJobs = new Set<Promise<unknown>>();
   const evalReports = () => listEvalReportSummaries(evalRoot(homeDir));
+  surfaces.workbenchHistory = id => tools.history.list(id);
   surfaces.workbenchEvals = options.evals.actions(tier =>
     workbenchEvalOptions({cwd, homeDir, selection: modelSelection.current}, tier));
   const ownerIds = [...new Set([...owners, ANAMNESIS_ID])];
@@ -616,11 +625,12 @@ export async function createSessionApplication(options: SessionApplicationOption
   state.userName = ui.userName;
   const stopProfile = ui.onUserName(name => {state.userName = name;});
   return {
+    startRecent: reentryBrief?.recent,
     sendPendingNow: input.sendPendingNow, discardPending: input.discardPending,
     /** The mailbox rows of the pending list (held reports, passive informs) and the early release behind `Send now` / `Send all`. */
     mailbox: {items: ownerId => mailboxItems(deliveries.snapshot(), ownerId), revision: () => deliveries.revision(), subscribe: listener => deliveries.subscribe(listener),
       send: (ownerId, ids) => actorServices.releaseMailbox(ownerId, ids)} satisfies MailboxSource,
-    projectRoot: cwd, sessionId: session, store, ensemble, journal, automaJournalPath: automaJournal(session), tools, plans, permissions, authentication, surfaces, contexts, extensions, resources, actors, taskModels, statusbar,
+    projectRoot: cwd, sessionId: session, terminalTools, store, ensemble, journal, automaJournalPath: automaJournal(session), tools, plans, permissions, authentication, surfaces, contexts, extensions, resources, actors, taskModels, statusbar,
     /** The read notices the footer keeps until dismissed: `notices.postNotice({kind: 'read', tone, parts})` (see `runtime/notices.ts:NoticeBoard`). */
     notices: notices.board,
     /** Anamnesis: `runNow`, `memories`, `forget`, `anamnesisModel`, `setAnamnesisModel`, `settings`, `setAuto` (see `app/anamnesis.ts`). */

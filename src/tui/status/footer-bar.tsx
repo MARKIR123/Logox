@@ -1,5 +1,5 @@
 // The two-row footer: row 1 (status parts or notice text, right-docked actor pills, demo key hints) and row 2 (the
-// notification line). Presentation only; `App` owns the layout plan, hover state and the strings.
+// notification line). Presentation only; `classicFooter` owns the layout plan, hover state and the strings.
 import {memo} from 'react';
 import {Box, Text} from 'ink';
 import {displayWidth as stringWidth} from '../terminal/text.js';

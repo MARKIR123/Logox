@@ -1,12 +1,12 @@
 /**
  * Pure layout and reducer for `/anamnesis`: four tabs (`Overview`, `Memory`, `Skills`, `Controls`), unboxed label/value sections for Overview,
  * rounded-corner item cards for Memory and learned Skills (with unread Anamnesis border + `NEW!`, accent border + `❯` on selection),
- * full-text detail view on open, external edit (`e`), delete/archive with inline confirmation (`d`), and promote/demote (`p`).
+ * full-text detail view on open, external edit (`e`), delete/archive with inline confirmation (`x`), and promote/demote (`p`).
  * Drawing and mouse hit-testing come from this one plan.
  */
 import type {
   AnamnesisControlId, AnamnesisData, AnamnesisMemoryFilter, AnamnesisMemoryItem,
-  AnamnesisOverview, AnamnesisOverviewCostBucket, AnamnesisSkillFilter, AnamnesisSkillItem, AnamnesisTabId,
+  AnamnesisOverview, AnamnesisOverviewCostBucket, AnamnesisSkillFilter, AnamnesisSkillItem, AnamnesisTabId, AnamnesisTarget,
 } from '../../runtime/anamnesis-view.js';
 import {litRuleSegments, TAB_SPECULAR_SPREAD, type RuleLight} from '../appearance/lighting.js';
 import {palette} from '../appearance/theme.js';
@@ -33,6 +33,7 @@ export interface AnamnesisConfirm {
   readonly prompt: string;
 }
 export interface AnamnesisViewState {
+  readonly tabsFocused?: boolean;
   readonly tab: AnamnesisTabId;
   readonly selected: Readonly<Record<AnamnesisTabId, number>>;
   readonly scroll: Readonly<Record<AnamnesisTabId, number>>;
@@ -50,6 +51,7 @@ export type OverviewTarget =
   | {readonly kind: 'skill-item'; readonly id: string};
 
 export type AnamnesisCommand =
+  | {readonly kind: 'focus'; readonly tabs: boolean} | {readonly kind: 'adjacent'; readonly delta: -1 | 1}
   | {readonly kind: 'tab'; readonly tab: AnamnesisTabId}
   | {readonly kind: 'tabStep'; readonly delta: -1 | 1}
   | {readonly kind: 'move'; readonly delta: number}
@@ -58,6 +60,7 @@ export type AnamnesisCommand =
   | {readonly kind: 'open'; readonly index: number}
   | {readonly kind: 'jump'; readonly target: OverviewTarget}
   | {readonly kind: 'clearFilter'}
+  | {readonly kind: 'revision'}
   | {readonly kind: 'edit'}
   | {readonly kind: 'delete'}
   | {readonly kind: 'confirm'; readonly yes: boolean}
@@ -65,6 +68,7 @@ export type AnamnesisCommand =
   | {readonly kind: 'back'};
 
 export type AnamnesisEffect =
+  | {readonly kind: 'revision'; readonly target: AnamnesisTarget}
   | {readonly kind: 'close'}
   | {readonly kind: 'markRead'; readonly itemKind: 'memory' | 'skill'; readonly id: string}
   | {readonly kind: 'edit'; readonly itemKind: 'memory' | 'skill'; readonly id: string}
@@ -297,6 +301,13 @@ function buildOverviewCards(overview: AnamnesisOverview): OverviewCardSpec[] {
   ];
 }
 
+function projectTarget(data: AnamnesisData, open: AnamnesisOpenItem): AnamnesisTarget | undefined {
+  const items = open.kind === 'memory' ? data.memories : data.skills;
+  const item = items.find(entry => entry.id === open.id);
+  if (item?.scope === 'project') return {kind: open.kind, scope: item.scope, name: item.name, filePath: item.filePath};
+  return undefined;
+}
+
 function detailRows(data: AnamnesisData, open: AnamnesisOpenItem, columns: number, accent: string): {readonly title: string; readonly rows: Seg[][]} | undefined {
   const field = (label: string, value: string, tone: 'normal' | 'muted' = 'normal'): Seg[][] => {
     const head = label + ':', headWidth = stringWidth(head) + 1;
@@ -376,6 +387,7 @@ export function anamnesisLayout(input: {
   const selected: Record<AnamnesisTabId, number> = {
     overview: clampSel('overview'), memory: clampSel('memory'), skills: clampSel('skills'), controls: clampSel('controls'),
   };
+  const tabsFocused = input.state.tabsFocused === true;
   let open = input.state.open;
   if (open) {
     if (open.kind === 'memory') {
@@ -415,7 +427,7 @@ export function anamnesisLayout(input: {
     tabsSegs.push({text: clipLine(crumb, Math.max(1, columns - stringWidth(backLabel))), color: hoverColor, bold: true});
     tabRuleSegs = [padSeg(), {text: '─'.repeat(columns), color: palette.line}];
   } else {
-    const strip = tabRow({tabs: ANAMNESIS_TABS.map(id => ({id, label: tabLabel(id, data)})), active: tab, windowColor: hoverColor, width: columns, y: tabRowY, x0: padding, pointer});
+    const strip = tabRow({tabs: ANAMNESIS_TABS.map(id => ({id, label: tabLabel(id, data)})), active: tab, focused: tabsFocused, windowColor: hoverColor, width: columns, y: tabRowY, x0: padding, pointer});
     for (const cell of strip.regions) hits.push({region: cell.region, command: cell.id === '' ? {kind: 'tabStep', delta: 1} : {kind: 'tab', tab: cell.id as AnamnesisTabId}});
     tabsSegs.push(...strip.segments);
     tabLights = tabRowLights(strip);
@@ -533,7 +545,7 @@ export function anamnesisLayout(input: {
           value: entry.value,
           ...(entry.tone ? {tone: entry.tone} : {}),
           interactive: Boolean(entry.target),
-          selected: tIdx !== undefined && tIdx === selTarget,
+          selected: !tabsFocused && tIdx !== undefined && tIdx === selTarget,
           hovered: Boolean(entry.target) && vRow === hoveredVirtualRow,
         };
       });
@@ -604,7 +616,7 @@ export function anamnesisLayout(input: {
           description: items[i]!.description,
           meta: items[i]!.meta,
           unread: items[i]!.unread,
-          selected: i === selIndex,
+          selected: !tabsFocused && i === selIndex,
           hovered: i === hoveredIndex,
           unreadColor: palette.anamnesis,
           hoverColor,
@@ -628,7 +640,7 @@ export function anamnesisLayout(input: {
     nextScroll.controls = scroll;
     controls.slice(scroll, scroll + listHeight).forEach((rowItem, offset) => {
       const idx = scroll + offset, rowY = listTop + offset;
-      const isSelected = idx === selIndex;
+      const isSelected = !tabsFocused && idx === selIndex;
       const region: Region = {y: rowY, x0: padding, x1: padding + columns};
       const isHovered = !confirm && inRegion(pointer, region);
       const labelText = rowItem.label;
@@ -655,15 +667,18 @@ export function anamnesisLayout(input: {
   const footerActions: {label: string; command: AnamnesisCommand}[] = [];
   if (confirm) {
     footerActions.push({label: 'y Confirm', command: {kind: 'confirm', yes: true}}, {label: 'any other key Cancel', command: {kind: 'confirm', yes: false}});
+  } else if (tabsFocused) {
+    footerActions.push({label: 'Enter Content', command: {kind: 'focus', tabs: false}}, {label: 'Tab Switch', command: {kind: 'tabStep', delta: 1}}, {label: 'Esc Back', command: {kind: 'back'}});
   } else if (open) {
     footerActions.push({label: 'e Edit', command: {kind: 'edit'}});
+    if (projectTarget(data, open)) footerActions.push({label: 'v Revision', command: {kind: 'revision'}});
     if (open.kind === 'memory') {
       const memory = data.memories.find(item => item.id === open!.id);
-      footerActions.push({label: 'd Delete', command: {kind: 'delete'}});
+      footerActions.push({label: 'x Delete', command: {kind: 'delete'}});
       if (memory) footerActions.push({label: memory.scope === 'project' ? 'p Promote' : 'p Demote', command: {kind: 'promote'}});
     } else {
       const skill = data.skills.find(item => item.id === open!.id);
-      footerActions.push({label: 'd Archive', command: {kind: 'delete'}});
+      footerActions.push({label: 'x Archive', command: {kind: 'delete'}});
       if (skill) footerActions.push({label: skill.scope === 'project' ? 'p Promote' : 'p Demote', command: {kind: 'promote'}});
     }
     footerActions.push({label: 'Esc Back', command: {kind: 'back'}});
@@ -676,7 +691,7 @@ export function anamnesisLayout(input: {
       footerActions.push(
         {label: 'Enter Open', command: {kind: 'open', index: -1}},
         {label: 'e Edit', command: {kind: 'edit'}},
-        {label: 'd Delete', command: {kind: 'delete'}},
+        {label: 'x Delete', command: {kind: 'delete'}},
         {label: memory.scope === 'project' ? 'p Promote' : 'p Demote', command: {kind: 'promote'}},
       );
     }
@@ -688,7 +703,7 @@ export function anamnesisLayout(input: {
       footerActions.push(
         {label: 'Enter Open', command: {kind: 'open', index: -1}},
         {label: 'e Edit', command: {kind: 'edit'}},
-        {label: 'd Archive', command: {kind: 'delete'}},
+        {label: 'x Archive', command: {kind: 'delete'}},
         {label: skill.scope === 'project' ? 'p Promote' : 'p Demote', command: {kind: 'promote'}},
       );
     }
@@ -714,7 +729,7 @@ export function anamnesisLayout(input: {
     rows,
     hits,
     footer: {text: footerText, actions: error || notice || status ? [] : footerActions},
-    state: {tab, selected, scroll: nextScroll, memoryFilter, skillFilter, ...(open ? {open} : {}), ...(confirm ? {confirm} : {}), ...(status ? {status} : {})},
+    state: {tab, tabsFocused, selected, scroll: nextScroll, memoryFilter, skillFilter, ...(open ? {open} : {}), ...(confirm ? {confirm} : {}), ...(status ? {status} : {})},
     bodyRows: listHeight,
     detailMaxScroll,
     overviewTargets,
@@ -729,7 +744,8 @@ export function stepAnamnesis(
   plan: AnamnesisLayout,
   data: AnamnesisData,
 ): {readonly state: AnamnesisViewState; readonly effect?: AnamnesisEffect} {
-  const {status: _status, ...current} = plan.state;
+  const {status: _status, ...base} = plan.state;
+  const current = {...base, tabsFocused: false};
   const shownMemories = visibleMemories(data, current.memoryFilter);
   const shownSkills = visibleSkills(data, current.skillFilter);
 
@@ -774,6 +790,11 @@ export function stepAnamnesis(
   }
 
   switch (command.kind) {
+    case 'focus': return {state: {...current, tabsFocused: command.tabs && !current.open}};
+    case 'adjacent': {
+      const next = ANAMNESIS_TABS[ANAMNESIS_TABS.indexOf(current.tab) + command.delta];
+      return {state: base.tabsFocused && next ? {...base, tab: next} : base};
+    }
     case 'clearFilter': {
       if (current.tab === 'memory' && current.memoryFilter !== 'all') {
         return {state: {...current, memoryFilter: 'all', selected: {...current.selected, memory: 0}, scroll: {...current.scroll, memory: 0}}};
@@ -811,7 +832,7 @@ export function stepAnamnesis(
       if (current.open) return {state: current};
       const idx = ANAMNESIS_TABS.indexOf(current.tab);
       const next = ANAMNESIS_TABS[(idx + ANAMNESIS_TABS.length + command.delta) % ANAMNESIS_TABS.length]!;
-      return {state: {...current, tab: next}};
+      return {state: {...base, tab: next}};
     }
     case 'move': {
       if (current.open) {
@@ -886,6 +907,10 @@ export function stepAnamnesis(
         state: {...current, selected: {...current.selected, skills: idx}, open: {kind: 'skill', id: item.id, scroll: 0}},
         effect: {kind: 'markRead', itemKind: 'skill', id: item.id},
       };
+    }
+    case 'revision': {
+      const target = current.open && projectTarget(data, current.open);
+      return target ? {state: current, effect: {kind: 'revision', target}} : {state: current};
     }
     case 'edit': {
       const target = activeItem();

@@ -30,6 +30,10 @@ test('一轮只有一行 Thinking：运行中携带实时时钟，结束后为�
   assert.equal(row.animation!.step!.state, 'running');
   assert.equal(thinkingRow(rowsOf({[id]: true}, id), id)!.animation!.step!.state, 'running');
   assert.match(row.displayText!, /^· Thinking · /, '运行中：角色思考点阵 + Thinking + 实时时钟');
+  const mark = (time: number, motion = true) => decorateRow(row, time, motion).segments!.find(s => s.selectionKey === id + ':icon')!;
+  assert.equal(mark(0).text.trim(), '⠋');
+  assert.equal(mark(100).text.trim(), '⠙');
+  assert.equal(mark(100, false).text.trim(), '·');
   f.store.appendMessage(id, '再确认');
   f.steps.close('failed');
   const done = thinkingRow(buildStageRows(f.store.getSnapshot(), 's', 'logox', 99, {}, null), id)!;

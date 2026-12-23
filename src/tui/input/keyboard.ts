@@ -5,6 +5,7 @@ import {messageFrame} from '../../runtime/message-frame.js';
 import {RowDocument} from '../timeline/row-document.js';
 import {demoActorFoldId, demoQuestionFoldId, demoSampleFoldIds, isFoldRow} from '../timeline/fold-id.js';
 import {perf} from '../../runtime/perf.js';
+import {useState, useRef} from 'react';
 import {useInput} from 'ink';
 import {DIRECTOR_ID, isDirector} from '../../runtime/director-id.js';
 import {inputKind} from '../../runtime/provenance.js';
@@ -13,6 +14,10 @@ import {defaultSceneFoldOpen, isFoldOpen} from '../../demo/scene.js';
 import type {ActorId} from '../../actors/ensemble.js';
 import {uiSettings} from '../../config/ui-settings.js';
 import {approvalModel, optionIndex} from '../interactions/approval-view.js';
+import {moveApproval} from '../interactions/answer-actions.js';
+import {approvalSheet} from '../interactions/approval-shell.js';
+import {questionDockTabsShown} from '../interactions/question-dock.js';
+import {questionTabNavigation} from '../interactions/tab-bar.js';
 import {reduceResponse} from '../interactions/response-draft.js';
 import {completionQuery} from '../commands/completion.js';
 import {copyToClipboard, pasteClipboard} from '../terminal/clipboard.js';
@@ -35,7 +40,18 @@ const foldableDemoCards: readonly {id: string; owner?: ActorId}[] = [
   {id: demoSampleFoldIds.memory},
 ];
 
-export function useKeyboard(ctx: ShellContext): void {
+/**
+ * Returns true while the docked form's tab bar owns the keyboard: its renderer draws the `❯ ` cursor on the active tab
+ * from it. `barFocus` holds the request id the bar belongs to, so a new request never inherits a stale focus.
+ */
+export function useQuestionNav(owner: string | undefined, focused: boolean) {
+  const barFocus = useRef('');
+  const [barOwner, setBarOwner] = useState('');
+  const focusBar = (requestId: string) => {if (barFocus.current === requestId) return; barFocus.current = requestId; setBarOwner(requestId);};
+  return {barFocus, focusBar, tabFocused: !!barOwner && barOwner === owner && focused, blurTabs: () => focusBar('')};
+}
+
+export function useKeyboard(ctx: ShellContext, {barFocus, focusBar}: ReturnType<typeof useQuestionNav>) {
   useInput((input, key) => {
     if (perf.active) perf.recordRender('input_key', 0);
     const {query, focus, close, scroll, activeDraft, activities, activity, actorNameOf, cancelledInputs, cardCursor, changeResponse, choosePermission, clearSelection,
@@ -45,8 +61,11 @@ export function useKeyboard(ctx: ShellContext): void {
       notice, onCancel, pending, plane, questionPanel, request, response, roles, scene, selection, sendSceneInput, sessionId, setAnchor,
       setCardCursor, setCompletion, setDetailOffset, setDraft, setEditingCustom, setExpanded, setFocus, setFocusedStop, setNotice,
       setScene, setSelectedActivityId, setSelectedRequestId, snapshot, stage, steerInput, stopActor, store, suggestionIndex,
-      suggestions, surface, switchView, timelineHeight, theater, planSidebar, anchors, composerBlurred, setComposerBlurred, keepTimeline} = ctx;
+      suggestions, surface, switchView, timelineHeight, theater, planSidebar, anchors, composerBlurred, setComposerBlurred, keepTimeline,
+      width, questionHeight} = ctx;
     plane?.noteInput();
+    // A docked tab bar owns the keyboard only while its own form is the focused one.
+    if (barFocus.current && (focus !== 'question' || questionPanel?.requestId !== barFocus.current)) focusBar('');
     if (key.eventType === 'release' || ctx.echoes?.active) return;
     if (ctx.messageActions?.key(ctx, input, key)) return;
     if (closing) {
@@ -243,6 +262,7 @@ export function useKeyboard(ctx: ShellContext): void {
       return;
     }
     if (!demoScene && focus === 'question' && request?.kind === 'permission' && response) {
+      if (key.eventType === 'repeat' && key.return) return;
       if (response.noting) {
         if (key.escape) {changeResponse(current => ({...current, noting: false, error: ''})); return;}
         if (key.return && !key.shift && !key.meta) {choosePermission(request, 'deny', response.text); return;}
@@ -257,7 +277,7 @@ export function useKeyboard(ctx: ShellContext): void {
         if (ctx.approvalExplicit && !key.ctrl && !key.meta && input.length === 1) {
           const at = optionIndex(approvalModel(request, actorNameOf(request)), input.toLowerCase());
           const option = approvalModel(request, actorNameOf(request)).options[at];
-          if (option) {choosePermission(request, option.id); return;}
+          if (option) {if (key.eventType !== 'repeat') choosePermission(request, option.id); return;}
         }
       }
     }
@@ -265,7 +285,12 @@ export function useKeyboard(ctx: ShellContext): void {
       store.interactions.cancel(request.requestId); setFocus('input'); return;
     }
     if (key.escape) {
-      if (!demoScene && focus === 'question' && request?.kind === 'permission') {ctx.deferApproval(); setFocus('input'); return;}
+      if (!demoScene && focus === 'question' && request?.kind === 'permission') {
+        ctx.deferApproval();
+        if (stage && approvalSheet()) setScene(prev => ({...prev, folds: {...prev.folds, [request.requestId]: false}}));
+        setFocus('input');
+        return;
+      }
       if (stage && focus === 'question' && request) {setScene(prev => ({...prev, folds: {...prev.folds, [request.activityId]: false, [request.requestId]: false}})); setFocus('input'); return;}
       if (editingCustom) { setEditingCustom(false); setFocus('input'); return; }
       if (demoScene && focus === 'question') {
@@ -323,6 +348,11 @@ export function useKeyboard(ctx: ShellContext): void {
     }
     if (key.pageUp || key.pageDown) { scroll((key.pageUp ? -1 : 1) * Math.max(1, timelineHeight - 1)); return; }
     if (key.ctrl && input === 'e') { setAnchor(null); return; }
+    if (ctx.startKeys && editableComposer && focus === 'input' && !editingCustom && !menuHeight && !draft.text && !key.ctrl && !key.shift && !key.meta && (key.upArrow || key.downArrow || key.return)) {
+      if (!key.return) ctx.startKeys.move(key.upArrow ? -1 : 1);
+      else if (key.eventType !== 'repeat') ctx.startKeys.open();
+      return;
+    }
     // The timeline is the focused region: arrows and Home/End move the reading position (typing, paste and a click on the composer wake the composer instead).
     if (composerBlurred && focus === 'input' && !editingCustom && !menuHeight && !key.ctrl && !key.meta && !key.shift && (key.upArrow || key.downArrow || key.home || key.end)) {
       if (key.upArrow || key.downArrow) scroll(key.upArrow ? -1 : 1);
@@ -360,20 +390,35 @@ export function useKeyboard(ctx: ShellContext): void {
         return;
       }
     }
-    if ((!inlineRequest || stage) && focus === 'question' && request && response && (key.upArrow || key.downArrow)) {
-      if (request.kind === 'permission' && !response.noting) ctx.setApprovalExplicit(true);
-      changeResponse(current => request.kind === 'permission'
-        ? current.noting ? current : (() => {
-          const count = approvalModel(request, '').options.length;
-          return {...current, selected: ((current.selected + (key.upArrow ? -1 : 1)) % count + count) % count, error: ''};
-        })()
-        : reduceResponse(request, current, {kind: 'move', delta: key.upArrow ? -1 : 1}));
-      return;
+    // The docked form's tab bar is a focus stop only while the box is tall enough to draw it: ↑ on the question's first
+    // row reaches it, ↓ or Enter returns to the content, and ← / → change question (or the review page) only there. Any
+    // other key leaves it, so typing, Tab, Enter and Esc keep their meaning and ← / → never step pages mid-edit.
+    if (questionPanel && response && focus === 'question') {
+      const barShown = ctx.questionTabsShown ?? questionDockTabsShown(questionPanel, response, width, questionHeight);
+      const step = barShown ? questionTabNavigation(key, barFocus.current === questionPanel.requestId, response.selected === 0) : undefined;
+      if (step === 'tabs') {focusBar(questionPanel.requestId); return;}
+      if (step === 'body') {focusBar(''); return;}
+      if (step === 'stay') return;
+      if (step === 'prev') {
+        if (response.review || response.questionIndex > 0) changeResponse(current => reduceResponse(questionPanel, current, {kind: 'back'}));
+        return;
+      }
+      if (step === 'next') {
+        // The bar's last tab is Submit: stepping past the last question opens the review page.
+        if (response.review) return;
+        const index = response.questionIndex + 1;
+        changeResponse(current => reduceResponse(questionPanel, current, {kind: 'jump', index}));
+        return;
+      }
+      if (barFocus.current === questionPanel.requestId) focusBar('');
+      // Only a typed answer has a caret: on an option row (or the review page) ← / → move nothing, so they never
+      // pull the selection onto the input row either.
+      if ((key.leftArrow || key.rightArrow) && !freeAnswer) return;
     }
-    // Left steps back to the previous question (or from the review page to the last one) unless it moves the caret of a typed answer.
-    if (questionPanel && focus === 'question' && response && key.leftArrow && !key.ctrl && !key.meta && !key.shift
-      && (response.review || response.questionIndex > 0 || response.returnToReview) && (!freeAnswer || activeDraft.cursor === 0)) {
-      changeResponse(current => reduceResponse(questionPanel, current, {kind: 'back'}));
+    if ((!inlineRequest || stage) && focus === 'question' && request && response && (key.upArrow || key.downArrow)) {
+      const delta = key.upArrow ? -1 : 1;
+      if (request.kind === 'permission') moveApproval(ctx, request, delta);
+      else changeResponse(current => reduceResponse(request, current, {kind: 'move', delta}));
       return;
     }
     if (questionPanel && focus === 'question' && response && input === ' ' && !key.ctrl && !key.meta

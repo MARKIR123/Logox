@@ -58,7 +58,7 @@ test('settings: open header, quiet controls and group labels at each width tier'
         assert.ok(lines.every(line => width(line) <= columns), columns + ': no row is wider than the screen');
         const text = ui.screen();
         assert.match(lines[0]!, /^ +Settings/); assert.doesNotMatch(lines[0]!, /unsaved/);
-        if (columns === 38) for (const label of ['Tool card tint', 'Context bar width', 'Theater graphics', 'Theater size', 'Theater shadows']) assert.ok(text.includes(label), label);
+        if (columns === 38) for (const label of ['Tool card tint', 'Context bar width', 'Critter graphics', 'Critter size', 'Critter shadows']) assert.ok(text.includes(label), label);
         if (columns >= 108) assert.doesNotMatch(text, /Appearance · /);
         else assert.ok(text.indexOf('Appearance · ') < text.indexOf('Theme') && text.indexOf('Theme') < text.indexOf('Splash · '));
         assert.match(lines[rowOf(lines, 'Theme')]!, /❯ Theme +logox-dark ›/);
@@ -148,10 +148,11 @@ test('keyboard: arrows choose and change, Space toggles, the unsaved count follo
   try {
     for (const key of ['w', 'a', 'd', ' ', '\x1b[C']) await ui.key(key);
     assert.match(ui.screen(), /❯ Theme/); assert.deepEqual(ui.calls.opened, []);
-    await ui.key('\x1b[B'); await ui.key('\x1b[C');
+    await ui.key('\x1b[B\x1b[B'); await ui.key('\x1b[C');
     assert.match(ui.screen(), /Settings · 1 unsaved/); assert.match(ui.screen(), /‹ Underline _ ›/);
     await ui.key('\x1b[D'); assert.doesNotMatch(ui.screen(), /Settings · .*unsaved/, 'back to the saved value is no change');
-    await ui.key('\x1b[D'); assert.match(ui.screen(), /‹ Bar \| ›/, 'left wraps around');
+    await ui.key('\x1b[D'); assert.doesNotMatch(ui.screen(), /Settings · .*unsaved/, 'left stays at the first option');
+    await ui.key('d'); await ui.key('d'); await ui.key('d'); assert.match(ui.screen(), /‹ Bar \| ›/);
     await ui.key('\x1b[B'); await ui.key(' ');
     assert.match(ui.screen(), /❯ Animations +\[ \] Off \*/, 'Space toggles a checkbox'); assert.match(ui.screen(), /Settings · 2 unsaved/);
     await ui.key('\x1b[B'); await ui.key('\x1b[B'); await ui.key('\x1b[B'); await ui.key('\x1b[C'); await ui.key('\x1b[C');
@@ -168,7 +169,7 @@ test('Enter steps a clean value; Ctrl+S saves from a page row', async () => {
   const ui = await mount(f.items(), f.pages);
   try {
     await ui.key('\r'); assert.deepEqual(ui.calls.opened, ['theme'], 'Enter on the Theme row opens the /theme page'); assert.equal(ui.calls.discards, 0);
-    await ui.key('\x1b[B'); await ui.key('\r'); assert.equal(ui.calls.discards, 0); assert.deepEqual(ui.calls.saved, []); assert.match(ui.screen(), /‹ Underline _ › \*/);
+    await ui.key('\x1b[B\x1b[B'); await ui.key('\r'); assert.equal(ui.calls.discards, 0); assert.deepEqual(ui.calls.saved, []); assert.match(ui.screen(), /‹ Underline _ › \*/);
     await ui.key('\x1b[C'); await ui.key('\x1b[F'); assert.match(ui.screen(), /Enter Open.*Ctrl\+S Save/);
     await ui.key('\x13'); assert.equal(ui.calls.saved.length, 1);
   } finally {await ui.close(); await f.close();}
@@ -214,7 +215,7 @@ test('Esc with unsaved changes asks inline; n keeps editing, y discards, both ar
   const ui = await mount(f.items(), f.pages);
   try {
     await ui.key('\x1b'); assert.equal(ui.calls.discards, 1, 'nothing to lose, nothing to ask');
-    await ui.key('\x1b[B'); await ui.key('\x1b[C'); await ui.key('\x1b');
+    await ui.key('\x1b[B\x1b[B'); await ui.key('\x1b[C'); await ui.key('\x1b');
     assert.match(ui.screen(), /Discard 1 unsaved change\?\s+y Discard · n Keep editing/);
     assert.equal(ui.calls.discards, 1);
     await ui.key('\r'); assert.equal(ui.calls.discards, 1, 'Enter never discards by accident');
@@ -264,7 +265,7 @@ test('hover highlights rows and footer buttons without moving rows', async () =>
     const initial = count();
     await ui.move(ui.lines()[cursor]!.indexOf('Cursor'), cursor); assert.match(ui.screen(), /❯ Theme/, 'hover never moves the selection');
     assert.ok(count() > initial, 'the hovered row repaints in the window colour');
-    await ui.key('\x1b[B');
+    await ui.key('\x1b[B\x1b[B');
     await ui.move(6, rowOf(ui.lines(), 'Tool card tint'));
     assert.match(ui.screen(), /❯ Cursor +‹ Block █ ›/);
     assert.ok(ui.lines().filter(line => line.includes('‹')).length > 1);
@@ -281,7 +282,7 @@ test('a sub-page draws over the settings, Esc returns, and the drafts underneath
   const sub: SettingsSubPage = {id: 'shortcuts', title: 'Shortcuts', tabs, initialTab: 'shortcuts'};
   const ui = await mount(f.items(), f.pages);
   try {
-    await ui.key('\x1b[B'); await ui.key('\x1b[C'); assert.match(ui.screen(), /1 unsaved/);
+    await ui.key('\x1b[B\x1b[B'); await ui.key('\x1b[C'); assert.match(ui.screen(), /1 unsaved/);
     await ui.rerender({sub});
     assert.match(ui.screen(), /Shortcuts/); assert.match(ui.screen(), /Ctrl\+S {2}save/); assert.doesNotMatch(ui.screen(), /Appearance · /);
     await ui.key('\x1b[B'); await ui.key('\r'); assert.deepEqual(ui.calls.saved, [], 'settings keys are inert while the sub-page is open');
@@ -303,7 +304,7 @@ test('saving locks the page and an error stays in the footer with the drafts int
   const f = await settingsFixture();
   const ui = await mount(f.items(), f.pages);
   try {
-    await ui.key('\x1b[B'); await ui.key('\x1b[C');
+    await ui.key('\x1b[B\x1b[B'); await ui.key('\x1b[C');
     await ui.rerender({saving: true}); assert.match(ui.screen(), /Saving…/);
     await ui.key('\x1b[C'); await ui.key('\r'); assert.deepEqual(ui.calls.saved, []); assert.match(ui.screen(), /‹ Underline _ ›/);
     await ui.rerender({error: 'Cursor was not saved: disk full'});
@@ -324,7 +325,7 @@ test('the layout plan is the single source for drawing and hit regions', async (
     assert.deepEqual(plan.hits.filter(hit => hit.region.y === 5).map(hit => hit.command.kind), [], 'the description is inert');
     const hovered = settingsLayout({...common, view, pointer: {x: 6, y: 5}});
     assert.deepEqual(hovered.hits.filter(hit => hit.region.y === 5).map(hit => hit.command.kind), [], 'hover adds no arrow hits');
-    const cursor = settingsLayout({...common, view: {...view, selected: 1}}).hits.filter(hit => hit.region.y === 5);
+    const cursor = settingsLayout({...common, view: {...view, selected: 2}}).hits.filter(hit => hit.region.y === 6);
     assert.deepEqual(cursor.map(hit => hit.command.kind), ['change', 'change', 'select'], 'narrow regions come before the row-wide one');
     assert.ok(cursor[0]!.region.x1 === cursor[0]!.region.x0 + 1 && cursor[1]!.region.x1 === cursor[2]!.region.x1 - 2, 'the arrows are one cell at the value block edges');
     assert.deepEqual(changedDrafts(items, {cursor: 'Bar |', animations: true, ghost: 1}), {cursor: 'Bar |'}, 'unchanged and unknown drafts are not changes');
@@ -355,17 +356,15 @@ test('the compact header searches and × checks an in-progress edit even with a 
   } finally {await ui.close(); await f.close();}
 });
 
-test('boolean arrows toggle in either direction and Enter does not save a pending draft', async () => {
+test('boolean arrows set a side idempotently and Enter toggles without saving', async () => {
   const f = await settingsFixture();
   const ui = await mount(f.items(), f.pages, 90, 24);
   try {
-    await ui.key('\x1b[B\x1b[B');
-    for (const key of ['\x1b[C', '\x1b[D']) {
-      await ui.key(key); assert.match(ui.screen(), /Animations +\[ \] Off \*/);
-      assert.match(ui.screen(), /Default On/);
-      await ui.key(key); assert.match(ui.screen(), /Animations +\[✓\]/);
-      assert.doesNotMatch(ui.screen(), /Settings · .*unsaved|Backspace Reset/);
-    }
+    await ui.key('\x1b[B\x1b[B\x1b[B');
+    await ui.key('a'); await ui.key('\x1b[D'); assert.match(ui.screen(), /Animations +\[ \] Off \*/);
+    assert.match(ui.screen(), /Default On/);
+    await ui.key('d'); await ui.key('\x1b[C'); assert.match(ui.screen(), /Animations +\[✓\]/);
+    assert.doesNotMatch(ui.screen(), /Settings · .*unsaved|Backspace Reset/);
     await ui.key('\r'); await ui.key('\r'); assert.deepEqual(ui.calls.saved, []);
     await ui.key('\r'); await ui.key('\x13'); assert.deepEqual(ui.calls.saved, [{animations: false}]);
   } finally {await ui.close(); await f.close();}
@@ -375,7 +374,7 @@ test('narrow numeric reset stays clickable and reverts only the selected draft',
   const f = await settingsFixture();
   const ui = await mount(f.items(), f.pages, 38, 16);
   try {
-    await ui.key('s'); await ui.key('d'); await ui.key('/'); await ui.key('context bar width'); await ui.key('\r'); await ui.key('d');
+    await ui.key('s'); await ui.key('s'); await ui.key('d'); await ui.key('/'); await ui.key('context bar width'); await ui.key('\r'); await ui.key('d');
     assert.match(ui.screen(), /Range .*step 4/);
     const row = rowOf(ui.lines(), 'Backspace Reset');
     await ui.click(ui.lines()[row]!.indexOf('Reset'), row);

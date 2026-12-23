@@ -30,7 +30,8 @@ test('内置身份、颜色、参数和嵌套快照不可变', () => {
   const catalog = new ActorCatalog('.');
   assert.deepEqual(catalog.list().map(role => [role.id, role.context.keep_recent_rounds, role.context.keep_recent_tools]),
     [['logox', 2, 2], ['aletheia', 0, 2], ['techne', 0, 2], ['kalon', 0, 0]]);
-  assert.equal(catalog.find('techne')?.symbol, '⊞');
+  assert.equal(catalog.find('techne')?.symbol, '⬡');
+  assert.equal(catalog.find('aletheia')?.symbol, '◬');
   assert.equal(Reflect.set(catalog.find('kalon')!.context, 'keep_recent_tools', 99), false);
   for (const actor of catalog.list()) assert.deepEqual(parseActor(serializeActor(actor)), actor);
 });

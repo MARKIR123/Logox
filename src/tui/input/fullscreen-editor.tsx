@@ -1,45 +1,29 @@
 import {useMemo, useRef, useState} from 'react';
-import {Box, Text, useInput, usePaste} from 'ink';
-import stringWidth from 'string-width';
-import {palette} from '../appearance/theme.js';
-import {panePadding} from '../components/panel-frame.js';
-import {useAccent, useHoverColor, useMouse} from '../terminal/mouse.js';
-import {clipLine, safeText} from '../terminal/text.js';
+import {useInput, usePaste} from 'ink';
+import {useAccent, useMouse} from '../terminal/mouse.js';
+import {Caret} from '../terminal/caret.js';
 import {DraftLine} from './draft-line.js';
+import {editorShell, type EditorHit, type EditorPaint} from './editor-shell.js';
 import {pastedImageFile} from '../../context/images.js';
 import {pasteClipboard, clipboardInsertion, pastedImagePath} from '../terminal/clipboard.js';
 import {cursorAt, erase, imageLinkAt, removeDraftSelection, graphemes, inputViewport, insert, layoutInput, move, moveToLineEdge, moveVertical, moveWord, type Draft} from './editor.js';
 
 export const COMPOSER_EXPAND_LABEL = '⛶';
 export const COMPOSER_EXPAND_PADDING = 1;
-
-/** Editing geometry is shared by drawing, mouse hit testing and the native caret. */
-export function fullscreenEditorLayout(width: number, height: number) {
-  width = Math.max(1, width); height = Math.max(1, height);
-  const padding = panePadding(width), columns = Math.max(1, width - padding * 2 - 1);
-  const top = height >= 5 ? 1 : 0, header = height >= 2 ? 1 : 0;
-  const footer = height >= 3 ? 1 : 0, bottom = height >= 6 ? 1 : 0;
-  const bodyY = top + header, bodyHeight = height - top - header - footer - bottom;
-  const collapse = width >= 18 ? '[Collapse]' : '[↙]';
-  const send = width >= 12 ? '[Send]' : '[↵]';
-  return {width, height, padding, columns, top, header, footer, bottom, bodyY, bodyHeight,
-    collapse, collapseX: Math.max(0, width - stringWidth(collapse)),
-    send, sendX: Math.max(0, width - stringWidth(send)), footerY: height - bottom - footer};
-}
+export {fullscreenEditorLayout} from './classic-editor.js';
 
 type ChangeDraft = (update: (draft: Draft) => Draft) => void;
 
 /** A view over the caller's draft, never a second editable copy or a task dispatcher. */
-export function FullscreenEditor({imageDir: dir, openImage, flash, draft, width, height, title = 'Compose', notice = '', disabled = false, onEdit, onCollapse, onSubmit, onSteer, onCopy, onInterrupt, onClose, onCursor, scrollOffset, onScroll: setScrollOffset}: {
+export function FullscreenEditor({imageDir: dir, openImage, flash, draft, width, height, title = 'Compose', to, motion = true, notice = '', disabled = false, onEdit, onCollapse, onSubmit, onSteer, onCopy, onInterrupt, onClose, scrollOffset, onScroll: setScrollOffset}: {
   imageDir?: string; openImage?(path: string): void; flash?(message: string, duration: number, tone: 'success' | 'warning'): void;
-  draft: Draft; width: number; height: number; title?: string; notice?: string; disabled?: boolean;
+  draft: Draft; width: number; height: number; title?: string; to?: EditorPaint['to']; motion?: boolean; notice?: string; disabled?: boolean;
   onEdit: ChangeDraft; onCollapse(): void; onSubmit(): void; onSteer(): void;
   onCopy(text: string): void | boolean; onInterrupt(): void; onClose(): void;
-  onCursor(position: {x: number; y: number} | undefined): void;
-  /** null follows the caret; host-owned scrolling commits with the sole native cursor owner. */
+  /** null follows the caret; the host owns the scrolling. */
   scrollOffset: number | null; onScroll(offset: number | null): void;
 }) {
-  const geometry = fullscreenEditorLayout(width, height);
+  const geometry = editorShell().layout(width, height);
   const layout = useMemo(() => layoutInput(draft, geometry.columns), [draft, geometry.columns]);
   const anchor = draft.anchor ?? null;
   const anchorRef = useRef<number | null>(anchor);
@@ -57,10 +41,10 @@ export function FullscreenEditor({imageDir: dir, openImage, flash, draft, width,
   const start = scrollOffset === null ? follow.start : Math.max(0, Math.min(maxStart, scrollOffset));
   previousStart.current = start;
   const caretVisible = layout.cursorRow >= start && layout.cursorRow < start + geometry.bodyHeight;
-  onCursor(caretVisible && !disabled ? {
+  const caret = caretVisible && !disabled ? {
     x: Math.min(geometry.width - 1, geometry.padding + layout.cursorColumn),
     y: geometry.bodyY + layout.cursorRow - start,
-  } : undefined);
+  } : undefined;
   const selected = anchor !== null && anchor !== draft.cursor ? {start: Math.min(anchor, draft.cursor), end: Math.max(anchor, draft.cursor)} : null;
   const removeSelection = (current: Draft, at: number | null): Draft => {
     if (at === null || at === current.cursor) return current;
@@ -134,7 +118,7 @@ export function FullscreenEditor({imageDir: dir, openImage, flash, draft, width,
   });
   const drag = useRef(false);
   const [hover, setHover] = useState<'collapse' | 'send' | number | null>(null);
-  const hoverColor = useHoverColor(palette.strong), accent = useAccent();
+  const accent = useAccent();
   useMouse(event => {
     if (disabled) return;
     if (event.action === 'release') {drag.current = false; return;}
@@ -143,8 +127,8 @@ export function FullscreenEditor({imageDir: dir, openImage, flash, draft, width,
       return;
     }
     const inBody = event.y >= geometry.bodyY && event.y < geometry.bodyY + geometry.bodyHeight;
-    const hit = geometry.header && event.y === geometry.top && event.x >= geometry.collapseX ? 'collapse'
-      : geometry.footer && event.y === geometry.footerY && event.x >= geometry.sendX ? 'send'
+    const over = (at: EditorHit | undefined) => !!at && event.y === at.y && event.x >= at.x && event.x < at.x + at.width;
+    const hit = over(geometry.collapseHit) ? 'collapse' : over(geometry.sendHit) ? 'send'
       : inBody ? imageLinkAt(layout, start + event.y - geometry.bodyY, event.x - geometry.padding) ?? null : null;
     if (event.action === 'move') {setHover(hit); return;}
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
@@ -164,24 +148,9 @@ export function FullscreenEditor({imageDir: dir, openImage, flash, draft, width,
       onEdit(current => ({...current, cursor, ...(at === null ? {} : {anchor: at})}));
     }
   });
-  const footer = notice ? safeText(notice).replace(/\n/g, ' ') : geometry.width >= 65
-    ? 'Enter / Shift+Enter Newline · Ctrl+Enter Send · Esc Back' : 'Enter Newline · ^Enter Send · Esc Back';
-  const rule = <Box height={1} flexShrink={0}><Text color={palette.composerBorder}>{'─'.repeat(geometry.width)}</Text></Box>;
-  return <Box width={geometry.width} height={geometry.height} overflow="hidden" flexDirection="column">
-    {Boolean(geometry.top) && rule}
-    {Boolean(geometry.header) && <Box height={1} flexShrink={0}>
-      <Box width={geometry.collapseX} overflow="hidden"><Text bold color={accent} wrap="truncate">{clipLine(safeText(title), Math.max(0, geometry.collapseX - 1))}</Text></Box>
-      <Text color={hover === 'collapse' ? hoverColor : palette.muted} bold={hover === 'collapse'}>{clipLine(geometry.collapse, geometry.width)}</Text>
-    </Box>}
-    <Box height={geometry.bodyHeight} flexShrink={0} flexDirection="column" overflow="hidden" paddingX={geometry.padding}>
-      {layout.lines.slice(start, start + geometry.bodyHeight).map((line, index) => <Box key={start + index} height={1} flexShrink={0} overflow="hidden">
-        <Text wrap="truncate" color={palette.composerFg}><DraftLine line={line} selection={selected} hover={typeof hover === 'number' ? hover : undefined}/></Text>
-      </Box>)}
-    </Box>
-    {Boolean(geometry.footer) && <Box height={1} flexShrink={0}>
-      <Box width={geometry.sendX} overflow="hidden"><Text color={notice ? accent : palette.muted} wrap="truncate">{clipLine(footer, Math.max(0, geometry.sendX - 1))}</Text></Box>
-      <Text color={draft.text.trim() ? hover === 'send' ? hoverColor : palette.fg : palette.muted} bold={hover === 'send' && Boolean(draft.text.trim())}>{clipLine(geometry.send, geometry.width)}</Text>
-    </Box>}
-    {Boolean(geometry.bottom) && rule}
-  </Box>;
+  const shell = editorShell(), selection = selected, linked = typeof hover === 'number' ? hover : undefined;
+  return <shell.View geometry={geometry} title={title} to={to} notice={notice} accent={accent} hover={typeof hover === 'string' ? hover : undefined} canSend={Boolean(draft.text.trim())}
+    empty={!draft.text} motion={motion} start={start} row={layout.cursorRow} total={layout.lines.length} caret={caret && <Caret at={caret}/>}
+    lines={selectionBg => layout.lines.slice(start, start + geometry.bodyHeight).map((line, index) =>
+      <DraftLine key={start + index} line={line} selection={selection} hover={linked} {...(selectionBg ? {selectionBg} : {})}/>)}/>;
 }

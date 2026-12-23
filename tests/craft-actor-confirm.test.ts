@@ -13,7 +13,7 @@ test('confirm page shows identity, scope, path, role, memory and persona with Cr
   assert.equal(question.question, 'Add Mneme · Archivist to the team?');
   assert.deepEqual(question.options?.map(option => option.id), ['create', 'cancel']);
   assert.ok(!question.hideCustomInput);
-  for (const part of ['◎ Mneme · Archivist', 'every project', '/home/u/.logox/actors/mneme.md', 'Role: ', 'Memory: ', 'Persona: ']) assert.ok(question.detail?.includes(part), part);
+  for (const part of [`${actor.symbol} Mneme · Archivist`, 'every project', '/home/u/.logox/actors/mneme.md', 'Role: ', 'Memory: ', 'Persona: ']) assert.ok(question.detail?.includes(part), part);
   const replace = craftConfirmPage({actor, scope: 'project', path: 'p', content: '', previous: 'old'});
   assert.match(replace.questions[0]!.question, /^Replace the profile/);
   assert.match(replace.questions[0]!.detail ?? '', /this project/);

@@ -140,16 +140,24 @@ test('tabs switch by keyboard and mouse; the page shows header, parameters, sess
   const ui = await mount(f.data, {home: f.home});
   try {
     let lines = ui.lines();
-    assert.match(lines[1]!, /^ {2}◈ Logox {3}✧ Kalon {3}⊞ Techne {3}◎ Aletheia/);
+    assert.match(lines[1]!, /^ {2}◈ Logox {3}✧ Kalon {3}⬡ Techne {3}◬ Aletheia/);
     assert.match(ui.screen(), /◈ Logox · Director/);
     assert.match(lines[rowOf(lines, 'Model')]!, /Model +.*follows session/);
     assert.match(ui.screen(), /keeps 0 rounds and 2 tool results · compacts at 84% \(167k\)/);
     await ui.key(RIGHT);
+    assert.match(ui.screen(), /◈ Logox · Director/);
+    await ui.key(UP); await ui.key(LEFT);
+    assert.match(ui.lines()[1]!, /❯ ◈ Logox/);
+    await ui.key(RIGHT);
+    assert.match(ui.lines()[1]!, /❯ ✧ Kalon/);
+    await ui.key('e'); await ui.key('m'); await ui.key('\r');
+    assert.deepEqual(ui.calls.edits, []); assert.deepEqual(ui.calls.models, []);
+    assert.doesNotMatch(ui.lines()[1]!, /❯/);
     assert.match(ui.screen(), /✧ Kalon · Aesthete/);
     assert.match(ui.screen(), /Model +kalon-model · high +set for Kalon/);
     assert.match(ui.screen(), /[+] project [\s\S]*project/);
-    await ui.key(TAB); assert.match(ui.screen(), /⊞ Techne · Builder/);
-    await ui.key(LEFT); await ui.key(LEFT); assert.match(ui.screen(), /◈ Logox · Director/);
+    await ui.key(TAB); assert.match(ui.screen(), /⬡ Techne · Builder/);
+    await ui.key('\x1b[Z'); await ui.key('\x1b[Z'); assert.match(ui.screen(), /◈ Logox · Director/);
     await ui.click(12, 1); assert.match(ui.screen(), /✧ Kalon · Aesthete/, 'clicking a tab selects it');
     lines = ui.lines();
     assert.match(lines[rowOf(lines, 'Tools ·')]!, /Tools · \d+ +›$/);
@@ -165,7 +173,7 @@ const selectedRow = (lines: readonly string[]) => lines.findIndex(line => SELECT
 const selectedText = (ui: {lines(): string[]}) => ui.lines()[selectedRow(ui.lines())] ?? '(nothing selected)';
 const lastRowOf = (lines: readonly string[], text: string) => {const at = lines.findLastIndex(line => line.includes(text)); assert.ok(at >= 0, 'row with ' + text + '\n' + lines.join('\n')); return at;};
 /** Opens the Skills tree of Kalon from the main page. */
-async function openKalonSkills(ui: Awaited<ReturnType<typeof mount>>) {await ui.key(RIGHT); await ui.key(DOWN); await ui.key(DOWN); await ui.key('\r');}
+async function openKalonSkills(ui: Awaited<ReturnType<typeof mount>>) {await ui.key(TAB); await ui.key(DOWN); await ui.key(DOWN); await ui.key('\r');}
 
 test('skills tree: scope roots open and deeper folders closed, counts, marks and the Archived branch', async () => {
   const f = await fixture();
@@ -184,7 +192,7 @@ test('skills tree: scope roots open and deeper folders closed, counts, marks and
   } finally {await ui.close(); await f.close();}
 });
 
-test('skills tree: Space folds and unfolds, Space on a leaf closes its folder, arrows switch the actor, Enter toggles a folder or opens a skill, Esc keeps the tree', async () => {
+test('skills tree: Space folds and unfolds, Space on a leaf closes its folder, actor switching stays on the tab strip, Enter toggles a folder or opens a skill, Esc keeps the tree', async () => {
   const f = await fixture();
   const ui = await mount(f.data, {home: f.home});
   try {
@@ -202,10 +210,11 @@ test('skills tree: Space folds and unfolds, Space on a leaf closes its folder, a
     assert.match(ui.screen(), /Built-in · 1(?! ▾)/, 'Space on an open root closes it');
     await ui.key('\r');
     assert.match(ui.screen(), /Built-in · 1 ▾/, 'Enter toggles a folder');
-    await ui.key(RIGHT);
-    assert.match(ui.screen(), /⊞ Techne/, '→ switches the actor in a tree');
+    await ui.key('d'); assert.match(selectedText(ui), /Built-in/);
+    await ui.key('w'); await ui.key('d');
+    assert.match(ui.lines()[1]!, /❯ ⬡ Techne/);
     assert.match(ui.lines()[2]!, /^ {2}Skills$/);
-    await ui.key(LEFT);
+    await ui.key(LEFT); await ui.key(DOWN);
     assert.match(ui.screen(), /✧ Kalon/);
     // Open the user branch down to palette and read it.
     while (!/User/.test(selectedText(ui))) await ui.key(DOWN);
@@ -347,11 +356,11 @@ test('the page counts only live skills; archived ones are a separate list', asyn
   } finally {await f.close();}
 });
 
-test('the Tools list is the same tree: folders closed by default, Enter, clicks and Space toggle, arrows switch the actor', async () => {
+test('the Tools list is the same tree: folders closed by default, Enter, clicks and Space toggle, actor switching stays on the tab strip', async () => {
   const f = await fixture();
   const ui = await mount(f.data, {home: f.home});
   try {
-    await ui.key(RIGHT); await ui.key(DOWN); await ui.key('\r');
+    await ui.key(TAB); await ui.key(DOWN); await ui.key('\r');
     assert.match(ui.lines()[2]!, /^ {2}Tools$/);
     assert.match(ui.screen(), /coordination · \d+(?! ▾)/); assert.match(ui.screen(), /mcp:playwright · 1(?! ▾)/);
     assert.doesNotMatch(ui.screen(), /browser_click/);
@@ -360,11 +369,32 @@ test('the Tools list is the same tree: folders closed by default, Enter, clicks 
     await ui.key(DOWN); await ui.key('\r');
     assert.match(ui.lines()[2]!, /^ {2}Tools › mcp:playwright › browser_click$/);
     assert.match(ui.screen(), /ref +string +required/);
+    await ui.key(LEFT); await ui.key(RIGHT); await ui.key(UP);
+    assert.match(ui.lines()[1]!, /❯ ✧ Kalon/);
+    await ui.key(DOWN);
+    assert.match(ui.lines()[2]!, /browser_click/);
     await ui.key('\x1b');
     assert.match(selectedText(ui), /browser_click/);
     await ui.key(SPACE); assert.match(selectedText(ui), /mcp:playwright · 1 ▸/);
-    await ui.key(RIGHT); assert.match(ui.screen(), /⊞ Techne/);
+    await ui.key(TAB); assert.match(ui.screen(), /⬡ Techne/);
     assert.match(ui.lines()[2]!, /^ {2}Tools$/);
+  } finally {await ui.close(); await f.close();}
+});
+
+test('empty Tools still reaches the actor strip; its last actor stays visible and Right stops there', async () => {
+  const f = await fixture();
+  const actors = f.data.actors.map(actor => ({...actor, tools: []}));
+  const last = actors.at(-1)!;
+  const ui = await mount({...f.data, actors, initial: last.id}, {home: f.home, columns: 22, rows: 40});
+  try {
+    await ui.key(DOWN); await ui.key('\r');
+    assert.match(ui.screen(), /No tools/);
+    await ui.key(UP); await ui.key(RIGHT);
+    assert.ok(ui.lines()[1]!.includes('❯ ' + last.glyph));
+    await ui.key('\r'); await ui.key('\r');
+    assert.match(ui.lines()[2]!, /Tools/);
+    assert.doesNotMatch(ui.lines()[1]!, /❯/);
+    assert.deepEqual(ui.calls.models, []);
   } finally {await ui.close(); await f.close();}
 });
 
@@ -375,10 +405,10 @@ test('the page opens on the Skills tree when the data says so, each actor keeps 
     assert.match(ui.screen(), /✧ Kalon/); assert.match(ui.lines()[2]!, /^ {2}Skills$/);
     await ui.click(10, rowOf(ui.lines(), 'kalon · '));
     assert.match(ui.screen(), /kalon · 1 ▾/);
-    await ui.key(RIGHT);
-    assert.match(ui.screen(), /⊞ Techne/); assert.match(ui.lines()[2]!, /^ {2}Skills$/);
+    await ui.key(TAB);
+    assert.match(ui.screen(), /⬡ Techne/); assert.match(ui.lines()[2]!, /^ {2}Skills$/);
     assert.doesNotMatch(ui.screen(), /kalon · \d+ ▾/, 'another actor starts from the defaults');
-    await ui.key(LEFT);
+    await ui.key('\x1b[Z');
     assert.match(ui.screen(), /✧ Kalon/); assert.match(ui.screen(), /kalon · 1 ▾/, 'the expansion of the first actor is kept');
     await ui.key('\x1b'); assert.match(ui.screen(), /Parameters/);
     assert.match(ui.lines()[rowOf(ui.lines(), 'Skills ·')]!, /Skills · 3 +›$/, 'the count on the main page is live skills only');
@@ -389,15 +419,15 @@ test('e edits the prompt in view; m and a click on Model open the picker; footer
   const f = await fixture();
   const ui = await mount(f.data, {home: f.home});
   try {
-    await ui.key(RIGHT);
+    await ui.key(TAB);
     await ui.key('e');
     assert.equal(ui.calls.edits[0], join(f.home, '.logox', 'actors', 'kalon', 'persona.md'));
     await ui.key('m'); assert.deepEqual(ui.calls.models, ['kalon']);
     await ui.click(10, rowOf(ui.lines(), 'Model')); assert.deepEqual(ui.calls.models, ['kalon', 'kalon']);
     const footerRow = ui.lines().length - 2, footer = ui.lines()[footerRow]!;
-    assert.match(footer, /^ {2}←→ actor · ↑↓ scroll · Enter open · m model · e edit · Esc back/);
-    await ui.click(footer.indexOf('←→') + 1, footerRow);
-    assert.match(ui.screen(), /⊞ Techne · Builder/);
+    assert.match(footer, /^ {2}Tab actor · ↑↓ scroll · Enter open · m model · e edit · Esc back/);
+    await ui.click(footer.indexOf('Tab') + 1, footerRow);
+    assert.match(ui.screen(), /⬡ Techne · Builder/);
   } finally {await ui.close(); await f.close();}
 });
 
@@ -410,6 +440,12 @@ test('the wheel scrolls the page; narrow widths keep every row inside the screen
       const before = ui.screen();
       await ui.wheel(5, 8, 1); await ui.wheel(5, 8, 1);
       assert.notEqual(ui.screen(), before, 'wheel scrolls');
+      await ui.key('\x1b[F');
+      const bottom = ui.screen();
+      assert.doesNotMatch(bottom, /❯ Model/);
+      await ui.key('\r');
+      assert.deepEqual(ui.calls.models, []);
+      assert.equal(ui.screen(), bottom);
       assert.ok(ui.lines().every(line => [...line].length <= columns));
     } finally {await ui.close();}
   }

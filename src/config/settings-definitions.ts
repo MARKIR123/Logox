@@ -1,4 +1,7 @@
 import {defaultGaugeCells, gaugeCellChoices, type StatusbarAppearance, type StatusbarPreferences} from './statusbar-preferences.js';
+import {themeFamilies} from './theme-palette.js';
+import {themeFamilyLabel} from './theme-presets.js';
+import {permissionModes} from '../runtime/permission-mode.js';
 import {sanitizeUserName} from './user-profile.js';
 import {
   defaultUiSettings, diffLayoutChoices, toolOutputChoices, emblemChoices, enterKeyChoices, notifyChoices, taglineChoices, theaterChoices, theaterGraphicsChoices, theaterShadowChoices, theaterSizeChoices, thinkingDisplayChoices, toolTintChoices,
@@ -44,6 +47,8 @@ export interface SettingDefinition {
   /** Display text for stored select values when it differs from the value. */
   readonly labels?: Readonly<Record<string, string>>;
   readonly min?: number; readonly max?: number; readonly step?: number;
+  /** What a number counts (`s`, `min`, `cells`), shown after it; `zero` is the word for 0 when that switches the thing off. */
+  readonly unit?: string; readonly zero?: string;
   readonly default: SettingValue;
   read(env: SettingsEnv): SettingValue;
   /** Persists the value (atomically through the owning store) and makes it live. */
@@ -72,7 +77,11 @@ export function settingOptions(definition: SettingDefinition, env: SettingsEnv):
 }
 export function settingText(definition: SettingDefinition, value: SettingValue): string {
   if (typeof value === 'boolean') return value ? '[✓]' : '[ ]';
-  return definition.labels?.[String(value)] ?? String(value);
+  return typeof value === 'number' ? numberText(value, definition) : definition.labels?.[String(value)] ?? String(value);
+}
+/** A number with what it counts: `120 s`, `never`. */
+export function numberText(value: number, {unit, zero}: {readonly unit?: string | undefined; readonly zero?: string | undefined}): string {
+  return value === 0 && zero ? zero : unit ? value + ' ' + unit : String(value);
 }
 
 const uiBacked = <K extends keyof UiPreferencesData>(key: K) => ({
@@ -85,6 +94,10 @@ const gauge = (env: SettingsEnv): StatusbarAppearance => {
 };
 
 export const settingDefinitions: readonly SettingDefinition[] = [
+  {key: 'themeFamily', label: 'Style', group: 'appearance', kind: 'select', default: 'classic', options: themeFamilies,
+    labels: Object.fromEntries(themeFamilies.map(family => [family, themeFamilyLabel(family)])),
+    description: 'Each style keeps its own palette. Choose colours in Theme, then save settings to keep the style.',
+    ...uiBacked('themeFamily')},
   {key: 'cursor', label: 'Cursor', group: 'appearance', kind: 'select', default: 'Block █', options: cursorChoices,
     description: 'Shape of the terminal cursor while Logox runs.',
     read: env => env.ui.get().cursor,
@@ -100,24 +113,24 @@ export const settingDefinitions: readonly SettingDefinition[] = [
     description: 'Show the context gauge in the status line (the same switch as the Status bar page).',
     read: env => env.statusbar.getSnapshot().modules.some(module => module.id === 'context' && module.enabled),
     write: (env, value) => env.statusbar.save(env.statusbar.getSnapshot().modules.map(module => module.id === 'context' ? {...module, enabled: value === true} : module))},
-  {key: 'contextBarWidth', label: 'Context bar width', group: 'appearance', kind: 'number', default: defaultGaugeCells, min: gaugeCellChoices[0], max: gaugeCellChoices.at(-1)!, step: 4,
+  {key: 'contextBarWidth', label: 'Context bar width', group: 'appearance', kind: 'number', default: defaultGaugeCells, min: gaugeCellChoices[0], max: gaugeCellChoices.at(-1)!, step: 4, unit: 'cells',
     description: 'Cells of the context gauge; the status line may still shrink it on a narrow terminal.',
     read: env => env.statusbar.getSnapshot().gaugeCells,
     write: (env, value) => env.statusbar.save(env.statusbar.getSnapshot().modules, {...gauge(env), gaugeCells: Number(value)})},
-  {key: 'theater', label: 'Theater', group: 'appearance', kind: 'select', default: defaultUiSettings.theater, options: theaterChoices,
-    description: 'The troupe perches on the composer by default. Auto hides it after idle time. Off disables the theater.',
+  {key: 'theater', label: 'Critters', group: 'appearance', kind: 'select', default: defaultUiSettings.theater, options: theaterChoices,
+    description: 'The critters perch on the composer by default. Auto hides them after idle time. Off sends them away (the same as /critters).',
     ...uiBacked('theater')},
-  {key: 'theaterGraphics', label: 'Theater graphics', group: 'appearance', kind: 'select', default: defaultUiSettings.theaterGraphics, options: theaterGraphicsChoices,
+  {key: 'theaterGraphics', label: 'Critter graphics', group: 'appearance', kind: 'select', default: defaultUiSettings.theaterGraphics, options: theaterGraphicsChoices,
     description: 'Auto uses Sixel when supported. Halfblock uses small Unicode sprites.',
     ...uiBacked('theaterGraphics')},
-  {key: 'theaterSize', label: 'Theater size', group: 'appearance', kind: 'select', default: defaultUiSettings.theaterSize, options: theaterSizeChoices,
+  {key: 'theaterSize', label: 'Critter size', group: 'appearance', kind: 'select', default: defaultUiSettings.theaterSize, options: theaterSizeChoices,
     description: 'Size of Sixel critters: small, medium or large. Halfblock uses the mini art.',
     ...uiBacked('theaterSize')},
-  {key: 'theaterShadow', label: 'Theater shadows', group: 'appearance', kind: 'select', default: defaultUiSettings.theaterShadow, options: theaterShadowChoices,
+  {key: 'theaterShadow', label: 'Critter shadows', group: 'appearance', kind: 'select', default: defaultUiSettings.theaterShadow, options: theaterShadowChoices,
     description: 'Shadow strength for Sixel critters. Halfblock leaves the ground clear.',
     ...uiBacked('theaterShadow')},
   {key: 'startPage', label: 'Start page', group: 'splash', kind: 'boolean', default: true,
-    description: 'Welcome splash with the emblem on an empty session; off shows plain text.',
+    description: 'The picture and the recent sessions Logox opens with; off shows plain text.',
     ...uiBacked('startPage')},
   {key: 'emblem', label: 'Emblem size', group: 'splash', kind: 'select', default: 'auto', options: emblemChoices, labels: {small: 'small 26', large: 'large 52'},
     description: 'Auto picks the largest emblem that fits; small never draws the 52-pixel master, large prefers it.',
@@ -149,11 +162,12 @@ export const settingDefinitions: readonly SettingDefinition[] = [
     description: 'Thinking effort of the current model, saved as its default (the same as /effort).',
     read: env => env.thinking().effort,
     write: (env, value) => env.saveEffort(String(value))},
-  {key: 'defaultMode', label: 'Default mode', group: 'conversation', kind: 'select', default: 'default', options: env => env.permissionModes(),
-    description: 'Permission mode for tool calls (the same as /permissions): default asks, auto reviews, creative allows after danger filtering.',
+  {key: 'defaultMode', label: 'Permission mode', group: 'conversation', kind: 'select', default: 'default', options: env => env.permissionModes(),
+    labels: Object.fromEntries(Object.entries(permissionModes).map(([mode, {short}]) => [mode, mode + ': ' + short])),
+    description: 'When a tool call needs your approval (the same as /permissions). Dangerous actions are denied in creative and asked about in auto.',
     read: env => env.permissionMode(),
     write: (env, value) => env.savePermissionMode(String(value))},
-  {key: 'cliffCompaction', label: 'Cliff compaction', group: 'context', kind: 'boolean', default: true,
+  {key: 'cliffCompaction', label: 'Cliff: shorten idle context', group: 'context', kind: 'boolean', default: true,
     description: 'Just before the prompt cache expires, let the model rewrite older context into a shorter session record, applied only if the cache really expired (undoable). Off: fold old rounds into their synopses. [context] cliff_compaction',
     read: env => env.kernel().cliffCompaction,
     write: (env, value) => env.saveKernel({cliffCompaction: value === true})},
@@ -161,11 +175,11 @@ export const settingDefinitions: readonly SettingDefinition[] = [
     description: 'Keep the current task’s prompt cache warm while waiting for a peer, an answer or a permission decision. [kernel] cache_keepalive',
     read: env => env.kernel().cacheKeepalive,
     write: (env, value) => env.saveKernel({cacheKeepalive: value === true})},
-  {key: 'shellAutoBackground', label: 'Shell to background', group: 'runtime', kind: 'number', default: 120, min: 0, max: 600, step: 30,
+  {key: 'shellAutoBackground', label: 'Shell to background', group: 'runtime', kind: 'number', default: 120, min: 0, max: 600, step: 30, unit: 's', zero: 'never',
     description: 'Seconds a foreground Shell command may run before it moves to the background and notifies its actor when it ends; 0 never. [kernel] shell_auto_background_seconds',
     read: env => env.kernel().shellAutoBackgroundSeconds,
     write: (env, value) => env.saveKernel({shellAutoBackgroundSeconds: Number(value)})},
-  {key: 'checkAfter', label: 'Prosoche: check long work', group: 'runtime', kind: 'number', default: 20, min: 0, max: 240, step: 10,
+  {key: 'checkAfter', label: 'Prosoche: check long work', group: 'runtime', kind: 'number', default: 20, min: 0, max: 240, step: 10, unit: 'min', zero: 'never',
     description: 'Prosoche notifies the Director when a companion has worked this many minutes (waiting excluded) without progress, then again at double that; nothing is ever stopped, 0 never. [kernel] check_after_minutes',
     read: env => env.kernel().checkAfterMinutes,
     write: (env, value) => env.saveKernel({checkAfterMinutes: Number(value)})},

@@ -200,7 +200,7 @@ export class RuntimeStore {
     const index = this.messageIndex.get(id);
     return index === undefined ? undefined : this.messages[index]?.step;
   }
-  updateMessage(id: string, patch: Partial<Pick<Message, 'text' | 'step' | 'role' | 'reasoningSource' | 'droppedByAttempt'>>): void {
+  updateMessage(id: string, patch: Partial<Pick<Message, 'text' | 'step' | 'role' | 'reasoningSource' | 'droppedByAttempt' | 'externalReport'>>): void {
     const index = this.messageIndex.get(id);
     if (index === undefined) throw new Error('Message not found: ' + id);
     // An explicit replacement wins over chunks already received for this ID.

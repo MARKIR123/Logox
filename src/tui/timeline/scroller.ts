@@ -1,7 +1,9 @@
 // Scroller painting: resting/hover colours and glyphs, node morph animation, `paintScroller` and the `PlaneScroller` factory.
 import {mixHex} from '../appearance/colors.js';
 import {accentFor} from '../appearance/accent.js';
+import {familyPart} from '../appearance/family.js';
 import {palette} from '../appearance/theme.js';
+import {retroScroller} from '../retro/scroller.js';
 import {lerpColor} from '../panels/hover-fade.js';
 import type {PlaneScroller, ScrollerOverlay, SideSegment} from '../terminal/terminal-plane.js';
 import {
@@ -96,10 +98,10 @@ function morphNodes(
 }
 
 /** Paint the scroller columns (1 blank gap + 1 col narrow, or 1 blank gap + 3 cols normal) and optional hover preview card. */
-export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
+export function paintScroller(input: ScrollerPaintInput, draw: ScrollerShell = scrollerShell()): ScrollerPaintResult {
   const {
-    index, start, height, viewportHeight = height, width, scrollerX, level, hoverY,
-    lens: inputLens, prevLens: inputPrevLens, lastLens: inputLastLens, slideLevel = 1, now,
+    index, start, height, viewportHeight = height, width, level, hoverY,
+    lens: inputLens, prevLens: inputPrevLens, lastLens: inputLastLens, slideLevel = 1,
   } = input;
   if (height <= 0 || width <= 0) return {lines: []};
 
@@ -158,6 +160,24 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
     }
   }
 
+  return draw({thumb, nodes, activeLens, morphLens, canExpand, isHovered, showHover, clampedLevel}, input);
+}
+
+/** The host resolves dense rounds, the lens and thumb once. Changing a mark never changes a scroll destination. */
+export interface ScrollerLayout {
+  readonly thumb: ScrollerThumb;
+  readonly nodes: ReadonlyMap<number, ScrollerNode>;
+  readonly activeLens: ScrollerLens | undefined;
+  readonly morphLens: ScrollerLens | undefined;
+  readonly canExpand: boolean;
+  readonly isHovered: boolean;
+  readonly showHover: boolean;
+  readonly clampedLevel: number;
+}
+export type ScrollerShell = (layout: ScrollerLayout, area: ScrollerPaintInput) => ScrollerPaintResult;
+export function classicScroller(layout: ScrollerLayout, input: ScrollerPaintInput): ScrollerPaintResult {
+  const {thumb, nodes, activeLens, morphLens, canExpand, isHovered, showHover, clampedLevel} = layout;
+  const {index, start, height, viewportHeight = height, width, scrollerX, hoverY, now} = input;
   // Resting colours: light/faint grey track, darker grey-blue viewport segment (zero full accent, zero error, zero bold).
   const trackColor = restingTrackColor();
   const accent = accentFor(input.windowColor);
@@ -248,6 +268,8 @@ export function paintScroller(input: ScrollerPaintInput): ScrollerPaintResult {
 
   return {lines, ...(preview ? {overlay: preview.overlay} : {})};
 }
+
+const scrollerShell = familyPart<ScrollerShell>(classicScroller, retroScroller);
 
 /** Build a `PlaneScroller` object for `TerminalPlane.present()`. */
 export function createPlaneScroller(opts: {

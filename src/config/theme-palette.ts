@@ -68,9 +68,13 @@ export const defaultPalette: Readonly<ThemePalette> = Object.freeze(resolveTheme
 /** Stable object identity lets both Ink and non-React renderers read live theme values. */
 export const palette: ThemePalette = {...defaultPalette};
 let revision = 0;
+export const themeFamilies = ['classic', 'retro-modern'] as const;
+export type ThemeFamily = typeof themeFamilies[number];
+let family: ThemeFamily = 'classic';
+export function activeThemeFamily(): ThemeFamily {return family;}
 let activeThemeName: string | undefined;
 export function activeTheme(): string | undefined {return activeThemeName;}
-export function setActiveTheme(name: string | undefined): void {activeThemeName = name;}
+export function setActiveTheme(name: string | undefined, style: ThemeFamily = 'classic'): void {activeThemeName = name; family = style;}
 const listeners = new Set<() => void>();
 export function themeRevision(): number {return revision;}
 export function subscribeTheme(listener: () => void): () => void {listeners.add(listener); return () => {listeners.delete(listener);};}

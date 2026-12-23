@@ -71,7 +71,7 @@ export function traces(t: ToolTelemetryV1) {
     const time = new Date(record.time).toISOString().slice(0, 19).replace('T', ' ');
     const label = [record.outcome, record.actorId, record.worker && 'worker', record.child && 'in Script',
       record.elapsedMs !== undefined && duration(record.elapsedMs), record.resultTokens !== undefined && '~' + tokens(record.resultTokens) + ' tokens'].filter(Boolean);
-    return [row.heading(label.join(' · ')), row.text(time), row.field('Session', record.sessionId),
+    return [row.heading(label.join(' · ')), row.text(record.revision ? time + ' · ' + record.revision.slice(0, 10) : time), row.field('Session', record.sessionId),
       ...(record.activityId ? [row.field('Activity', record.activityId)] : []),
       ...(record.callId ? [row.field(record.child ? 'Script call' : 'Call', record.callId)] : [])];
   })];

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile} from 'node:fs/promises';
+import {cp, link, mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -11,6 +11,7 @@ import {examEnvironment} from './transport.mjs';
 import {conditions} from './plan.mjs';
 import {loadSuite, compare, hash} from './suite.mjs';
 import {runTask, snapshot} from './session.mjs';
+import {readSkillPackage} from '../../dist/src/resources/skill-package.js';
 
 const [bug, batch, ui, recall] = await loadSuite();
 for (const t of [bug,batch,ui,recall]) {
@@ -146,7 +147,7 @@ test('user and project assets are opt-in, identified by content and isolated fro
     await writeFile(join(dir,'config.toml'),'sentinel');
   }
   await mkdir(join(user,'skills','shared'),{recursive:true});
-  await writeFile(join(user,'skills','shared','SKILL.md'),'---\nname: common\n---\nGuidance');
+  await writeFile(join(user,'skills','shared','common.md'),'---\nname: common\n---\nGuidance');
   await mkdir(join(project,'memory'));
   await writeFile(join(project,'memory','note.md'),'note');
   await writeFile(join(user,'programs','general','a.js'),'return 1');
@@ -170,7 +171,7 @@ test('user and project assets are opt-in, identified by content and isolated fro
       await assert.rejects(readFile(join(dir,'.logox','auth.json')),{code:'ENOENT'});
       await assert.rejects(readFile(join(dir,'.logox','config.toml')),{code:'ENOENT'});
     }
-    for (const file of [join(home,'.logox','skills','shared','SKILL.md'),join(cwd,'.logox','memory','note.md'),
+    for (const file of [join(home,'.logox','skills','shared','common.md'),join(cwd,'.logox','memory','note.md'),
       join(cwd,'.logox','programs','general','a.js'),join(cwd,'.logox','programs','b.js')]) {
       await readFile(file);
       await writeFile(file,'exam changes');
@@ -180,6 +181,49 @@ test('user and project assets are opt-in, identified by content and isolated fro
   assert.equal(await treeDigest(root),before);
   await writeFile(join(user,'programs','b.js'),'conflict');
   await assert.rejects(snapshot({user,project,includePrograms:true}),/Duplicate/);
+});
+
+test('one portable skill reaches the exam with its original bytes, paths and frozen production revision', async t => {
+  const project = await mkdtemp(join(tmpdir(),'logox-growth-package-'));
+  t.after(() => rm(project,{recursive:true,force:true}));
+  const relative = 'skills/public/ops/network-diagnosis', dir = join(project,relative);
+  await cp(new URL('../../src/resources/builtin-skills/public/ops/network-diagnosis/',import.meta.url),dir,{recursive:true});
+  const source = await readSkillPackage(join(dir,'SKILL.md'),join(project,'skills'));
+  const frozen = await snapshot({project});
+  assert.equal(frozen.files.size,4);
+  assert.deepEqual(frozen.importedAssets,[{kind:'skill',assetId:'skill:project:network-diagnosis',name:'network-diagnosis',
+    digest:source.revision,originRef:'project:' + relative + '/SKILL.md'}]);
+  const script = join(dir,'scripts','classify.py');
+  await writeFile(script,Buffer.from([0,255,13,10]));
+  const changed = await snapshot({project});
+  assert.notEqual(changed.digest,frozen.digest);
+  assert.deepEqual(changed.files.get(join('work','.logox',relative,'scripts','classify.py')),await readFile(script));
+  await runTask(batch,frozen,{},async ({cwd,home}) => {
+    const target = join(cwd,'.logox',relative);
+    assert.deepEqual(await readSkillPackage(join(target,'SKILL.md'),join(cwd,'.logox','skills')),source);
+    await assert.rejects(readdir(join(home,'.logox','skills')),{code:'ENOENT'});
+    await assert.rejects(readdir(join(cwd,'.logox','programs')),{code:'ENOENT'});
+    return {sessionId:'test',durationMs:1,usage:{requests:0}};
+  });
+});
+
+test('a malformed or linked skill package fails as a whole instead of leaking individual attachments', async t => {
+  const user = await mkdtemp(join(tmpdir(),'logox-growth-invalid-'));
+  t.after(() => rm(user,{recursive:true,force:true}));
+  const dir = join(user,'skills','sample'), entry = join(dir,'SKILL.md');
+  await mkdir(dir,{recursive:true});
+  await writeFile(entry,'---\nname: wrong\ndescription: Test\n---\nBody');
+  await assert.rejects(snapshot({user}),/mismatched directory/);
+  await writeFile(entry,'---\nname: sample\ndescription: Test\n---\nBody');
+  await writeFile(join(dir,'.hidden'),'private');
+  await assert.rejects(snapshot({user}),/Hidden/);
+  await rm(join(dir,'.hidden'));
+  await writeFile(join(user,'auth.json'),'private');
+  await link(join(user,'auth.json'),join(dir,'data.bin'));
+  await assert.rejects(snapshot({user}),/link/);
+  await rm(join(dir,'data.bin'));
+  await symlink(user,join(dir,'outside'),'junction');
+  await assert.rejects(snapshot({user}),/link/);
 });
 
 test('program whitelist fails closed on links, path escapes, hidden files and unknown formats', async t => {
@@ -275,6 +319,8 @@ test('headless CLI with loopback model, paired snapshots, report and offline rep
   const cli = fileURLToPath(new URL('./run.mjs',import.meta.url));
   await mkdir(join(root,'memory'));
   await writeFile(join(root,'memory','MEMORY.md'),'Mock project');
+  await cp(new URL('../../src/resources/builtin-skills/public/ops/network-diagnosis/',import.meta.url),
+    join(root,'skills','public','ops','network-diagnosis'),{recursive:true});
   await mkdir(join(root,'programs'));
   await writeFile(join(root,'programs','sentinel.js'),[
     'const statuses = [typeof process, typeof fetch];',
@@ -282,7 +328,8 @@ test('headless CLI with loopback model, paired snapshots, report and offline rep
     '  () => tools.WebFetch({url:"http://127.0.0.1:' + server.address().port + '/forbidden"})]) {',
     '  try { await call(); statuses.push("unexpected"); } catch (e) { statuses.push(e.disposition); }',
     '}',
-    'return statuses.join("-");',
+    'const script = await tools.Read({file_path:".logox/skills/public/ops/network-diagnosis/scripts/classify.py",limit:1});',
+    'return statuses.join("-") + script.text;',
   ].join('\n'));
   const result = await runCommand(process.execPath,[cli,'live','--include-programs','--provider','deepseek','--model','deepseek-chat',
     '--context-window','65536','--endpoint','http://127.0.0.1:' + server.address().port + '/v1','--tasks','t02','--out',root,'--project',root],
@@ -292,6 +339,7 @@ test('headless CLI with loopback model, paired snapshots, report and offline rep
   assert.ok(requests.every(r => r.auth === 'Bearer fixture-credential' && !r.body.includes('fixture-credential')));
   const receipt = JSON.parse(requests[3].body).messages.find(m => m.role === 'tool');
   assert.match(JSON.stringify(receipt),/undefined-undefined-denied-denied/);
+  assert.match(JSON.stringify(receipt),/Classify one sanitized, offline connection trace/);
   const folder = result.stdout.match(/Results: (.+)/)[1].trim();
   const summary = JSON.parse(await readFile(join(folder,'eval-summary.v1.json'),'utf8'));
   const delta = await readFile(join(folder,'comparison.md'),'utf8');
@@ -308,7 +356,7 @@ test('headless CLI with loopback model, paired snapshots, report and offline rep
     assert.equal(report.rows[0].score,0);
     assert.match(report.rows[0].sessions[0].sessionId,/^growth-eval-/);
     assert.ok(report.rows[0].usage.requests > 0);
-    assert.deepEqual(report.rows[0].sessions[0].tools,{outer:1,nested:mode === 'personal' ? 3 : 1,browser:0});
+    assert.deepEqual(report.rows[0].sessions[0].tools,{outer:1,nested:mode === 'personal' ? 4 : 1,browser:0});
     const replay = await runCommand(process.execPath,[cli,'replay',dir]);
     assert.equal(replay.code,0,replay.stderr);
   }

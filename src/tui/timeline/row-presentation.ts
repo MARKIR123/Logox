@@ -1,15 +1,16 @@
 import {displayWidth as stringWidth, segmenter as glyphs} from '../terminal/text.js';
-import type {Step} from '../../runtime/contracts.js';
 import {stepElapsed} from '../../runtime/steps.js';
-import {stepIcon, thinkingDuration, stepStatus, subtitleClock, swarmElapsed} from '../appearance/animation.js';
+import {activityDot, tideFrame, stepIcon, thinkingDuration, stepStatus, subtitleClock, swarmElapsed} from '../appearance/animation.js';
 import {briefCheckClock} from './live-status.js';
 import {mixHex, quietRail, QUIET_RAIL} from '../appearance/colors.js';
+import {familyPart} from '../appearance/family.js';
+import {workingLight} from '../appearance/working-light.js';
 import {palette} from '../appearance/theme.js';
 import {hoverStyle} from '../appearance/hover.js';
-import {patchRow, TOOL_MARK, type SceneRow, type SceneSegment} from './scene.js';
+import {patchRow, toolMark, type SceneRow, type SceneSegment} from './scene.js';
 import {rowSelectionBounds, sliceRowText, type Row, type SelectionRange} from './viewport.js';
 
-
+const showQuietRail = familyPart(true, false);
 /** The two rail columns of a row: the speaker glyph (bold, full color) on a turn header, otherwise the quiet `│ `. Always exactly two cells. */
 /** Share of the speaker colour a quiet rail keeps while the timeline is the focused region (it is `QUIET_RAIL` otherwise). */
 export const FOCUSED_RAIL = 0.85;
@@ -19,6 +20,7 @@ export function railCell(row: Row, focus = 0): SceneSegment {
     const glyph = glyphs.segment(row.railGlyph)[Symbol.iterator]().next().value?.segment ?? '│';
     return {text: glyph + ' '.repeat(Math.max(0, 2 - stringWidth(glyph))), color: row.railColor, bold: true};
   }
+  if (!showQuietRail()) return {text: '  '};
   return {text: '│ ', color: row.railColor ? focus > 0 ? mixHex(row.railColor, palette.bg, QUIET_RAIL + (FOCUSED_RAIL - QUIET_RAIL) * focus) : quietRail(row.railColor) : row.railColor};
 }
 
@@ -55,17 +57,6 @@ function extractToolWordLength(text: string): number {
   return match ? match[1]!.length : clean.length;
 }
 
-function dshShimmerLuster(offset: number, wordLength: number, now: number, stepMs = 60): number {
-  const windowSize = 8;
-  const cycle = Math.max(wordLength + 14, 20);
-  const glimmerStart = (Math.floor(now / stepMs) % cycle) - 7;
-  const inBeam = offset >= glimmerStart && offset < glimmerStart + windowSize;
-  if (!inBeam) return 0;
-  const center = glimmerStart + windowSize / 2;
-  const dist = Math.abs(offset - center) / (windowSize / 2);
-  return Math.max(0, 1 - dist * dist);
-}
-
 /** Color and fixed-size slots only: no layout or runtime publication on a clock tick. */
 export function decorateRow(raw: Row, now: number, motion = true): SceneRow {
   const row = raw as SceneRow, animation = row.animation;
@@ -86,45 +77,49 @@ export function decorateRow(raw: Row, now: number, motion = true): SceneRow {
   const base = rowSegments(row);
   const mappedCells = new Map(row.selectionCells?.map(cell => [cell.column, cell]));
   const actorColor = animation.actorColor ?? palette.accent;
-  const isWorking = (running && animation.thinking) || activeActor;
+  const folded = activeActor && !animation.open;
   const isRunningTool = running && !animation.thinking;
 
   const titleSegment = base.find(s => s.selectionKey?.endsWith(':title'));
   const titleText = titleSegment?.text ?? '';
   const toolWordLen = isRunningTool || (running && animation.thinking) ? extractToolWordLength(titleText) : 0;
-  const frame = Math.floor(now / 200);
-  const highlightColor = mixHex(palette.fg, actorColor, 0.85);
-
+  const light = workingLight();
 
   const liveText = animation.live ? base.find(s => s.selectionKey?.endsWith(':live'))?.text ?? '' : '';
-  const liveWordLen = liveText ? extractToolWordLength(liveText) : 0;
+  const liveWordLen = !liveText ? 0 : light.wholeLine ? stringWidth(liveText) : extractToolWordLength(liveText);
   const segments = transform(base, (segment, column) => {
     const cell = mappedCells.get(column);
     // A folded actor card's running activity shimmers on its first word exactly like the card's own running row.
     if (liveWordLen && motion && !animation.highlighted && cell?.key.endsWith(':live') && cell.offset < liveWordLen) {
-      const luster = dshShimmerLuster(cell.offset, liveWordLen, now);
-      segment = {...segment, color: mixHex(animation.actorColor ?? palette.accent, palette.fg, luster), bold: luster > 0.35};
+      const luster = light.gleam(cell.offset, liveWordLen, now);
+      segment = {...segment, ...(light.wholeLine ? {color: mixHex(actorColor, segment.color ?? palette.muted, luster)}
+        : {color: mixHex(actorColor, palette.fg, luster), bold: luster > 0.35})};
     }
+    if (cell?.key.endsWith(':tide') && animation.active) segment = {...segment, text: [...tideFrame(motion ? now : 0)][cell.offset] ?? ' '};
     if (running && cell?.key.endsWith(':status') && cell.offset < status.length)
       segment = {...segment, text: status[cell.offset] ?? segment.text};
     if (running && animation.step && /:swarm_icon$/.test(cell?.key ?? '') && cell?.offset === 0) segment = {...segment, text: stepIcon(animation.step, now, motion, animation.frames), color: actorColor};
     if (clocked && cell?.key.endsWith(':subtitle_time')) segment = {...segment, text: subtitleClock(now - animation.clockStart!)[cell.offset] ?? ' '};
     if (clocked && cell?.key.endsWith(':brief_time')) segment = {...segment, text: briefCheckClock(now - animation.clockStart!)[cell.offset] ?? ' '};
     if (running && animation.step && /:swarm_time$/.test(cell?.key ?? '')) segment = {...segment, text: swarmElapsed(stepElapsed(animation.step, now))[cell?.offset ?? 0] ?? ' '};
-    if (isWorking && cell?.key.endsWith(':icon') && cell.offset === 0) {
-      if (!activeActor || !animation.open) {
-        segment = {...segment, text: stepIcon(animation.step ?? ({state: 'running'} as Step), now, motion, animation.frames), color: actorColor};
-      }
+    // Identity never spins. Reuse the first separator, or the unused fold-mark slot
+    // when the title wraps. On hover the actual arrow always takes precedence.
+    const taskDot = folded && cell?.offset === 1 && (cell.key.endsWith(':task_sep') ||
+      (cell.key.endsWith(':header_fold') && segment.text === ' '));
+    const thoughtDot = running && animation.thinking && cell?.key.endsWith(':icon') && cell.offset === 0;
+    if (motion && (taskDot || thoughtDot)) {
+      const frame = activityDot(now, animation.frames);
+      const text = !animation.frames || stringWidth(frame) === 1 ? frame : activityDot(now);
+      segment = {...segment, text, color: actorColor};
     } else if (isRunningTool && cell?.key.endsWith(':icon') && cell.offset === 0) {
-      // Breath: the running ▮ rises and falls between muted and the role color on a 2 s cycle of 200 ms frames.
-      segment = {...segment, text: TOOL_MARK, color: motion ? mixHex(palette.muted, actorColor, (Math.sin(frame * Math.PI / 5) + 1) / 2) : mixHex(palette.muted, actorColor, 0.5)};
+      segment = {...segment, text: toolMark(), color: mixHex(actorColor, palette.muted, motion ? light.breath(now) : light.still)};
     }
     if (running && (isRunningTool || animation.thinking) && cell?.key.endsWith(':title')) {
       if (animation.highlighted) {
         // Keep hover highlight color
       } else if (motion && cell.offset < toolWordLen) {
-        const luster = dshShimmerLuster(cell.offset, toolWordLen, now);
-        segment = {...segment, color: mixHex(actorColor, palette.fg, luster), bold: luster > 0.35};
+        const luster = light.gleam(cell.offset, toolWordLen, now);
+        segment = {...segment, color: mixHex(actorColor, palette.fg, luster), bold: light.bold && luster > 0.35};
       } else {
         segment = {...segment, color: palette.fg};
       }

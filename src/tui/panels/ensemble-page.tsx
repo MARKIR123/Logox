@@ -1,14 +1,16 @@
+import {tabNavigation} from '../components/tab-row.js';
 import React, {useRef, useState, type ReactElement} from 'react';
 import {readFileSync} from 'node:fs';
 import {homedir} from 'node:os';
 import {Box, Text, useInput} from 'ink';
 import type {EnsembleData, EnsembleSkillAction} from '../../runtime/ensemble-view.js';
+import {pageGround} from '../appearance/page-ground.js';
 import {palette} from '../appearance/theme.js';
 import {HintText} from '../components/key-hints.js';
-import {footerParts, hitFooter, panePadding, panelRows, type FooterAction} from '../components/panel-frame.js';
+import {TabDividerRule, footerParts, hitFooter, panePadding, panelRows, type FooterAction} from '../components/panel-frame.js';
 import {inRegion, usePointer, useMouse} from '../terminal/mouse.js';
 import {clipLine} from '../terminal/text.js';
-import {ensembleLayout, initialState, stepEnsemble, type EnsembleCommand, type EnsembleEffect, type EnsembleState, type Seg} from './ensemble-layout.js';
+import {ensembleLayout, initialState, stepEnsemble, stripLeads, type EnsembleCommand, type EnsembleEffect, type EnsembleState, type Seg} from './ensemble-layout.js';
 
 function Line({segs}: {segs: readonly Seg[]}) {
   return <Box height={1} flexShrink={0} overflow="hidden"><Text wrap="truncate">{segs.map((seg, index) =>
@@ -59,20 +61,25 @@ export function EnsemblePage({data, width, height, y = 0, notice = '', home = ho
   useInput((input, key) => {
     if (key.eventType === 'release') return;
     if (key.escape) {run({kind: 'back'}); return;}
-    if (key.ctrl || key.meta) return;
-    // Space folds and unfolds in a Tools or Skills tree; ← and → always switch the actor.
-    if (input === ' ' && (view.current.route.kind === 'tools' || view.current.route.kind === 'skills')) {run({kind: 'fold'}); return;}
-    if (key.leftArrow || (key.tab && key.shift)) {run({kind: 'tabStep', delta: -1}); return;}
-    if (key.rightArrow || key.tab) {run({kind: 'tabStep', delta: 1}); return;}
-    if (key.upArrow) {run({kind: 'move', delta: -1}); return;}
-    if (key.downArrow) {run({kind: 'move', delta: 1}); return;}
+    const state = view.current;
+    if (key.tab) {run({kind: 'tabStep', delta: key.shift ? -1 : 1}); return;}
+    const upArrow = key.upArrow || input === 'w', downArrow = key.downArrow || input === 's';
+    const leftArrow = key.leftArrow || input === 'a', rightArrow = key.rightArrow || input === 'd';
+    const tree = state.route.kind === 'tools' || state.route.kind === 'skills';
+    const atTop = state.scroll === 0 && (tree || state.route.kind === 'main' ? state.selected === 0 : true);
+    const nav = tabNavigation({upArrow, downArrow, leftArrow, rightArrow, return: key.return || input === ' '}, !!state.tabsFocused, atTop);
+    if (nav === 'tabs' || nav === 'body') {run({kind: 'focus', tabs: nav === 'tabs'}); return;}
+    if (nav === 'prev' || nav === 'next') {run({kind: 'adjacent', delta: nav === 'prev' ? -1 : 1}); return;}
+    if (state.tabsFocused || leftArrow || rightArrow) return;
+    if (input === ' ' && tree) {run({kind: 'fold'}); return;}
+    if (upArrow || downArrow) {run({kind: 'move', delta: upArrow ? -1 : 1}); return;}
     if (key.pageUp || key.pageDown) {run({kind: 'page', delta: key.pageUp ? -1 : 1}); return;}
     if (key.home || key.end) {run({kind: 'edge', end: Boolean(key.end)}); return;}
-    if (key.return) {run({kind: 'open', index: -1}); return;}
+    if (key.return || input === ' ') {run({kind: 'open', index: -1}); return;}
     if (input === 'm') {run({kind: 'model'}); return;}
     if (input === 'e') run({kind: 'edit'});
     else if (input === 'r') run({kind: 'restore'});
-    else if (input === 's') run({kind: 'share'});
+    else if (input === 'h') run({kind: 'share'});
     else if (input === 'u') run({kind: 'unshare'});
     else if (input === 'x') run({kind: 'retire'});
   });
@@ -104,10 +111,10 @@ export function EnsemblePage({data, width, height, y = 0, notice = '', home = ho
 
   const padding = panePadding(width), columns = Math.max(1, width - 2 * padding), frame = panelRows(height);
   const rule = <Box height={1} flexShrink={0}><Text color={plan.color} wrap="truncate">{'─'.repeat(width)}</Text></Box>;
-  return <Box width={width} height={height} flexShrink={0} overflow="hidden" flexDirection="column">
-    {rule}
-    <Box height={1} flexShrink={0}><Text wrap="truncate">{plan.tabs.map((seg, index) =>
-      <Text key={index} color={seg.color} bold={seg.bold === true}>{seg.text}</Text>)}</Text></Box>
+  const strip = <Box height={1} flexShrink={0}><Text wrap="truncate">{plan.tabs.map((seg, index) =>
+    <Text key={index} color={seg.color} bold={seg.bold === true}>{seg.text}</Text>)}</Text></Box>;
+  return <Box width={width} height={height} flexShrink={0} overflow="hidden" flexDirection="column" {...pageGround()()}>
+    {stripLeads() ? <>{strip}<TabDividerRule columns={width} color={plan.color} lights={[{...plan.tabSpan, intensity: 1}]}/></> : <>{rule}{strip}</>}
     <Box height={frame.bodyHeight} flexShrink={0} overflow="hidden" flexDirection="column">
       {plan.rows.map((segs, index) => <Line key={index} segs={segs}/>)}
     </Box>

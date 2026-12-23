@@ -1,10 +1,25 @@
-// Active tabs use bold window colour. Reserve the cursor for the focused list row.
 import {accentFor} from '../appearance/accent.js';
 import {hoverStyle} from '../appearance/hover.js';
 import {TAB_HOVER_INTENSITY, type RuleLight} from '../appearance/lighting.js';
+import {tabLead} from '../appearance/selection.js';
 import {palette} from '../appearance/theme.js';
 import {inRegion, type Pointer, type Region} from '../terminal/mouse.js';
 import {clipEllipsis, displayWidth} from '../terminal/text.js';
+
+// Active is a value. Focus identifies the region that owns the next arrow.
+interface NavigationKey {
+  upArrow?: boolean; downArrow?: boolean; leftArrow?: boolean; rightArrow?: boolean; return?: boolean;
+}
+
+/** Call after text fields and modal children. A hidden strip has no focus stop. */
+export function tabNavigation(key: NavigationKey, focused: boolean, atTop: boolean) {
+  if (!focused) return key.upArrow && atTop ? 'tabs' : undefined;
+  if (key.downArrow || key.return) return 'body';
+  if (key.leftArrow) return 'prev';
+  if (key.rightArrow) return 'next';
+  if (key.upArrow) return 'stay';
+  return undefined;
+}
 
 export interface TabRowItem {readonly id: string; readonly label: string}
 export interface TabRowSegment {text: string; color: string; bold?: boolean}
@@ -23,6 +38,8 @@ export interface TabRowInput {
   readonly tabs: readonly TabRowItem[];
   /** Id of the selected tab. */
   readonly active: string;
+  /** Show the keyboard cursor without shifting the hit regions or light spans. */
+  readonly focused?: boolean | undefined;
   /** The window colour (`useAccent()`); undefined falls back to the theme accent. */
   readonly windowColor: string | undefined;
   /** Cells available to the strip. */
@@ -62,7 +79,7 @@ export function tabRow(input: TabRowInput): TabRowResult {
   const segments: TabRowSegment[] = [], regions: TabRowRegion[] = [];
   if (total > width) {
     const at = Math.max(0, tabs.findIndex(tab => tab.id === input.active));
-    const counter = ' · ' + (at + 1) + '/' + tabs.length;
+    const counter = (input.focused ? ' ↓ ' : ' · ') + (at + 1) + '/' + tabs.length;
     const arrows = width > counter.length + 4;
     const suffix = arrows ? counter + ' ‹ ›' : width > counter.length ? counter : '';
     const label = clipEllipsis(tabs[at]?.label ?? '', width - suffix.length);
@@ -84,7 +101,7 @@ export function tabRow(input: TabRowInput): TabRowResult {
     const span: TabRowSpan = {x0: x - x0 + 2, x1: x - x0 + 2 + labelWidth};
     if (active && labelWidth > 0) activeSpan = span;
     else if (hovered && labelWidth > 0) hoveredSpan = span;
-    segments.push({text: '  ', color: palette.muted},
+    segments.push(active && input.focused ? {text: tabLead(), color: activeColor, bold: true} : {text: '  ', color: palette.muted},
       {text: tab.label, color: look.color ?? palette.muted, ...(look.bold ? {bold: true} : {})}, {text: '  ', color: palette.muted});
     regions.push({id: tab.id, region});
     x += cell;

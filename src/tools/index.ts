@@ -1,6 +1,6 @@
 import {isFinished} from '../runtime/activity-status.js';
 import {skippedForSteer} from '../runtime/steer.js';
-import {dirname, isAbsolute, join, relative, resolve} from 'node:path';
+import {basename, dirname, isAbsolute, join, relative, resolve} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import type {ThinkingEffort} from '../config/model-preferences.js';
 import type {Activity} from '../runtime/contracts.js';
@@ -62,7 +62,11 @@ import {automaSchema, executeAutomaDispatch, normalizeAutomaInput, type AutomaAr
 import {runAutoma} from './orchestration/AutomaTool/dispatch.js';
 import {WorkerHost, type AutomaEnvironment, type WebEnvironment} from './orchestration/AutomaTool/worker-host.js';
 import {type BackgroundBoard} from '../runtime/background-jobs.js';
-import {ProgramHistory} from '../store/program-usage.js';
+import {ProgramHistory, programName} from '../store/program-usage.js';
+import {observeSkillEdit} from '../resources/skill-package-watch.js';
+import {decodeText} from './file-encoding.js';
+import {toolRevision} from './tool-editions.js';
+import {AssetHistory} from '../store/asset-history.js';
 import {executeScript, scriptSchema} from './ScriptTool/ScriptTool.js';
 import {grantTools, isExclusiveCommand, pathDenial} from './orchestration/AutomaTool/grant.js';
 import {getActorScratchpadDir, getScratchpadDir, isScratchpadPath} from '../kernel/scratchpad.js';
@@ -211,6 +215,7 @@ export class Tools {
   /** The user home whose `.logox/memory` folder holds user-level memory records (`permissions/paths.ts:isMemoryRecord()`). */
   private readonly home: string;
   readonly programs: ProgramHistory;
+  readonly history: AssetHistory;
   constructor(
     readonly cwd: string,
     private readonly report: (context: ActorContext, text: string) => void = () => {},
@@ -220,7 +225,8 @@ export class Tools {
   ) {
     const home = this.home = options.home ?? homedir();
     const dataDir = options.dataDir ?? projectDataDir(canonicalPathSync(cwd, true), home);
-    this.programs = new ProgramHistory(dataDir);
+    this.history = new AssetHistory(dataDir);
+    this.programs = new ProgramHistory(dataDir, this.history);
     this.snapshots = options.snapshots ?? new Snapshots(join(dataDir, 'snapshots'), cwd);
     this.modelStorage = new ToolModelStorage(join(home, '.logox', 'tool-models.json'));
     this.marks = modelMarkStore(join(home, '.logox'));
@@ -309,8 +315,13 @@ export class Tools {
     } finally {release?.();}
     if (stopped) return stoppedBeforeStart(stopped.by, stopped.reason);
     if (context.steerPending?.()) return skippedForSteer();
-    const result = await run();
-    if (context.signal.aborted) return result;
+    // A cancelled worker can already have changed the workspace. Settle inside the audit,
+    // just like a timeout, so its end receipt survives even if delivery was cancelled.
+    const result = await run().catch((error): ToolResult => {
+      if (!context.via || !context.signal.aborted) throw error;
+      return {text: TOOL_CANCELLED_TEXT, isError: true, disposition: 'error'};
+    });
+    if (context.signal.aborted && !context.via) return result;
     return finish(result, path => (this.toolWrites.get(process.platform === 'win32' ? path.toLowerCase() : path) ?? 0) < started, async changed => {
       await this.snapshots.views.shellWrote(changed.map(path => join(root, path)), owner, context.sessionId, watched);
       if (!changed.length) return [];
@@ -497,6 +508,12 @@ export class Tools {
   }
 
   async execute(call: ToolCall, context: ActorContext): Promise<ToolResult> {
+    const result = await this.dispatch(call, context);
+    const revision = !result.unexecuted && toolRevision(call.name);
+    return revision ? {...result, toolRevision: revision} : result;
+  }
+
+  private async dispatch(call: ToolCall, context: ActorContext): Promise<ToolResult> {
     if (context.callId !== call.id) context = {...context, callId: call.id};
     let normalizedInput: unknown;
     try {
@@ -591,7 +608,10 @@ export class Tools {
         // Reads only skill files Logox already loaded for this actor, so there is nothing to approve.
         const args = schemas.Skill.parse(parsed);
         context.startTool?.();
-        return await executeSkill(args, context.ownerId, this.skills, (path, revision, skill) => this.onSkillRead?.(path, context, revision, skill));
+        return await executeSkill(args, context.ownerId, this.skills, (path, revision, skill, pkg) => {
+          this.onSkillRead?.(path, context, revision, skill);
+          return this.history.skill(skill, pkg);
+        });
       }
 
       if (name === 'ShellJob') {
@@ -705,12 +725,32 @@ export class Tools {
       }
       if (name === 'Write' || name === 'Edit') {
         const owner = context.via?.workerId ?? context.ownerId;
-        let saved: Buffer | undefined;
-        const capture = memoryRecord && !context.via && isMemoryRecord(path, root) ? (bytes: Buffer) => {saved = bytes;} : undefined;
+        let saved: Buffer | undefined, skillWrite: {bytes: Buffer; before: Buffer | null} | undefined;
+        const source = {sessionId: context.sessionId, activityId: context.activityId, actor: owner, via: 'tool' as const};
+        const rel = relative(join(root, '.logox', 'programs'), path).replaceAll('\\', '/');
+        const program = rel.endsWith('.js') && rel.length <= 163 && programName.test(rel.slice(0, -3)) ? rel.slice(0, -3) : undefined;
+        let observation: Promise<void> | undefined;
+        const capture = (bytes: Buffer, before: Buffer | null) => {
+          if (memoryRecord && !context.via && isMemoryRecord(path, root)) saved = bytes;
+          if (isMemoryRecord(path, root) && !isMemoryRecord(path, undefined, homes)) {
+            observation = this.history.memory(basename(path, '.md'), before, bytes, source);
+          } else if (basename(path) === 'SKILL.md') skillWrite = {bytes, before};
+          if (program) {
+            const save = (data: Buffer, event: string, actor?: string) => {
+              if (data.length > 512 * 1024) return;
+              try {return this.history.program(program, decodeText(data).text.replaceAll('\r\n', '\n'), event, actor);}
+              catch {return;} // Not a decodable program; the write is still durable.
+            };
+            if (before) void save(before, 'Before edit');
+            observation = save(bytes, name, owner);
+          }
+        };
         const write = await this.withOverreachNote(path, context, () => name === 'Write'
           ? executeWrite(schemas.Write.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, getActorScratchpadDir(this.cwd, context.sessionId, context.ownerId), context.sessionId, context.inScript, capture)
           : executeEdit(schemas.Edit.parse(parsed), path, this.snapshots, context.activityId, context.signal, owner, context.sessionId, context.inScript, capture));
         if (write.isError) return write;
+        if (observation) await observation;
+        else await observeSkillEdit(path, this.cwd, this.home, this.history, owner, skillWrite && {...skillWrite, source}).catch(() => {});
         const workspaceWrite = inside(root, path) && !isScratchpadPath(path, getScratchpadDir(this.cwd, context.sessionId)) ? {workspaceWrite: true as const} : {};
         const note = saved ? await boardWriteNote(root, path, saved).catch(() => '') : '';
         const file = {...write, ...workspaceWrite, fileWritten: true as const, text: write.text + note};
