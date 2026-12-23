@@ -1,87 +1,194 @@
 <p align="center">
   <picture>
-    <source media="(max-width: 420px) and (prefers-color-scheme: light)" srcset="./assets/logo-light.svg">
-    <source media="(max-width: 420px)" srcset="./assets/logo.svg">
-    <source media="(prefers-color-scheme: light)" srcset="./.github/assets/masthead-light.svg">
-    <img src="./.github/assets/masthead.svg" alt="Logox" width="880">
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="./.github/assets/readme/start-en-moonlight-still.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="./.github/assets/readme/start-en-morning-still.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/assets/readme/start-en-moonlight.webp">
+    <img src="./.github/assets/readme/start-en-morning.webp" alt="The Logox start page: a pixel sea, recent sessions and the four teammates" width="100%">
   </picture>
 </p>
 
+<h1 align="center">Logox</h1>
+
 <p align="center">
   <strong>A persistent workspace for LLMs</strong><br>
-  <a href="#quick-start">Install</a> ·
-  <a href="https://github.com/MARKIR123/Logox/tree/master/docs">Docs</a> ·
-  <a href="https://github.com/MARKIR123/Logox/blob/master/docs/ROADMAP.md">Roadmap</a> ·
-  <a href="https://github.com/MARKIR123/Logox/issues/new/choose">Feedback</a> ·
-  <a href="./README.md">中文</a>
+  We provide the environment. The model decides how to work.
 </p>
 
 <p align="center">
-  <a href="./.github/assets/terminal.png">
-    <picture>
-      <source media="(max-width: 640px)" srcset="./.github/assets/terminal-small.png">
-      <img src="./.github/assets/terminal.png" alt="Logox recalls the time zone decision with Echoes. Techne fixes CSV export, Kalon labels the column UTC, and Aletheia checks three time zones." width="100%">
-    </picture>
-  </a>
+  <a href="#install">Install</a> ·
+  <a href="https://github.com/MARKIR123/Logox/tree/HEAD/docs">Docs (中文)</a> ·
+  <a href="https://github.com/MARKIR123/Logox/blob/HEAD/docs/ROADMAP.md">Roadmap (中文)</a> ·
+  <a href="https://github.com/MARKIR123/Logox/issues/new/choose">Feedback</a> ·
+  <a href="https://github.com/MARKIR123/Logox/blob/HEAD/LICENSE">MIT</a>
 </p>
 
-Work with one AI teammate in your terminal or have several work in parallel on the same project. Logox keeps conversations, project notes, and skills on your machine. In later sessions, teammates can look up past decisions and reuse methods they’ve shared.
+<p align="center"><a href="./README.md">简体中文</a> · <strong>English</strong></p>
 
-## Quick start
+When the model updates tomorrow, how many of the steps and limits you wrote for it today will still be useful?
 
-Install **one** of the following versions. Both use the `logox` command. We recommend [Node.js 24 LTS](https://nodejs.org/) and an interactive terminal. Back up important sessions and settings before switching versions.
+The stronger a model gets, the more those rules feel like talking through a fence. So Logox does not try to be another harness. It gives the model a desk of its own, with tools, colleagues, a record of past work and room to experiment. Today it lives in your terminal and is mostly used for writing code.
 
-### GitHub preview
+## What is different
 
-[0.2.0-preview.1](https://github.com/MARKIR123/Logox/releases/tag/v0.2.0-preview.1) includes skill sharing, conversation search, and browser annotations. Requires Node.js 22.19.0 or later.
+**An environment, not a procedure.**<br>
+There is no turn limit and no fixed routine to complete. The model decides whether to plan, whom to ask and what script to write, and it can try things in a scratch area first. It may furnish its desk as it likes, but not knock down the walls: you decide what it may touch.
+
+**Models are users too.**<br>
+The interface should feel good to people, and the tools should feel good to models. Are the parameters easy to fill in? Does an error explain the next step? Does a reminder help or distract? The models that work here every day try these things and point out what is wrong. You see cards and motion; the model reads the same event as a few plain words.
+
+**The desk stays.**<br>
+Change the model or come back weeks later, and the original words, the decisions and the teammates are still there. You do not have to introduce the project, or yourself, again.
+
+**Good methods come from use.**<br>
+Teammates can write their own skills and small programs and share them. Later work shows whether they fit. What does not is changed or retired.
+
+## Install
+
+Requires [Node.js](https://nodejs.org/) 22.19 or later.
 
 ```sh
-npm install -g https://github.com/MARKIR123/Logox/releases/download/v0.2.0-preview.1/kurios-logox-0.2.0-preview.1.tgz
+npm install -g https://github.com/MARKIR123/Logox/releases/download/v0.2.0-preview.2/kurios-logox-0.2.0-preview.2.tgz
 ```
 
-### npm · 0.1.0
-
-[npm 0.1.0 guide (中文)](https://github.com/MARKIR123/Logox/blob/25e31a638a078095f5ee6580633530d5d7187890/docs/USAGE.md) · Requires Node.js 24 or later. Code search requires [ripgrep](https://github.com/BurntSushi/ripgrep) (`rg`).
+No API key yet? Watch the offline demo first:
 
 ```sh
-npm install -g @kurios/logox
+logox --demo
 ```
 
-## Start a session
+When you are ready, run `logox` in your project directory:
 
-Run `logox --demo` for an offline demo. No API key is needed. To exit, clear any text selection and press `Ctrl+C` twice.
+1. Connect a model provider with `/login`. Online providers may charge for usage.
+2. Choose a model with `/model`.
+3. Write down what you want done and press Enter.
 
-Run `logox` in your project directory. Use `/login` to connect a provider and `/model` to choose a model. Online providers may charge for usage.
+<br>
 
-Type a task in the main window and `@logox` will coordinate the work. You can also address a teammate directly: `@techne` for engineering, `@kalon` for interface design and copy, or `@aletheia` for reviews and debugging.
+<h3 align="center">See the work, and step in</h3>
 
-Use `/resume` to reopen a session and continue your work.
+<p align="center">Logox coordinates, Techne writes code, Kalon shapes interfaces and copy, Aletheia reviews. They live here and settle questions directly. The sidebar maps who is doing what and who told whom, and you can talk to any of them.</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="./.github/assets/readme/team-en-moonlight-still.webp">
+    <source media="(prefers-reduced-motion: reduce)" srcset="./.github/assets/readme/team-en-morning-still.webp">
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/assets/readme/team-en-moonlight.webp">
+    <img src="./.github/assets/readme/team-en-morning.webp" alt="Kalon draws while Techne builds the page and the motion. Kalon tells Techne the part ids directly, and the sidebar maps the whole exchange." width="100%">
+  </picture>
+</p>
+
+<br>
+
+<h3 align="center">Find out what you were thinking</h3>
+
+<p align="center">Press <code>Alt+F</code> to open Echoes, look up the original words and quote them in your draft. They stay on your machine after a conversation is compressed, and the model searches the same record.</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/assets/readme/echoes-en-moonlight.webp">
+    <img src="./.github/assets/readme/echoes-en-morning.webp" alt="Searching Echoes for UTC and finding the round where the export format was decided" width="100%">
+  </picture>
+</p>
+
+<br>
+
+<h3 align="center">Everything learned has a source</h3>
+
+<p align="center">Memories and skills are Markdown files on your machine. Open <code>/anamnesis</code> to see who changed a note, when, and which lines. Restore the previous version, or edit it yourself.</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./.github/assets/readme/revision-en-moonlight.webp">
+    <img src="./.github/assets/readme/revision-en-morning.webp" alt="The last change to a project note: its source, time, session and changed lines, with a restore action" width="100%">
+  </picture>
+</p>
+
+<br>
+
+<h3 align="center">Moonlight and Morning</h3>
+
+<p align="center">One dark palette, one light. Menus are sheets of glass, with the sea and the lights glowing through from behind. Switch with <code>/theme</code>.</p>
+
+<p align="center">
+  <img src="./.github/assets/readme/themes-en.webp" alt="One interface in two palettes, Moonlight on the left and Morning on the right, with the translucent command menu open" width="100%">
+</p>
+
+<p align="center"><sub>Rendered by the real application. The sessions and model replies are samples.</sub></p>
 
 <details>
-<summary><strong>Project memory, skills, and teamwork</strong></summary>
+<summary><strong>What else can it do?</strong></summary>
+<br>
+<table>
+<tr><td width="26%"><b>Any model you like</b></td><td>Use OpenAI, Anthropic or DeepSeek, a compatible endpoint, or a local service such as Ollama. Each teammate can run on a different model.</td></tr>
+<tr><td><b>Build your own team</b></td><td>Describe a new teammate's name, strengths and personality in one Markdown file under <code>.logox/actors</code>.</td></tr>
+<tr><td><b>Share what works</b></td><td>Teammates can save a proven method as a skill and share it. <code>/workbench</code> shows who learned what and where it was used again.</td></tr>
+<tr><td><b>A note for your return</b></td><td>After you step away, Logox can write a short recap: what is done, what is open and what comes next.</td></tr>
+<tr><td><b>Review in the browser</b></td><td>Open <code>/studio</code> to look at a change, select a passage and comment. Your comment goes back to the draft in the terminal.</td></tr>
+<tr><td><b>Fits your workflow</b></td><td>Run <code>logox -p "task"</code> in scripts and CI. MCP servers, hooks and your own skills are supported.</td></tr>
+</table>
+</details>
 
-- **Work alone or together.** Use one model or assign different models to teammates. They share the project files and keep separate conversations. Connect OpenAI, Anthropic, DeepSeek, or a local service such as Ollama.
-- **Project memory** lives in editable Markdown files under `.logox/memory/`. Changes to these notes stay with this project.
+## Everyday controls
 
-In the [GitHub preview](#github-preview):
+| Input | What it does |
+|---|---|
+| `@techne` `@kalon` `@aletheia` | Talk to one teammate; `@logox` returns to the main window |
+| `/resume` · `Ctrl+R` | Go back to an earlier session |
+| `Ctrl+B` | Open or close the team sidebar |
+| `Alt+F` | Find and quote a passage from this conversation |
+| `/permissions` | Decide what needs your approval |
+| `/undo` | Undo the latest file changes made by a teammate |
+| `/help` | See every command and shortcut |
 
-- **Echoes** · Press `Alt+F` to find a passage in the current conversation and quote it in a draft. The model can search the same history.
-- **Workbench** · Open `/workbench` to see which skills teammates have learned, shared, and used again.
-- **Studio** · Open `/studio` to review a change in your browser. Select a passage and send your comment back to the terminal draft.
+## Permissions and privacy
+
+The default `auto` mode rarely interrupts you. To approve every file write and command yourself, switch to `default` in `/permissions mode`. `/undo` restores files; it cannot take back commands or external actions.
+
+Sessions stay on your machine, but model requests may include code and tool output, and online tools contact external services. Keep session logs, credentials and temporary Studio URLs private.
+
+## Documentation
+
+The guides are written in Chinese for now.
+
+| I want to… | Start here |
+|---|---|
+| Connect a model and learn the basics | [User guide](https://github.com/MARKIR123/Logox/blob/HEAD/docs/USAGE.md) |
+| Look up shortcuts, mouse actions and fonts | [Terminal guide](https://github.com/MARKIR123/Logox/blob/HEAD/docs/UI-SPEC.md) |
+| Use Logox in scripts and CI | [Advanced use](https://github.com/MARKIR123/Logox/blob/HEAD/docs/ADVANCED.md) |
+| See what comes next | [Roadmap](https://github.com/MARKIR123/Logox/blob/HEAD/docs/ROADMAP.md) |
+
+<details>
+<summary><strong>Trouble installing?</strong></summary>
+
+- Run `logox --doctor` to check your setup.
+- Skipped the install scripts and teammates are missing? Run `logox --install-profiles`.
+- Icons show up as squares? Use a Nerd Font such as [Maple Mono NF CN](https://github.com/subframe7536/maple-font/releases) in your terminal.
+- `@kurios/logox` on npm is still 0.1.0 and does not have the interface shown here. Back up important sessions and settings before upgrading.
+
+Still stuck? [Tell us](https://github.com/MARKIR123/Logox/issues/new/choose) your version, OS, terminal and the step that failed. Issues are public, so remove credentials, private code and conversations first.
 
 </details>
 
-**Permissions and privacy:** Check `/permissions`. For manual approval of file writes and commands, choose `default` in `/permissions mode`. `/undo` cannot reverse shell commands or external actions. Model requests may include code and tool output. Online tools also contact external services. Keep session logs, credentials, and temporary Studio URLs private.
+## Still furnishing
 
-<details>
-<summary><strong>Installation and troubleshooting</strong></summary>
+The office is open, but it is not yet the place we have in mind. **None of the following exists yet.** We will take it one piece at a time.
 
-- Check your installed version with `npm list -g @kurios/logox --depth=0`. Type `/help` in Logox to see the available commands.
-- If you skipped installation scripts and teammates are missing, run `logox --install-profiles`. On the preview, run `logox --doctor` to check your setup.
-- If icons appear as squares, set your terminal font to a Nerd Font such as [Maple Mono NF CN](https://github.com/subframe7536/maple-font/releases).
+**Some feelings are hard to put into words.**<br>
+You can say "brighter" or "a little softer" ten times, or turn the knob once. We want you to pick a component and adjust it by hand until it feels right. Logox sees what you changed and carries on from there.
 
-When [reporting an issue or sharing feedback](https://github.com/MARKIR123/Logox/issues/new/choose), include the installation method, version, OS, terminal, and the step where you got stuck. Issues are public. Remove credentials, private code, conversations, and sensitive diagnostic data before posting.
+**The code grows into a wall.**<br>
+It is your product, yet you cannot read it. We want to draw how the code fits together, so that someone who never opens a file can still point at the map and ask, "Aren't these two the same thing?"
 
-</details>
+**Used often is not the same as useful.**<br>
+Methods pile up, and desks get cluttered. We want each one judged by the work it actually improved. What the tide leaves behind is worth keeping.
 
-[MIT License](https://github.com/MARKIR123/Logox/blob/master/LICENSE)
+**Most of the time, you have to speak first.**<br>
+We want teammates to review their own work and notice problems within the scope and budget you allow, then leave what matters on your desk. Further out, there is a pixel office you can walk into.
+
+One wish runs through all of this: **the stronger models become, the closer people should be to what they make.**
+
+The [roadmap](https://github.com/MARKIR123/Logox/blob/HEAD/docs/ROADMAP.md) (中文) shows how far we are. Is there something you could not describe, could not read or could not step into? [Tell us about it](https://github.com/MARKIR123/Logox/issues/new/choose).
+
+## License
+
+[MIT](https://github.com/MARKIR123/Logox/blob/HEAD/LICENSE)
