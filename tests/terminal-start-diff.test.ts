@@ -199,3 +199,36 @@ test('the tray keeps its place beside another pane, shows what goes on beneath i
     assert.deepEqual(screen.lines.map(line => line.trimEnd()), empty.map(line => line.trimEnd()));
   } finally {plane.dispose(); screen.destroy();}
 });
+
+test('the sea under a pane is not drawn, its light follows at an easier pace, and it is whole again once the pane has gone', async () => {
+  const name = activeTheme(), family = activeThemeFamily(), width = 60, height = 20;
+  const model = {info: ['Logox'], recent: [{title: '海面', sessionId: 'demo', when: '', status: ''}]};
+  applyThemePreset('moonlight', 'retro-modern');
+  const screen = new InkShadow(); let sent = '', now = 0, looked = 0;
+  const plane = new TerminalPlane(data => {sent += data; screen.write(data);});
+  const paint = () => retroStart(model, {width, height, pointer: null, motion: true, now})!.lines;
+  const startSurface = {lines: paint(), sessions: [], hitAt: () => undefined, animate: () => ({lines: paint(), busy: true})};
+  const pane = {x: 0, y: 12, width, height: 6, paint: (behind: (x: number, row: number) => unknown) => {
+    looked++; for (let y = 12; y < 18; y++) for (let x = 0; x < width; x++) behind(x, y);
+    return Array.from({length: 6}, () => [{text: 'x'.repeat(width), color: '#ffffff', bg: '#102030'}]);
+  }};
+  const frame = {width, height, bleed: 0, rows: [], start: 0, selection: null, motion: true, startSurface};
+  try {
+    plane.afterInkWrite('\x1b[?1049h'); plane.present(frame); plane.flush();
+    plane.present({...frame, pane}); plane.flush();
+    looked = 0; sent = '';
+    for (let i = 0; i < 6; i++) {now += 400; plane.flush();}
+    const rows = [...sent.matchAll(/\x1b\[(\d+);\d+H/g)].map(match => Number(match[1]) - 1);
+    assert.ok(rows.some(y => y < 12), 'the open water goes on');
+    assert.ok(looked <= 2, `six frames in a row blur the glass ${looked} times`);
+    for (let y = 12; y < 18; y++) assert.equal(screen.cellAt(5, y)?.text, 'x');
+    assert.deepEqual(rows.filter(y => y >= 12 && y < 18), [], 'nothing is drawn beneath the pane');
+    await waitFor(() => {plane.flush(); return looked;}, count => count > 0, {label: 'the light follows'});
+    plane.present(frame); plane.flush();
+    const fresh = new InkShadow(), full = new TerminalPlane(data => fresh.write(data));
+    try {
+      full.afterInkWrite('\x1b[?1049h'); full.present(frame); full.flush();
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) assert.deepEqual(screen.cellAt(x, y), fresh.cellAt(x, y), `${x},${y}`);
+    } finally {full.dispose();}
+  } finally {plane.dispose(); setActiveTheme(name, family); applyTheme();}
+});

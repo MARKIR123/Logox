@@ -57,3 +57,11 @@ test('inactive and reduced motion show a still without scheduling, only the latt
   }
   assert.equal(startSurface(() => undefined, model, paint, true), undefined);
 });
+
+test('a page that takes no clicks can still move', () => {
+  const surface = startSurface((_, frame) => ({lines: [[{text: String(frame.now)}]], busy: true, hits: [{x0: 0, x1: 5, y: 0, sessionId: 'a'}]}), model, paint, false, true)!;
+  const next = surface.animate(1033, true);
+  assert.deepEqual([surface.moves, next.busy, next.lines[0]?.[0]?.text, surface.hitAt(0, 0)], [true, true, '1033', undefined]);
+  for (const [busy, motion] of [[false, true], [true, false]] as const)
+    assert.equal(startSurface(() => ({lines: [], busy}), model, {...paint, motion}, false, true)!.moves, false, 'a page of plain words, or one without motion, does not move');
+});

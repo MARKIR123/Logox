@@ -58,6 +58,8 @@ export function startModel(welcome: Pick<Message, 'systemTitle' | 'text'>, versi
 export interface StartSurface {
   readonly lines: StartFrame['lines'];
   readonly animate: (now: number, motion: boolean) => {readonly lines: StartFrame['lines']; readonly busy: boolean};
+  /** Its picture is moving, not only allowed to: there is none on a page of plain words or without motion. */
+  readonly moves?: boolean;
   /** The page itself offers the list of all sessions. */
   readonly browses?: boolean;
   /** The sessions on the page, from top to bottom. Arrows and Enter go by these, so they never reach a row that is not shown. */
@@ -66,16 +68,18 @@ export interface StartSurface {
 }
 
 /** A surface lasts for one set of bounds and facts. Its hit map follows the last painted frame.
- * The terminal owns wakeups, focus and changed-line encoding. An idle surface costs no ticks. */
-export function startSurface(shell: StartShell, model: StartModel, paint: StartPaint, active: boolean): StartSurface | undefined {
+ * The terminal owns wakeups, focus and changed-line encoding. An idle surface costs no ticks.
+ * `active`: its rows take clicks. `moves`: its picture goes on, which it also does while a draft has taken the keys. */
+export function startSurface(shell: StartShell, model: StartModel, paint: StartPaint, active: boolean, moves = active): StartSurface | undefined {
   if (paint.width < 1 || paint.height < 1) return undefined;
-  const enabled = active && paint.motion;
+  const enabled = moves && paint.motion;
   const initial = shell(model, {...paint, motion: enabled});
   if (!initial) return undefined;
   let frame = initial, moving = enabled, last = paint.now;
   return {
     lines: initial.lines,
     sessions: (initial.hits ?? []).flatMap(hit => hit.sessionId !== null && model.recent.some(item => item.sessionId === hit.sessionId) ? [hit.sessionId] : []),
+    moves: enabled && !!initial.busy,
     browses: !!initial.hits?.some(hit => hit.sessionId === null),
     animate(now, motion) {
       const run = enabled && motion;

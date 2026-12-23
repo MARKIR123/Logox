@@ -54,13 +54,13 @@ export function useSplash({welcome, width, timelineHeight, roles, themeVersion, 
 }
 
 /** A plane-owned start page. Inactive means a still, not a missing page. */
-export function useStartSurface({welcome, width, timelineHeight, themeVersion, pointer = null, motion = true, shell, recent, pick, active}:
+export function useStartSurface({welcome, width, timelineHeight, themeVersion, pointer = null, motion = true, shell, recent, pick, active, moves}:
   Omit<Parameters<typeof useSplash>[0], 'roles'> & {
-    roles?: ActorStyles; shell: StartShell | undefined; recent?: readonly StartRecent[] | undefined; pick?: string | null | undefined; active: boolean;
+    roles?: ActorStyles; shell: StartShell | undefined; recent?: readonly StartRecent[] | undefined; pick?: string | null | undefined; active: boolean; moves: boolean;
   }) {
   const enabled = !!shell && !!welcome && uiSettings().startPage;
   const model = useMemo(() => enabled && welcome ? startModel(welcome, APP_VERSION, recent) : undefined, [enabled, welcome, recent]);
   return useMemo(() => model && shell ? startSurface(shell, model, {
     width, height: timelineHeight, pointer, now: Date.now(), motion, pick,
-  }, active) : undefined, [model, shell, width, timelineHeight, themeVersion, pointer, motion, pick, active]);
+  }, active, moves) : undefined, [model, shell, width, timelineHeight, themeVersion, pointer, motion, pick, active, moves]);
 }

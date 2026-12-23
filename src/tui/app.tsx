@@ -670,9 +670,10 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
   // The ref is the choice, the state only paints it: an arrow and Enter can arrive together, before the next frame.
   const chooseStart = useCallback((id: string | undefined) => {startPickRef.current = id; setStartPick(id);}, []);
   useEffect(() => {chooseStart(undefined);}, [startRecent, chooseStart]);
-  const startReady = splashActive && !draft.text && !composerExpanded && !planOverlay && !loginState && !questionPanel;
+  // A draft takes the keys and clicks from the list of sessions. The sea behind goes on: writing is no reason for it to stand still.
+  const startMoves = splashActive && !composerExpanded && !planOverlay && !loginState && !questionPanel, startReady = startMoves && !draft.text;
   const startSurface = useStartSurface({shell: start, welcome: plane ? timelineWelcome : undefined, width: timelineWidth,
-    timelineHeight, themeVersion, pointer: splashActive ? splashPointer : null, motion: layout?.motion ?? true, recent: startRecent, pick: draft.text ? null : startPick, active: startReady});
+    timelineHeight, themeVersion, pointer: splashActive ? splashPointer : null, motion: layout?.motion ?? true, recent: startRecent, pick: draft.text ? null : startPick, active: startReady, moves: startMoves});
   const splash = useSplash({welcome: start ? undefined : timelineWelcome, width: paneWidth, timelineHeight, roles, themeVersion,
     pointer: splashActive ? splashPointer : null, motion: layout?.motion ?? true});
   const welcomeUnderPerch = Boolean(timelineWelcome && (theater.perch || layer || startSurface || panelLayout));
@@ -809,7 +810,7 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
   const detailStart = Math.min(detailOffset, detailMax);
   const answering = ((questionPanel || panelLayout?.layout.caret) && questionFocused) || (loginState?.phase === 'wizard' && !loginFolded);
   const composerCaret = !answering && (!loginState || loginFolded) && !surface && !composerExpanded && editableComposer && focus !== 'plan' && !composerBlurred && !closing ? caret : undefined;
-  const idleComposer = !!composerCaret && !draft.text && !editingCustom && !loginState && !planOverlay;
+  const idleComposer = !!composerCaret && (!draft.text || !!startSurface?.moves) && !editingCustom && !loginState && !planOverlay;
   useInsertionEffect(() => {
     if (!plane) return;
     plane.idleComposer = idleComposer;

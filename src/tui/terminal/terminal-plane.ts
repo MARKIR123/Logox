@@ -45,6 +45,8 @@ export interface PlaneSide {
 export interface CoveredTalk {readonly rows: (height: number) => readonly Row[]; readonly source: unknown; readonly width: number; readonly height: number; /** Rows of the whole window. */ readonly screenRows: number}
 /** How often a page of glass follows the conversation behind it. */
 const LENT_MS = 120;
+/** How often a pane over the moving sea takes its light anew. */
+const GLASS_MS = 100;
 /** A band below the history. Both its top and its sprite placements use zero-based screen coordinates. */
 export interface PlaneBand {
   readonly y: number; readonly height: number; readonly width: number;
@@ -394,7 +396,7 @@ export class TerminalPlane {
   /** The columns panes cover on each row of the screen. */
   private reach: ReadonlyMap<number, {readonly from: number; readonly to: number}> = new Map();
   /** What each pane showed last: the tray, then the pane. */
-  private glass: ({backdrop: PlaneBackdrop; lines: readonly string[]; light: GlowState | undefined; id: string | undefined} | undefined)[] = [];
+  private glass: ({backdrop: PlaneBackdrop; lines: readonly string[]; light: GlowState | undefined; id: string | undefined; /** What the lines were painted from, and when. */ pane: PlanePane; level: number; at: number} | undefined)[] = [];
   private previousLines: readonly string[] = [];
   private previousSide: readonly string[] = [];
   private previousScroller: readonly string[] = [];
@@ -1217,6 +1219,8 @@ export class TerminalPlane {
         }
       }
     }
+    // What a pane went on covering since the last frame is not drawn beneath it. Once the pane moves or goes, `uncover` brings those cells back.
+    const hidden = panes.filter((pane, slot): pane is PlanePane => !!pane && !!before[slot] && !movedPanes[slot]);
     const water = new Map<number | string, PaintRun>(), bleed = arrival && !side && !scroller ? frame.bleed ?? 0 : 0;
     let paintedRows = 0;
     for (let i = 0; i < Math.max(lines.length, sideLines.length); i++) {
@@ -1241,10 +1245,12 @@ export class TerminalPlane {
       if (historyDirty && canCellDiff) {
         const before = oldCells![i]!, after = nextCells![i]!;
         const mask = startDamage.get(i) ?? new Uint8Array(frame.width);
+        const cover = hidden.find(pane => i >= pane.y && i < pane.y + pane.height), hideFrom = cover?.x ?? Infinity, hideTo = cover ? cover.x + cover.width : 0;
         startDamage.set(i, mask);
         for (let x = 0; x < after.length; x++) {
           const cell = after[x]!;
           if (before[x] === cell && !mask[x] && cell.pair !== undefined) continue;
+          if (x >= hideFrom && x + (cell.pair === undefined ? glyphWidth(cell.text || ' ') : 1) <= hideTo && !mask[x]) continue;
           if (!cell.text || (sameCell(before[x], cell) && !mask[x] && !(after[x + 1]?.text === '' && mask[x + 1]))) continue;
           const key = cell.pair ?? cell.style;
           let group = water.get(key);
@@ -1394,7 +1400,7 @@ export class TerminalPlane {
       chunks.push(rule && y === rule.y ? this.restoreRule(rule, side?.x ?? paneSpan, fillBg, left, right)
         : this.ink.paintRow(y, side?.x ?? paneSpan, reset, clearBg, left, right));
     }
-    if (arrival && panes.some(Boolean)) for (let i = 0; i < frame.height; i++) ensureLine(i);
+    let whole = !arrival;
     this.glass = panes.map((pane, slot) => {
       if (!pane) return undefined;
       const known = this.glass[slot], backdrop = known && sameBase ? known.backdrop : new PlaneBackdrop(paneSpan, frame.height);
@@ -1403,7 +1409,11 @@ export class TerminalPlane {
       // Only the tray lies on rows the conversation does not reach by itself.
       const past = slot ? 0 : pane.y + pane.height - frame.height;
       const under = past > 0 && !arrival && frame.below ? frame.below(past).map((row, index) => encodeRow(decorateRow(row, this.clock, false), frame.height + index, null, frame.width)) : [];
-      const painted = backdrop.render(pane, step?.level ?? 0, under, lines, this.ink, {x: scroller?.x ?? frame.width, lines: scrollerLines}, fillBg, perchCells, perchSprites, row => {
+      const level = step?.level ?? 0;
+      // Over the sea of the start page the light in a pane may lag a little behind: through frost nobody sees it, and the blur costs more than the sea.
+      const held = arrival && this.startBusy && known && sameBase && known.pane === pane && known.level === level && this.clock - known.at < GLASS_MS;
+      if (!held && !whole) {whole = true; for (let i = 0; i < frame.height; i++) ensureLine(i);}
+      const painted = held ? known.lines : backdrop.render(pane, level, under, lines, this.ink, {x: scroller?.x ?? frame.width, lines: scrollerLines}, fillBg, perchCells, perchSprites, row => {
         const text = clipEncoded(encodeSide(row, this.clock), pane.width);
         return text + clearBg + ' '.repeat(Math.max(0, pane.width - stringWidth(text.replace(sgr, '')))) + reset;
       });
@@ -1414,7 +1424,7 @@ export class TerminalPlane {
           chunks.push(`\x1b[${y + 1};${pane.x + 1}H${reset}${line}`);
         }
       }
-      return {backdrop, lines: painted, light: step?.state, id: light?.id};
+      return {backdrop, lines: painted, light: step?.state, id: light?.id, pane, level, at: held ? known.at : this.clock};
     });
     this.ink.endFrame();
     this.perchCells = perchCells;

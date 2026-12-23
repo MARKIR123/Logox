@@ -47,9 +47,16 @@ test('the visible start session accepts a click, not a click through a draft or 
     assert.deepEqual(output.cursorPosition, anchor);
     assert.doesNotMatch(output.text.slice(before), /\x1b\[\?25[hl]/);
     await send('中文');
-    assert.equal(visible(), true);
     assert.equal(under(), '中');
-    assert.deepEqual(output.cursorPosition, {...anchor, x: anchor.x + 4});
+    assert.deepEqual(output.cursorPosition, {...anchor, x: anchor.x + 4}, 'the input method opens where the letters go');
+    // The sea goes on behind a draft, and still no native cursor flashes across it.
+    const sea = () => output.backgroundColors.slice(0, anchor.y - 1).map(row => row.join()).join();
+    const then = sea(), writing = output.text.length;
+    await waitFor(sea, now => now !== then, {label: 'the sea moves while a draft is written'});
+    assert.doesNotMatch(output.text.slice(writing), /\x1b\[\?25[hl]/);
+    assert.equal(visible(), false); assert.ok(output.lines[anchor.y]?.includes('中文█'));
+    // Inside the text the caret stands on a letter, so there the real cursor shows it.
+    await send('\x1b[D'); assert.equal(visible(), true); await send('\x1b[C');
     await send('\x15');
     assert.equal(under(), '█');
     assert.equal(visible(), false);
@@ -111,4 +118,29 @@ test('the visible start session accepts a click, not a click through a draft or 
     if (app) await act(async () => {app!.unmount(); await app!.waitUntilExit();});
     input.destroy(); output.destroy(); applyUiSettings(old); setActiveTheme(name, family);
   }
+});
+
+test('without a sea a draft keeps the real cursor, also while the critters move', async () => {
+  const old = uiSettings(), family = activeThemeFamily(), name = activeTheme();
+  const pages = [{theme: 'logox-dark', family: 'classic', startPage: true}, {theme: 'moonlight', family: 'retro-modern', startPage: false}] as const;
+  try {
+    for (const page of pages) {
+      const input = new Input(), output = new TerminalScreen(), store = new RuntimeStore();
+      output.columns = 120; output.rows = 34;
+      applyUiSettings({startPage: page.startPage, theater: 'always', theaterGraphics: 'halfblock'}); setActiveTheme(page.theme, page.family);
+      store.system({id: 'welcome', sessionId: 's', ownerId: 'logox', text: 'Welcome', time: Date.now(), presentation: 'welcome'});
+      let app!: ReturnType<typeof renderTerminal>;
+      const send = async (value: string) => {await act(async () => {input.write(value);}); await app.waitUntilRenderFlush();};
+      const visible = () => output.text.lastIndexOf('\x1b[?25h') > output.text.lastIndexOf('\x1b[?25l');
+      const tick = async () => {const before = output.text.length; await waitFor(() => output.text.length, size => size > before, {label: 'the critters move'});};
+      try {
+        await act(async () => {app = renderTerminal(<App projectRoot={process.cwd()} stage store={store} sessionId="s" onSubmit={async () => {}} onCancel={() => {}} onClose={async () => {}}/>,
+          {stdin: input, stdout: output, stderr: output, interactive: true, alternateScreen: true, patchConsole: false, exitOnCtrlC: false});});
+        await app.waitUntilRenderFlush();
+        await waitFor(visible, shown => !shown, {label: 'an empty composer draws its caret'});
+        await send('hi'); await tick(); await tick();
+        assert.equal(visible(), true, page.theme);
+      } finally {await act(async () => {app.unmount(); await app.waitUntilExit();}); input.destroy(); output.destroy();}
+    }
+  } finally {applyUiSettings(old); setActiveTheme(name, family);}
 });
