@@ -28,13 +28,14 @@ import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
 import {perf} from '../src/runtime/perf.js';
 import {touchImages} from '../src/tui/terminal/image-source.js';
-import {finalizingProvider} from './runtime-fixture.js';
+import {useClassicStyle, finalizingProvider} from './runtime-fixture.js';
 import {waitFor} from './wait-for.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 type Application = Awaited<ReturnType<typeof createTerminalApplication>>;
 async function fixture(requestReload = false) {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-terminal-')));
+  await useClassicStyle(cwd);
   const config = await loadConfig(cwd, {permissions: {mode: requestReload ? 'creative' : 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, cwd, cwd);
   let resolve!: () => void;
   const promise = new Promise<void>(done => {resolve = done;});

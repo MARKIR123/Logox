@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {act} from 'react';
 import {setTimeout as delay} from 'node:timers/promises';
-import {createTestApplication as createApplication} from './runtime-fixture.js';
+import {useClassicStyle, createTestApplication as createApplication} from './runtime-fixture.js';
 import {loadConfig} from '../src/config/config.js';
 import {ApplicationStage} from '../src/tui/application.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
@@ -23,6 +23,7 @@ class Input extends PassThrough {
 }
 test('实际 Ink 和独立画布切换会话：picker 取消保留草稿，切换清理窗口草稿/旧画布/阅读锚点，退出释放锁', {timeout: 10000}, async () => {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-session-ui-'));
+  await useClassicStyle(cwd);
   const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072},
     models: {'openai/retained': {context_window: 131072, thinking_protocol: 'deepseek'}}}, {}, cwd, cwd);
   let calls = 0;

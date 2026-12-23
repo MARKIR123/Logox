@@ -11,7 +11,7 @@ import {runHeadless, type HeadlessIo} from '../src/headless.js';
 import {projectDelegations} from '../src/runtime/delegations.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
 import {statusText} from '../src/commands/tasks-page.js';
-import {createTestApplication, finalizingProvider, waitForSnapshot} from './runtime-fixture.js';
+import {useClassicStyle, createTestApplication, finalizingProvider, waitForSnapshot} from './runtime-fixture.js';
 import type {ModelRequest, ModelTurn, Provider} from '../src/runtime/messages.js';
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
@@ -62,6 +62,7 @@ test('A dispatcher with background jobs outstanding parks with no model requests
     const gate = new Promise<void>(resolve => {release = resolve;});
     const {fetcher} = endpoint(gate);
     const counter = {calls: 0};
+    await useClassicStyle(cwd); // The rail assertion below counts Classic speaker headers.
     const app = await createTestApplication({cwd, resourceOptions: {home: cwd, boundary: cwd}, config, env: {}, authPath: join(cwd, 'auth.json'), provider: director(counter), fetcher, sessionId: 'bg-session'});
     try {
       await app.submit('/model automa read alpha/my-worker');

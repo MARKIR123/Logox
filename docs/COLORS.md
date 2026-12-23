@@ -2,7 +2,7 @@
 
 Logox 的系统颜色来自主题 JSON，角色身份色与卡片底色来自角色配置。界面只读取语义色，动画只在配置色之间插值。想改颜色的最短路径：找到主题文件，复制一份，改几个值，在 `/theme` 里预览并选中。
 
-在 `/settings` 的 Appearance 分组用 **Style** 选择设计风格，用 **Theme** 选择该风格下的配色。Classic 保留原有外观和个人主题；Retro Modern 目前提供月光（`moonlight`）与清晨（`morning`）的基础语义色，组件仍共用现有布局。渲染器取风格看 `activeThemeFamily()`，取颜色看 `palette`；不从色板文件名推断布局。
+在 `/settings` 的 Appearance 分组用 **Style** 选择设计风格，用 **Theme** 选择该风格下的配色。新用户默认使用 Retro Modern 的月光（`moonlight`），也可选清晨（`morning`）。已保存的风格不变。只存过 Classic 配色的用户继续使用该配色，包括个人主题。渲染器取风格看 `activeThemeFamily()`，取颜色看 `palette`；不从色板文件名推断布局。
 
 ## 文件在哪里
 
@@ -34,7 +34,7 @@ Classic 内置主题有 `logox-dark`（默认，完整基准）、`abyss-lantern
 
 `logox-dark` 为通过检查只做了最小调整：`muted` 由 `#8D95A6` 提到 `#969EB0`（卡片上达标），`borderMuted` 由 `#3E4758` 提到 `#636F83`，`link` 由 `#8FB4F0` 移向青色 `#7DC4D8`（原先与焦点色相差 1 度）。
 
-默认主题 `logox-dark` 已合并原 `mist-dark` 的配色：Logox 的角色身份色为雾蓝 `#7DA1DE`，用户身份色为 Claude 橙 `#D77757`。角色色由角色 YAML 持有，系统 `accent` 恰好同为雾蓝，但两者互不控制。旧选择名 `mist-dark`（含 `Mist Dark`、`mist_dark`）及旧 `base` 仍可解析到 `logox-dark`；如果用户有同名主题文件，优先使用用户文件。
+Classic 默认主题 `logox-dark` 已合并原 `mist-dark` 的配色：Logox 的角色身份色为雾蓝 `#7DA1DE`，用户身份色为 Claude 橙 `#D77757`。角色色由角色 YAML 持有，系统 `accent` 恰好同为雾蓝，但两者互不控制。旧选择名 `mist-dark`（含 `Mist Dark`、`mist_dark`）及旧 `base` 仍可解析到 `logox-dark`；如果用户有同名主题文件，优先使用用户文件。
 
 ## 新建一套主题
 

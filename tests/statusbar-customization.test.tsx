@@ -6,7 +6,7 @@ import {act} from 'react';
 import {PassThrough} from 'node:stream';
 import {setTimeout as delay} from 'node:timers/promises';
 import {waitFor} from './wait-for.js';
-import {mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
+import {mkdir, mkdtemp, readFile, writeFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createApplication} from '../src/application.js';
@@ -18,8 +18,12 @@ import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {TerminalScreen} from './terminal-screen.js';
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
-async function fixture(model = 'test-model') {
+async function fixture(model = 'test-model', style?: 'classic' | 'retro-modern') {
   const root = await mkdtemp(join(tmpdir(), 'logox-statusbar-composition-')), path = join(root, '.logox', 'statusbar.json');
+  if (style) {
+    await mkdir(join(root, '.logox'));
+    await writeFile(join(root, '.logox', 'ui-preferences.json'), JSON.stringify({themeFamily: style}));
+  }
   const oldTheme = {...palette};
   const config = await loadConfig(root, {permissions: {mode: 'default'}, provider: {model, context_window: 8192}}, {}, root, root);
   let calls = 0, networkCalls = 0;
@@ -55,14 +59,13 @@ async function fixture(model = 'test-model') {
 }
 
 test('Critters click preserves the draft; /critters restores the perch without a model call in both styles', async () => {
-  const {applyThemePreset} = await import('../src/config/theme-presets.js');
   const {activeTheme, activeThemeFamily, setActiveTheme} = await import('../src/config/theme-palette.js');
   const {applyUiSettings, uiSettings} = await import('../src/config/ui-settings.js');
   const previous = uiSettings(), family = activeThemeFamily(), theme = activeTheme();
-  for (const retro of [false, true]) {
-    const f = await fixture();
+  for (const style of ['classic', 'retro-modern'] as const) {
+    const f = await fixture(undefined, style);
     try {
-      if (retro) await act(async () => {applyThemePreset('moonlight', 'retro-modern');});
+      assert.equal(activeThemeFamily(), style);
       await f.resize(140, 38);
       await f.key('preserve me');
       const row = f.output.lines.find(line => line.includes('Critters'));
@@ -112,8 +115,8 @@ test('typing the discoverable statusbar command opens the live editor without a 
   } finally {await f.close();}
 });
 
-test('model marks preview locally, save to the live bar and reopen in the editor', async () => {
-  const f = await fixture('gpt-6.3-astra');
+test('Classic model marks preview locally, save to the live bar and reopen in the editor', async () => {
+  const f = await fixture('gpt-6.3-astra', 'classic');
   try {
     await f.open('/statusbar');
     assert.match(f.text(), /Model marks: Generic/);

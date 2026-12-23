@@ -131,10 +131,9 @@ async function main(): Promise<void> {
   const selected = prior?.sessionId ?? values.session;
   // No JSX or static React imports here: mixed builds leave the TUI without stdin.
   setUiNodeEnv();
-  const [{default: React}, {loadConfig}, {applyTheme}, {renderTerminal}, {win32InputModeWanted}] = await Promise.all([
+  const [{default: React}, {loadConfig}, {renderTerminal}, {win32InputModeWanted}] = await Promise.all([
     import('react'),
     import('./config/config.js'),
-    import('./tui/appearance/theme.js'),
     import('./tui/terminal/terminal.js'),
     import('./tui/terminal/win32-input.js'),
   ]);
@@ -142,8 +141,10 @@ async function main(): Promise<void> {
     values.demo ? import('./demo.js').then(({createDemo}) => createDemo(values.session?.trim() ?? 'demo', process.cwd())) : Promise.resolve(undefined),
     loadConfig(prior?.projectRoot ?? process.cwd(), overrides),
   ]);
-  if (demo) await demo.ready;
-  if (demo) applyTheme(loadedConfig.theme);
+  if (demo) {
+    const {loadUiPreferences} = await import('./commands/pages.js');
+    await Promise.all([demo.ready, loadUiPreferences(home, loadedConfig)]);
+  }
   const [native, uiModules] = await Promise.all([
     demo ? Promise.resolve(undefined) : import('./application.js').then(({createTerminalApplication}) => createTerminalApplication({cwd: prior?.projectRoot ?? process.cwd(), config: loadedConfig, anamnesis: {recall: true},
       ...(selected ? {sessionId: selected} : {}), ...(values.resume ? {resume: true} : {})})),

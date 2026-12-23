@@ -14,7 +14,7 @@ import {loadConfig} from '../src/config/config.js';
 import type {Provider} from '../src/runtime/messages.js';
 import type {CommandSurface} from '../src/runtime/command-surface.js';
 import {commandCatalog, commandHelp} from '../src/commands.js';
-import {createTestApplication as createApplication} from './runtime-fixture.js';
+import {useClassicStyle, createTestApplication as createApplication} from './runtime-fixture.js';
 import {waitFor} from './wait-for.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
@@ -27,6 +27,7 @@ async function fixture() {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'logox-team-ui-')));
   const cwd = join(root, 'project'), home = join(root, 'home');
   await mkdir(cwd, {recursive: true}); await mkdir(join(home, '.logox'), {recursive: true});
+  await useClassicStyle(home);
   const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, home, root);
   const provider: Provider = {async respond() {return {message: {role: 'assistant', text: 'Understood.'}, stop: 'complete'};}};
   const apps: Application[] = [];

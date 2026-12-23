@@ -16,7 +16,7 @@ import {kernelPreferenceSchema, themeSchema, type Config} from '../config/config
 import {effortSchema, StateFile} from '../config/model-preferences.js';
 import {settingDefinitions, settingOptions, settingsPages, saveSettings, type SettingsEnv} from '../config/settings-definitions.js';
 import type {StatusbarPreferences} from '../config/statusbar-preferences.js';
-import {applyThemePreset, applyCursorStyle, DEFAULT_THEME, defaultTheme, loadThemePresets, resolveTheme, themeListing, type CursorStyleName} from '../config/theme-presets.js';
+import {applyThemePreset, applyCursorStyle, defaultTheme, loadThemePresets, resolveTheme, themeListing, type CursorStyleName} from '../config/theme-presets.js';
 import {applyUiSettings, UiPreferences} from '../config/ui-settings.js';
 import {mcpRegistrations, type ProjectExtensions} from '../extensions/runtime.js';
 import type {PermissionEngine} from '../permissions/engine.js';
@@ -50,22 +50,22 @@ function selectedTheme(ui: UiPreferences, family: ThemeFamily): string {
 export async function loadUiPreferences(homeDir: string, config: Config | undefined, interactive = true): Promise<UiPreferences> {
   // Themes are data: shipped JSON plus any `~/.logox/themes/*.json` overlay.
   loadThemePresets(homeDir);
-  const ui = new UiPreferences(homeDir);
   const stockTheme = themeSchema.parse({});
   const themeCustomizedInToml = config?.theme
     ? config.theme.user !== stockTheme.user || config.theme.accent !== stockTheme.accent
     : false;
-  const saved = await ui.load().catch(() => undefined);
-  if (saved && ui.saved) {
-    const name = selectedTheme(ui, saved.themeFamily);
-    if (name !== activeTheme() || saved.themeFamily !== activeThemeFamily()) applyThemePreset(name, saved.themeFamily);
-    if (interactive && process.stdout.isTTY) applyCursorStyle(saved.cursor as CursorStyleName, process.stdout);
-  } else if (themeCustomizedInToml && config) {
+  const ui = new UiPreferences(homeDir, themeCustomizedInToml ? 'classic' : undefined);
+  const saved = await ui.load().catch(() => ui.get());
+  if (!ui.saved && themeCustomizedInToml && config) {
     if (activeTheme() || palette.user !== config.theme.user || palette.accent !== config.theme.accent) {
       setActiveTheme(undefined);
       applyTheme(config.theme);
     }
-  } else if (!activeTheme() || activeThemeFamily() !== 'classic') applyThemePreset(DEFAULT_THEME);
+  } else {
+    const name = selectedTheme(ui, saved.themeFamily);
+    if (name !== activeTheme() || saved.themeFamily !== activeThemeFamily()) applyThemePreset(name, saved.themeFamily);
+    if (ui.saved && interactive && process.stdout.isTTY) applyCursorStyle(saved.cursor as CursorStyleName, process.stdout);
+  }
   return ui;
 }
 

@@ -2505,7 +2505,8 @@ function renderStage(plan: StagePlan | undefined, snapshot: RuntimeSnapshot, ses
           const promptPreview = brief?.body ?? message.text;
           const created = openTailRound(
             userRawIdx,
-            brief ? message.id : turnHeaderId(message.id),
+            // Echoes and the scroll ruler must target a rendered row, not the lazy block key.
+            brief || look.speech ? message.id : turnHeaderId(message.id),
             plan ? promptPreview : safeText(promptPreview).replace(/\s+/g, ' ').trim(),
             message.time ?? 0,
           );

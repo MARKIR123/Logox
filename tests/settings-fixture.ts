@@ -35,6 +35,6 @@ export async function settingsFixture() {
     ...(definition.labels ? {labels: definition.labels} : {}),
     ...(definition.min !== undefined ? {min: definition.min} : {}), ...(definition.max !== undefined ? {max: definition.max} : {}), ...(definition.step !== undefined ? {step: definition.step} : {}),
   }));
-  const pages: SettingsPageLink[] = settingsPages.map(({id, label, description, group}) => ({id, label, description, ...(group ? {group} : {}), ...(id === 'theme' ? {value: ui.get().theme} : {})}));
+  const pages: SettingsPageLink[] = settingsPages.map(({id, label, description, group}) => ({id, label, description, ...(group ? {group} : {}), ...(id === 'theme' ? {value: ui.get().themeFamily === 'classic' ? ui.get().theme : ui.get().retroTheme} : {})}));
   return {root, env, state, items, pages, ui, statusbar, close: () => rm(root, {recursive: true, force: true})};
 }

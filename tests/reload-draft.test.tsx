@@ -63,10 +63,10 @@ test('a wheel tick during build reload must not recall the previous human messag
         assert.ok(enabled(1049));
         wheel = [1000, 1002, 1003].some(enabled) && enabled(1006) ? '\x1b[<64;12;8M' : '\x1b[A';
       } else {
-        const composer = () => output.lines.findLast(line => line.trimStart().startsWith('❯'))?.slice(0, 40).trim();
-        assert.equal(composer(), '❯');
+        const composer = () => output.lines.findLast(line => line.trimStart().startsWith('❯'))?.slice(0, 40).trim().replace(/^❯\s+/, '❯ ');
+        assert.equal(composer(), '❯ Write a message, or / for commands');
         await press(wheel);
-        assert.equal(composer(), '❯');
+        assert.equal(composer(), '❯ Write a message, or / for commands');
         await press('unsent'); await press('\x1b[A');
         assert.equal(composer(), '❯ sent-message');
         await press('\x1b[B');

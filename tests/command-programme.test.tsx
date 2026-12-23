@@ -15,7 +15,7 @@ import {TEAM_NO_TERMINAL, TEAM_USAGE} from '../src/commands/tasks-page.js';
 import {loadConfig} from '../src/config/config.js';
 import type {Provider} from '../src/runtime/messages.js';
 import type {CommandSurface} from '../src/runtime/command-surface.js';
-import {createTestApplication as createApplication} from './runtime-fixture.js';
+import {useClassicStyle, createTestApplication as createApplication} from './runtime-fixture.js';
 import {waitFor} from './wait-for.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
@@ -195,6 +195,7 @@ test('plans of an earlier session are neither listed nor re-activatable in the P
 
 test('the mouse opens the Programme from the act header and a plan node\'s detail from it, and a click on a link action opens the work', {timeout: 40000}, async () => {
   const f = await fixture();
+  await useClassicStyle(join(f.root, 'home'));
   const input = new TerminalInput(), output = new TerminalScreen();
   output.columns = 120; output.rows = 32;
   let instance!: ReturnType<typeof render>;

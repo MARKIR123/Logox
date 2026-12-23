@@ -11,7 +11,7 @@ import {ApplicationStage} from '../src/tui/application.js';
 import {inboxStatus} from '../src/tui/input/pending-list.js';
 import {cast} from '../src/actors/ensemble.js';
 import {TerminalScreen} from './terminal-screen.js';
-import {createTestApplication} from './runtime-fixture.js';
+import {useClassicStyle, createTestApplication} from './runtime-fixture.js';
 import type {Provider} from '../src/runtime/messages.js';
 import {applyUiSettings} from '../src/config/ui-settings.js';
 // The critters may stand over the docked list; this test reads the list itself.
@@ -34,6 +34,7 @@ test('the seeded inbox sample resumes with the plan, the held reports and the qu
     const {seedInboxSample} = await import(new URL('../../scripts/seed-inbox-sample.mjs', import.meta.url).href) as {seedInboxSample(options: {dir: string; home: string; force?: boolean}): Promise<{project: string; sessionId: string; dataDir: string}>};
     await mkdir(join(root, 'work'), {recursive: true});
     const seeded = await seedInboxSample({dir: join(root, 'work', 'inbox-sample'), home: root});
+    await useClassicStyle(root);
     await assert.rejects(seedInboxSample({dir: seeded.project, home: root}), /not empty/, 'a non-empty directory is refused without --force');
     const config = await loadConfig(seeded.project, {permissions: {mode: 'default'}, provider: {model: 'fixture', context_window: 131072}}, {}, root, seeded.project);
     const app = await createTestApplication({cwd: seeded.project, config, provider, resourceOptions: {home: root, boundary: root}, env: {}, authPath: join(root, 'auth.json'), sessionId: seeded.sessionId, resume: true});

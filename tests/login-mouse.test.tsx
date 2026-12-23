@@ -19,6 +19,8 @@ import type {LoginFlow, LoginState} from '../src/providers/login.js';
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 chalk.level = 3;
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
+// Retro glass paints the two background colours of a blank cell with a half block.
+const label = (line: string) => line.replaceAll('▄', ' ');
 async function fixture() {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-login-mouse-'));
   const config = await loadConfig(cwd, {permissions: {mode: 'default'}, provider: {name: 'deepseek', model: 'fixture'}}, {}, cwd, cwd);
@@ -37,7 +39,7 @@ async function fixture() {
     await act(async () => {for (const chunk of chunks) {input.write(chunk); await delay(0);} await delay(25);}); await flush();
   };
   let submitted: Promise<unknown> | undefined;
-  return {app, output, send, screen: () => output.lines.join('\n'),
+  return {app, output, send, screen: () => output.lines.map(label).join('\n'),
     begin: async () => {await act(async () => {submitted = app.submit('/login'); await delay(25);}); await flush();},
     close: async () => {await act(async () => {await app.close(); await submitted; instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy(); await rm(cwd, {recursive: true, force: true});}};
 }
@@ -48,9 +50,9 @@ test('real /login: the wizard takes the mouse (hover lights a row, the wheel ste
   try {
     await f.begin();
     assert.match(f.screen(), /Choose a sign-in method/);
-    const lines = () => f.output.lines;
+    const lines = () => f.output.lines.map(label);
     const rowIndex = (text: RegExp) => {const at = lines().findIndex(line => text.test(line)); assert.ok(at >= 0, String(text) + '\n' + f.screen()); return at;};
-    const optionRows = lines().map((line, at) => ({line, at})).filter(item => /\[[■ ]\] \S/.test(item.line));
+    const optionRows = lines().map((line, at) => ({line, at})).filter(item => /(?:\[[■ ]\]|❯ +✓) +\S/.test(item.line));
     const first = optionRows[0]!.at;
     assert.ok(optionRows.length >= 2, 'at least two options:\n' + f.screen());
     const second = optionRows[1]!.at;
@@ -89,7 +91,7 @@ test('browser sign-in: the cancel row lights under the pointer and a click cance
   };
   try {
     await act(async () => {await instance.waitUntilRenderFlush();});
-    const row = output.lines.findIndex(line => line.includes('Esc Cancel'));
+    const row = output.lines.findIndex(line => label(line).includes('Esc Cancel'));
     assert.ok(row >= 0);
     const sgr = accentSgr(palette.accent), count = () => output.text.split(sgr).length, before = count();
     await emit(4, row, 'move');

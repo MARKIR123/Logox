@@ -417,7 +417,7 @@ playwright = false
 
 主题、光标样式和显示名由同一用户的工作区共用。只有用户配置 `~/.logox/config.toml` 的 `[theme]` 生效，项目配置不会覆盖主题。
 
-在 `/settings` → Appearance 的 `Style` 行用 ←→ 预览 Classic 或 Retro Modern，按 Ctrl+S 保存风格。Classic 是默认风格，保留原有 12 套配色和个人色板；Retro Modern 可选 `moonlight`（月光）和 `morning`（清晨）。每种风格记住自己的配色。
+在 `/settings` → Appearance 的 `Style` 行用 ←→ 预览 Classic 或 Retro Modern，按 Ctrl+S 保存风格。首次使用默认进入 Retro Modern 的 `moonlight`（月光），也可切换到 `morning`（清晨）。已保存 Classic 或原有个人配色的用户会保留原来的选择。Classic 仍提供 12 套内置配色和个人色板。每种风格记住自己的配色。
 
 `/theme` 打开当前风格的配色页：左边是主题列表（内置主题在前，Classic 还列出 `~/.logox/themes/` 里的用户主题，标有 `· user`；已保存的主题行尾有 `✓`），右边是用同一份调色板画出的样例，样例下面是可读性检查。`/settings` 的 Appearance 分组里 `Theme` 一行打开的是同一页，Esc 或选定后回到设置页。
 
@@ -629,7 +629,7 @@ dream = true             # 收割时更新记忆与 skill
 |---|---|
 | `-v`, `--version` | 显示版本号 |
 | `--help` | 显示帮助 |
-| `--demo` | 运行离线的角色演示，不连接模型（也可用 `npm run demo`） |
+| `--demo` | 运行离线角色演示，不连接模型。与普通启动共用风格和配色偏好（也可用 `npm run demo`） |
 | `--doctor` | 诊断环境、字体和凭据，有失败项时退出码为 1（也可用 `npm run doctor`） |
 | `--install-profiles` | 把默认角色档案安装到 `~/.logox/actors/` |
 | `--session <id>` | 打开或恢复指定会话 |

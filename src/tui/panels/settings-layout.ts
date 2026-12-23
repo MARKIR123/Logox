@@ -1,5 +1,6 @@
 import {numberText, settingDefinitions} from '../../config/settings-definitions.js';
-import {uiPreferencesSchema} from '../../config/ui-settings.js';
+import {defaultTheme} from '../../config/theme-presets.js';
+import {defaultThemeFamily} from '../../config/ui-settings.js';
 import type {SettingsItem, SettingsPageLink} from '../../runtime/command-surface.js';
 import {palette} from '../appearance/theme.js';
 import {planGroupHeader} from '../components/group-header.js';
@@ -163,8 +164,7 @@ function hintParts(entry: SettingsEntry | undefined, view: SettingsView, dirty: 
 }
 
 const defaults = new Map(settingDefinitions.map(item => [item.key, item.default]));
-const themeDefault = uiPreferencesSchema.shape.theme.parse(undefined);
-function customized(entry: SettingsEntry, view: SettingsView): boolean {
+function customized(entry: SettingsEntry, view: SettingsView, themeDefault?: string): boolean {
   if (!entry.item) return entry.key === 'page:theme' && !!entry.value && entry.value !== themeDefault;
   const value = entryValue(entry, view.drafts);
   return value !== (defaults.get(entry.key) ?? entry.item.value);
@@ -237,6 +237,8 @@ export function settingsLayout(input: {
   const entries = settingsEntries(items, pages, view.query);
   const selected = Math.max(0, Math.min(entries.length - 1, view.selected)), entry = entries[selected];
   const dirty = Object.keys(changedDrafts(items, view.drafts)).length;
+  const family = view.drafts.themeFamily ?? items.find(item => item.key === 'themeFamily')?.value ?? defaultThemeFamily;
+  const themeDefault = defaultTheme(family === 'classic' ? 'classic' : 'retro-modern');
   const tier = resolvePaneTier(width, height);
   const hits: SettingsHit[] = [], rows: Seg[][] = [];
   if (tier === 'floor') {
@@ -282,7 +284,7 @@ export function settingsLayout(input: {
     };
     for (const [name, n] of groups) count(name, n, name === entry?.group, {kind: 'select', index: entries.findIndex(current => current.group === name)});
     nav.push([], []);
-    count('Changed', settingsEntries(items, pages, '').filter(current => customized(current, view)).length);
+    count('Changed', settingsEntries(items, pages, '').filter(current => customized(current, view, themeDefault)).length);
     count('Unsaved', dirty);
     if (dirty) nav.push([], [{text: 'Ctrl+S', color: palette.strong, command: {kind: 'save'}},
       {text: ' Save all', color: palette.muted, command: {kind: 'save'}}]);
@@ -325,7 +327,7 @@ export function settingsLayout(input: {
       // Quiet rows can spend more cells on names; the focused row keeps room for editing.
       const stop = focused ? controlColumn(listWidth) : Math.max(controlColumn(listWidth), 20);
       const row = planOptionRow({x, y: rowY, width: listWidth, pointer: hover, controlColumn: stop, dirty: isDirty(current, view.drafts),
-        label: current.label, focused, windowColor: hoverColor, customized: customized(current, view),
+        label: current.label, focused, windowColor: hoverColor, customized: customized(current, view, themeDefault),
         control: optionControl(current, view, focused)});
       segments.push(...row.segments);
       const {left, right, toggle, edit} = row.hits;

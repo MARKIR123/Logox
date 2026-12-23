@@ -4,7 +4,7 @@ import {themeFamilyLabel} from './theme-presets.js';
 import {permissionModes} from '../runtime/permission-mode.js';
 import {sanitizeUserName} from './user-profile.js';
 import {
-  defaultUiSettings, diffLayoutChoices, toolOutputChoices, emblemChoices, enterKeyChoices, notifyChoices, taglineChoices, theaterChoices, theaterGraphicsChoices, theaterShadowChoices, theaterSizeChoices, thinkingDisplayChoices, toolTintChoices,
+  defaultThemeFamily, defaultUiSettings, diffLayoutChoices, toolOutputChoices, emblemChoices, enterKeyChoices, notifyChoices, taglineChoices, theaterChoices, theaterGraphicsChoices, theaterShadowChoices, theaterSizeChoices, thinkingDisplayChoices, toolTintChoices,
   type UiPreferences, type UiPreferencesData,
 } from './ui-settings.js';
 
@@ -94,7 +94,7 @@ const gauge = (env: SettingsEnv): StatusbarAppearance => {
 };
 
 export const settingDefinitions: readonly SettingDefinition[] = [
-  {key: 'themeFamily', label: 'Style', group: 'appearance', kind: 'select', default: 'classic', options: themeFamilies,
+  {key: 'themeFamily', label: 'Style', group: 'appearance', kind: 'select', default: defaultThemeFamily, options: themeFamilies,
     labels: Object.fromEntries(themeFamilies.map(family => [family, themeFamilyLabel(family)])),
     description: 'Each style keeps its own palette. Choose colours in Theme, then save settings to keep the style.',
     ...uiBacked('themeFamily')},

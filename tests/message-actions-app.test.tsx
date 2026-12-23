@@ -95,13 +95,13 @@ test('message rewind cancels cleanly, then restores only the selected text and r
 test('a label borrows clock cells, not another row; moving from the body to the icon keeps it fixed', async t => {
   const f = await mount(t, 'Done', 38);
   const header = () => f.screen().split('\n').find(s => s.includes('↶'))!;
-  await f.move('Compare'); await f.until('hover', () => !!header());
+  await f.move('later message'); await f.until('hover', () => !!header());
   assert.match(header(), /\d\d:\d\d.*⧉.*❝.*↶/);
   const icon = f.point('↶');
   await f.move('↶'); await f.until('label', () => header()?.includes('Rewind'));
   assert.doesNotMatch(header(), /\d\d:\d\d/);
   assert.equal(f.point('↶'), icon);
-  await f.move('Compare'); await f.until('clock restored', () => /\d\d:\d\d/.test(header()));
+  await f.move('later message'); await f.until('clock restored', () => /\d\d:\d\d/.test(header()));
   assert.equal(f.point('↶'), icon);
   await f.rewind(); await f.until('preview', () => f.screen().includes('Enter Confirm'));
   assert.match(f.screen(), /2 activities · 0 files/);
@@ -118,7 +118,7 @@ test('Alt+M selects the completed answer or its code block; quoting appends and 
   await f.press('\x1bm');
   await f.until('keyboard Copy', () => f.screen().includes('Copy ⧉  ❝'));
   await f.press('\x1b[A');
-  await f.until('focus code', () => f.screen().includes('Copy ⧉ ─'));
+  await f.until('focus code', () => /ts +Copy ⧉ *\n +const answer = 42;/.test(f.screen()));
   await f.press('\x1b[B'); await f.press('\x1b[C');
   await f.until('focus Quote', () => f.screen().includes('Quote ⧉  ❝'));
   await f.press('\r');

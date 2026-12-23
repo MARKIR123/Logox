@@ -15,9 +15,17 @@ import {mkdtemp, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {App} from '../src/tui/app.js';
-import {waitForSnapshot} from './runtime-fixture.js';
+import {useClassicStyle, waitForSnapshot} from './runtime-fixture.js';
+
+import {activeTheme, activeThemeFamily, applyTheme, setActiveTheme, palette} from '../src/config/theme-palette.js';
+import {applyThemePreset} from '../src/config/theme-presets.js';
 
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
+
+// Application startup changes the process-wide theme; standalone renderers share it.
+const originalTheme = {name: activeTheme(), family: activeThemeFamily(), colors: {...palette}};
+test.afterEach(() => {setActiveTheme(originalTheme.name, originalTheme.family); applyTheme(originalTheme.colors);});
+test.beforeEach(() => {applyThemePreset('logox-dark', 'classic');});
 
 class TerminalInput extends PassThrough {
   isTTY = true;
@@ -374,6 +382,7 @@ test('真实舞台 Ink 接线：内联许可可稍后回答，草稿保留，拒
   const input = new TerminalInput(), output = new TerminalOutput();
   output.rows = 36; output.columns = 100;
   const directory = await mkdtemp(join(tmpdir(), 'logox-real-ui-'));
+  await useClassicStyle(directory);
   let round = 0;
   const runtime = await createApplication({cwd: directory, resourceOptions: {home: directory, boundary: directory}, sessionId: 'real-ui',
     config: await loadConfig(directory, {provider: {model: 'test', context_window: 131072}, permissions: {mode: 'default'}}, {}, directory, directory),

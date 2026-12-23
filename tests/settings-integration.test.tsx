@@ -10,7 +10,7 @@ import {join} from 'node:path';
 import {createApplication} from '../src/application.js';
 import {loadConfig} from '../src/config/config.js';
 import {loadUiPreferences} from '../src/commands/pages.js';
-import {activeThemeFamily, palette, applyTheme} from '../src/config/theme-palette.js';
+import {activeTheme, activeThemeFamily, palette, applyTheme} from '../src/config/theme-palette.js';
 import {applyUiSettings, defaultUiSettings, themeBackgroundEnabled} from '../src/config/ui-settings.js';
 import {userLabel, setUserLabel} from '../src/config/user-profile.js';
 import {waitFor} from './wait-for.js';
@@ -56,6 +56,26 @@ async function fixture(columns = 100, rows = 30, preferences?: Record<string, un
     },
   };
 }
+test('a fresh home opens Moonlight without a write; explicit Classic survives settings changes and restart', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'logox-style-'));
+  const path = join(root, '.logox', 'ui-preferences.json');
+  try {
+    const ui = await loadUiPreferences(root, undefined, false);
+    assert.deepEqual([ui.get().themeFamily, activeThemeFamily(), activeTheme()], ['retro-modern', 'retro-modern', 'moonlight']);
+    await assert.rejects(readFile(path), {code: 'ENOENT'});
+    await ui.save({themeFamily: 'classic', theme: 'tokyo-night'});
+    const saved = await readFile(path, 'utf8');
+    const reopened = await loadUiPreferences(root, undefined, false);
+    assert.deepEqual([activeThemeFamily(), activeTheme()], ['classic', 'tokyo-night']);
+    assert.equal(await readFile(path, 'utf8'), saved);
+    await reopened.save({cursor: 'Bar |'});
+    assert.equal((await loadUiPreferences(root, undefined, false)).get().themeFamily, 'classic');
+    await writeFile(path, JSON.stringify({cursor: 'Bar |'}));
+    await loadUiPreferences(root, undefined, false);
+    assert.deepEqual([activeThemeFamily(), activeTheme()], ['retro-modern', 'moonlight']);
+  } finally {await rm(root, {recursive: true, force: true});}
+});
+
 test('a Classic moonlight user file never shadows Retro Modern, including background and restart', async () => {
   const root = await mkdtemp(join(tmpdir(), 'logox-themes-'));
   try {
@@ -121,7 +141,7 @@ test('/settings and its legacy alias open the data-driven page, the old two-tab 
         ['theaterSize', 'appearance', 'small', ['small', 'medium', 'large']],
         ['theaterShadow', 'appearance', 'light', ['off', 'light', 'medium']],
       ]);
-      assert.match(f.text(), /Settings/); assert.match(f.text(), /Theme +logox-dark ›/); assert.doesNotMatch(f.text(), /Theme preset:|Cursor style:|UI animations/);
+      assert.match(f.text(), /Settings/); assert.match(f.text(), /Theme +moonlight ›(?! •)/); assert.match(f.text(), /Style +.*Retro Modern/); assert.doesNotMatch(f.text(), /Theme preset:|Cursor style:|UI animations/);
       await f.key('\x1b'); assert.equal(f.app.surfaces.getSnapshot(), null);
     }
     assert.equal(f.calls, 0);
@@ -159,14 +179,14 @@ test('/theme opens its own page in the application: previewing changes the palet
   try {
     const original = {...palette};
     await f.open('/theme');
-    const surface = f.app.surfaces.getSnapshot(); assert.ok(surface?.kind === 'theme' && surface.current === 'logox-dark' && surface.themes.length >= 10);
+    const surface = f.app.surfaces.getSnapshot(); assert.ok(surface?.kind === 'theme' && surface.current === 'moonlight' && surface.themes.length === 2);
     await f.key('\x1b[B'); assert.notDeepEqual({...palette}, original);
     await f.key('\x1b'); assert.equal(f.app.surfaces.getSnapshot(), null); assert.deepEqual({...palette}, original);
     await assert.rejects(readFile(f.uiPath, 'utf8'), {code: 'ENOENT'});
     await f.open('/theme'); await f.key('\x1b[B'); const previewed = {...palette};
     await f.key('\r');
     await waitFor(() => f.app.surfaces.getSnapshot(), value => value === null, {timeoutMs: 5000, label: 'the page closes after saving'});
-    assert.deepEqual({...palette}, previewed); assert.notEqual(JSON.parse(await readFile(f.uiPath, 'utf8')).theme, 'logox-dark');
+    assert.deepEqual({...palette}, previewed); assert.equal(JSON.parse(await readFile(f.uiPath, 'utf8')).retroTheme, 'morning');
     assert.ok(f.app.store.getSnapshot().messages.some(message => /^Theme set to /.test(message.text)), 'a status receipt follows');
   } finally {await f.close();}
 });
@@ -191,8 +211,8 @@ test('the Theme row opens /theme over the settings: it previews live, Esc restor
     await f.flush();
     assert.equal(saved?.kind, 'settings');
     assert.deepEqual({...palette}, previewed);
-    const name = JSON.parse(await readFile(f.uiPath, 'utf8')).theme as string;
-    assert.notEqual(name, 'logox-dark'); assert.match(f.text(), new RegExp('Theme +' + name + ' › •'), 'the Theme row shows the new theme');
+    const name = JSON.parse(await readFile(f.uiPath, 'utf8')).retroTheme as string;
+    assert.equal(name, 'morning'); assert.match(f.text(), new RegExp('Theme +' + name + ' › •'), 'the Theme row shows the new theme');
     await f.key('\x1b'); assert.equal(f.app.surfaces.getSnapshot(), null); assert.deepEqual({...palette}, previewed, 'discarding the settings keeps a saved theme');
   } finally {await f.close();}
 });
@@ -288,7 +308,7 @@ test('a failed save keeps the page, the drafts and shows the error; fixing the c
 });
 
 test('Start page: the welcome splash shows by default and plain text replaces it when turned off', async () => {
-  const on = await fixture();
+  const on = await fixture(100, 30, {themeFamily: 'classic'});
   try {assert.match(on.text(), /A persistent workspace for LLMs/); assert.match(on.text(), /Session /);} finally {await on.close();}
   const off = await fixture(100, 30, {startPage: false});
   try {
@@ -300,7 +320,7 @@ test('Start page: the welcome splash shows by default and plain text replaces it
 });
 
 test('Tagline rotation and Emblem size reach the splash', async () => {
-  const day = await fixture(100, 30, {tagline: 'rotate'});
+  const day = await fixture(100, 30, {themeFamily: 'classic', tagline: 'rotate'});
   try {
     const today = new Date(), index = Math.floor(Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) / 86_400_000);
     const {TAGLINES} = await import('../src/tui/appearance/emblem.js');
@@ -336,7 +356,8 @@ test('Enter key: the default still sends with Enter and breaks a line with Ctrl+
 test('Theme background: live toggle in /theme paints the canvas, Esc restores transparency, Enter saves per-theme', async () => {
   const previousLevel = chalk.level;
   chalk.level = 3;
-  const f = await fixture();
+  const f = await fixture(100, 30, {themeFamily: 'classic'});
+  const original = await readFile(f.uiPath, 'utf8');
   try {
     assert.equal(f.output.backgroundColors[0]?.[0], undefined, 'dark theme starts transparent');
     await f.open('/theme');
@@ -347,7 +368,7 @@ test('Theme background: live toggle in /theme paints the canvas, Esc restores tr
     await f.key('\x1b');
     assert.equal(f.app.surfaces.getSnapshot(), null);
     assert.equal(f.output.backgroundColors[0]?.[0], undefined, 'Esc restores the canvas back to transparent');
-    await assert.rejects(readFile(f.uiPath, 'utf8'), {code: 'ENOENT'}, 'Esc writes nothing');
+    assert.equal(await readFile(f.uiPath, 'utf8'), original, 'Esc writes nothing');
 
     await f.open('/theme');
     assert.match(f.text(), /b background: off/, 'reopening reflects restored state');

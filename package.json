@@ -1,6 +1,6 @@
 {
   "name": "@kurios/logox",
-  "version": "0.2.0-preview.1",
+  "version": "0.2.0-preview.2",
   "type": "module",
   "description": "LOGOX terminal UI programming assistant and subagent ensemble",
   "license": "MIT",
@@ -38,6 +38,8 @@
     "assets/brand",
     "assets/studio",
     "README.md",
+    "README.en.md",
+    ".github/assets/readme/*.webp",
     "LICENSE"
   ],
   "dependencies": {

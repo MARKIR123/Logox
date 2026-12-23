@@ -7,7 +7,7 @@ import {tmpdir} from 'node:os';
 import {loadConfig} from '../src/config/config.js';
 import {Journal} from '../src/store/journal.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
-import {createTestApplication, projectData} from './runtime-fixture.js';
+import {useClassicStyle, createTestApplication, projectData} from './runtime-fixture.js';
 import type {Provider} from '../src/runtime/messages.js';
 
 const noopProvider: Provider = {
@@ -25,6 +25,7 @@ const noopProvider: Provider = {
  */
 test('restoring a session with mid-task actor events.json notices keeps the user first prompt at row 0 and actor cards in chronological order', async () => {
   const cwd = await realpath(await mkdtemp(join(tmpdir(), 'logox-restore-order-')));
+  await useClassicStyle(cwd);
   const sessionId = '09a732bb-aba8-4c22-804a-76dbf7a42c19';
   const dirActId = '4f0470ba-2254-4b09-90e6-acb5b89e7357';
   const techneActId = 'c1069ab2-6cf8-431f-935d-4e223ab47ba6';

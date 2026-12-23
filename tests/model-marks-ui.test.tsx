@@ -73,7 +73,7 @@ test('/model lists every model with its tier and vision marks, a filter row, and
 
     // Filter with ] : T1 keeps only the haiku row.
     await f.send(']');
-    await f.notSeeing(/❯ T1/);
+    await f.notSeeing(/❯[ \u00a0]T1/);
     await f.seeing(/^\s*(?:❯\s)?claude-haiku-4-5/m);
     await f.notSeeing(/^\s*(?:❯\s)?zz-fast/m);
     // 3 sets the highlighted row's tier at once and persists it; the row leaves the T1 filter.
@@ -115,7 +115,7 @@ test('typing a search keeps the plain keys for the text; Alt+key still edits, an
     await f.clickAt(markAt + 3, f.row('zz-fast').y);
     await waitFor(() => f.stored(), file => file.models['openai/zz-fast']?.vision === false, {label: 'click toggles vision'});
     await f.click('◉ Vision');
-    assert.match(f.screen(), /❯ ◉ Vision/, 'the clicked filter owns the arrows');
+    assert.match(f.screen(), /❯[ \u00a0]◉ Vision/, 'the clicked filter owns the arrows');
     assert.doesNotMatch(f.screen(), /^\s*(?:❯\s)?zz-fast/m, 'models that cannot see images leave the Vision filter');
     assert.match(f.screen(), /^\s*(?:❯\s)?claude-haiku-4-5/m);
     await f.click('All');

@@ -18,7 +18,7 @@ import {cleanScratchpadDir} from '../src/kernel/scratchpad.js';
 import {diagnoseToolError} from '../src/tools/diagnostics.js';
 import {scriptChildId, scriptCodeId, scriptOutputId} from '../src/tui/timeline/fold-id.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
-import {createTestApplication, waitForSnapshot} from './runtime-fixture.js';
+import {useClassicStyle, createTestApplication, waitForSnapshot} from './runtime-fixture.js';
 import {flowExamples} from './ui-cases.js';
 
 function actor(): ActorContext {
@@ -457,6 +457,7 @@ test('Only explicit images and compact output escape the VM, with actor-local ov
 
 test('Script approvals live under the requesting row, the provider sees only selected output and resume reconstructs folds', async t => {
   const cwd = await workspace(t), sessionId = 'script-e2e';
+  await useClassicStyle(cwd);
   await writeFile(join(cwd, 'input.txt'), 'ledger-only-text');
   await writeFile(join(cwd, 'picture.gif'), Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64'));
   const code = `const data = await tools.Read({file_path:'input.txt'});

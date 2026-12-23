@@ -23,9 +23,15 @@ const defaultTheater = 'always';
 const defaultTheaterSize = 'small';
 const defaultTheaterShadow = 'light';
 
-export const uiPreferencesSchema = z.object({
+export const defaultThemeFamily: ThemeFamily = 'retro-modern';
+
+export const uiPreferencesSchema = z.preprocess(value => {
+  // A saved palette without a Style field belongs to Classic, including personal files.
+  if (value && typeof value === 'object' && !('themeFamily' in value) && 'theme' in value) return {...value, themeFamily: 'classic'};
+  return value;
+}, z.object({
   version: z.number().default(1),
-  themeFamily: z.enum(themeFamilies).default('classic'),
+  themeFamily: z.enum(themeFamilies).default(defaultThemeFamily),
   theme: z.string().default(defaultTheme('classic')),
   retroTheme: z.string().default(defaultTheme('retro-modern')),
   cursor: z.string().default('Block █'),
@@ -49,7 +55,7 @@ export const uiPreferencesSchema = z.object({
   /** The sidebar's open tabs (strip order) and the shown one (`src/tui/panels/sidebar-tabs.ts`); unknown ids are dropped when read. */
   sidebarTabs: z.array(z.string()).max(16).optional(),
   sidebarActive: z.string().optional(),
-});
+}));
 export type UiPreferencesData = z.infer<typeof uiPreferencesSchema>;
 /** The render-relevant part; the hardware cursor and theme are applied by the application. */
 export type UiSettings = Pick<UiPreferencesData, 'cursor' | 'toolTint' | 'themeBackgrounds' | 'startPage' | 'emblem' | 'tagline' | 'thinkingDisplay' | 'diffLayout' | 'toolOutput' | 'notify' | 'enterKey' | 'theater' | 'theaterGraphics' | 'theaterSize' | 'theaterShadow'>;
@@ -101,7 +107,7 @@ export const toolTintScale: Readonly<Record<UiSettings['toolTint'], number>> = {
 /** `~/.logox/ui-preferences.json`, written atomically; saving applies the render-relevant values to the live settings. */
 export class UiPreferences {
   private readonly file: StateFile<UiPreferencesData>;
-  private data: UiPreferencesData = uiPreferencesSchema.parse({});
+  private data: UiPreferencesData;
   private existed = false;
   private name: string | undefined;
   private readonly nameListeners = new Set<(name: string | undefined) => void>();
@@ -118,7 +124,8 @@ export class UiPreferences {
   async saveName(name: string | undefined): Promise<void> {
     this.publishName(await saveUserName(this.homeDir, name));
   }
-  constructor(private readonly homeDir: string) {
+  constructor(private readonly homeDir: string, initialFamily = defaultThemeFamily) {
+    this.data = uiPreferencesSchema.parse({themeFamily: initialFamily});
     this.file = new StateFile(join(homeDir, '.logox', 'ui-preferences.json'), uiPreferencesSchema);
   }
   get(): Readonly<UiPreferencesData> {return this.data;}

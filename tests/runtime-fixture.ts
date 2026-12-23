@@ -5,6 +5,7 @@ import type {ModelTurn, Provider} from '../src/runtime/messages.js';
 import {summarizeRound} from '../src/context/contracts.js';
 import {parseSynopsis, synopsisBlock} from '../src/context/synopsis.js';
 import {realpath} from 'node:fs/promises';
+import {UiPreferences} from '../src/config/ui-settings.js';
 import {projectDataDir} from '../src/config/project-data.js';
 
 /** Adapt plain successful fixtures to the round-memory protocol: a complete text reply without calls ends with a synopsis, so the round closes without the follow-up that asks for one. Recovery and error turns are left alone. */
@@ -20,6 +21,10 @@ export function finalizingProvider(provider: Provider): Provider {
 /** The project data folder (`<home>/.logox/projects/<key>`) an application started on `cwd` with `resourceOptions.home = home` uses; `home` defaults to `cwd`, the usual test isolation. */
 export async function projectData(cwd: string, home: string = cwd): Promise<string> {
   return projectDataDir(await realpath(cwd), home);
+}
+/** Seed a temporary home for integration tests that assert Classic-specific rows or controls. */
+export async function useClassicStyle(home: string): Promise<void> {
+  await new UiPreferences(home).save({themeFamily: 'classic'});
 }
 export function createTestApplication(options: Parameters<typeof productionApplication>[0]) {
   return productionApplication({...options, ...(options.provider ? {provider: finalizingProvider(options.provider)} : {})});

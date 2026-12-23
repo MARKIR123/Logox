@@ -61,7 +61,7 @@ test('settings: open header, quiet controls and group labels at each width tier'
         if (columns === 38) for (const label of ['Tool card tint', 'Context bar width', 'Critter graphics', 'Critter size', 'Critter shadows']) assert.ok(text.includes(label), label);
         if (columns >= 108) assert.doesNotMatch(text, /Appearance · /);
         else assert.ok(text.indexOf('Appearance · ') < text.indexOf('Theme') && text.indexOf('Theme') < text.indexOf('Splash · '));
-        assert.match(lines[rowOf(lines, 'Theme')]!, /❯ Theme +logox-dark ›/);
+        assert.match(lines[rowOf(lines, 'Theme')]!, /❯ Theme +moonlight ›(?! •)/);
         assert.match(lines[rowOf(lines, 'Animations')]!, /\[✓\] On/);
         assert.match(lines[rowOf(lines, 'Theme') + 1]!, /Colour theme/);
         assert.match(lines.at(-1)!, /Enter Open.*Esc Close/);

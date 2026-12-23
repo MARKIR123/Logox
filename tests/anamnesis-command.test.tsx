@@ -24,10 +24,17 @@ import {actionAt, type SceneRow} from '../src/tui/timeline/scene.js';
 import type {ModelRequest, Provider} from '../src/runtime/messages.js';
 import type {CommandSurface} from '../src/runtime/command-surface.js';
 import type {AnamnesisData} from '../src/runtime/anamnesis-view.js';
-import {createTestApplication as createApplication, projectData, waitForSnapshot} from './runtime-fixture.js';
+import {useClassicStyle, createTestApplication as createApplication, projectData, waitForSnapshot} from './runtime-fixture.js';
 import {waitFor} from './wait-for.js';
 
+import {activeTheme, activeThemeFamily, applyTheme, setActiveTheme} from '../src/config/theme-palette.js';
+import {applyThemePreset} from '../src/config/theme-presets.js';
+
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
+
+// Application startup changes the process-wide theme; standalone renderers share it.
+const originalTheme = {name: activeTheme(), family: activeThemeFamily(), colors: {...palette}};
+test.afterEach(() => {setActiveTheme(originalTheme.name, originalTheme.family); applyTheme(originalTheme.colors);});
 class TerminalInput extends PassThrough {
   isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}
 }
@@ -127,6 +134,7 @@ test('/anamnesis recap and dream start at once with a receipt, an unknown argume
 });
 
 test('rounded card frame covers all four states (plain, selected, unread, selected+unread) plus hover', () => {
+  applyThemePreset('logox-dark', 'classic');
   const borderSegs = (card: ReturnType<typeof roundedCard>) => [
     ...card[0]!.filter(seg => seg.text !== ' NEW! '),
     card[1]![0]!, card[1]!.at(-1)!,
@@ -512,6 +520,7 @@ test('with the real screen: rounded cards, NEW! badge, mouse click opens & marks
   output.columns = 92; output.rows = 30;
   let instance!: ReturnType<typeof render>;
   try {
+    await useClassicStyle(f.home);
     await f.memory.save({name: 'prefers-tabs', description: 'The user wants tabs', type: 'feedback', content: 'Tabs everywhere.', learnedAt: '2026-12-05', learnedBy: 'logox'}, 'project');
     await f.memory.save({name: 'role', description: 'Staff engineer', type: 'user', content: 'Staff.', learnedAt: '2026-12-01', learnedBy: 'logox'}, 'user');
     await f.skills.apply([{op: 'create', actor: 'techne', category: 'testing', name: 'run-fast', description: 'Run one test file quickly', body: 'Use node --test.', category_description: 'Running tests'}], 'techne', 'sess-1');

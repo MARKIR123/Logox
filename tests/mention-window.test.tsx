@@ -11,7 +11,7 @@ import type {ModelRequest, ModelTurn} from '../src/runtime/messages.js';
 import {App} from '../src/tui/app.js';
 import {renderTerminal} from '../src/tui/terminal/terminal.js';
 import {buildStageRows} from '../src/tui/timeline/stage.js';
-import {createTestApplication, waitForSnapshot} from './runtime-fixture.js';
+import {useClassicStyle, createTestApplication, waitForSnapshot} from './runtime-fixture.js';
 import {TerminalScreen} from './terminal-screen.js';
 import {waitFor} from './wait-for.js';
 
@@ -31,6 +31,7 @@ const label = (): ModelTurn => ({message: {role: 'assistant', text: '', toolCall
 async function createRig(respond: (request: ModelRequest) => Promise<ModelTurn> = async () => done(), columns = 120, rows = 28,
   wrapSubmit?: (submit: Awaited<ReturnType<typeof createTestApplication>>['submit']) => Awaited<ReturnType<typeof createTestApplication>>['submit']) {
   const cwd = await mkdtemp(join(tmpdir(), 'logox-mention-window-'));
+  await useClassicStyle(cwd);
   const config = await loadConfig(cwd, {provider: {model: 'fixture', context_window: 131072}, permissions: {mode: 'creative'}}, {}, cwd, cwd);
   const app = await createTestApplication({cwd, config, sessionId: 's', provider: {respond}, resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json')});
   const onSubmit = wrapSubmit ? wrapSubmit(app.submit) : app.submit;
