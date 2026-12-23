@@ -137,12 +137,13 @@ test('两个目录实例同时保存只能有一个覆盖审批原文', async ()
 test('技能双向声明、显式分配与一次任务借阅不永久扩权', async () => {
   const f = await fixture(); try {
     const path = (name: string) => join(f.cwd, '.logox', 'skills', name, 'SKILL.md');
-    await f.put(path('general'), '通用技能');
-    await f.put(path('design'), '---\nactors: [kalon]\n---\n设计技能');
-    await f.put(path('hidden'), '---\nactors: []\n---\n隐藏技能');
-    await f.put(path('bad'), '---\nactors: [../bad]\n---\n坏技能');
+    const skill = (name: string, body: string, actors = '') => f.put(path(name), `---\nname: ${name}\ndescription: ${body}\n${actors}---\n${body}`);
+    await skill('general', '通用技能');
+    await skill('design', '设计技能', 'actors: [kalon]\n');
+    await skill('hidden', '隐藏技能', 'actors: []\n');
+    await skill('bad', '坏技能', 'actors: [../bad]\n');
     const resources = new Resources(f.cwd, {home: f.home, boundary: f.root});
-    assert.equal((await resources.reload()).issues.length, 1);
+    assert.deepEqual((await resources.reload()).issues.map(issue => issue.path), [path('bad')]);
     const names = (id: string) => resources.skillsFor({actorId: id}).map(skill => skill.name);
     assert.deepEqual(names('logox'), ['general']); assert.deepEqual(names('kalon'), ['design']); assert.deepEqual(names('techne'), []);
     assert.deepEqual(resources.skillsFor({actorId: 'techne', skills: ['design']}).map(skill => skill.name), ['design']);

@@ -3,30 +3,43 @@ import {existsSync} from 'node:fs';
 import {join} from 'node:path';
 
 // Pin the root before asking Node to confirm its original process handle is still live.
-// Unlike taskkill /T (one snapshot before termination), .NET stops each parent before
-// enumerating children. On Windows PowerShell 5 use the same ordering, retaining the
-// parent's handle through enumeration and checking birth times against PID reuse.
+// Pin the whole tree before stopping any of it: Node ties its children to a job object, so Windows
+// ends a shell together with its Node parent, and the shell's own children would no longer be found.
+// A pinned handle keeps the PID from being reused. Look again after every kill for processes born meanwhile.
 const stopTree = `
 $ErrorActionPreference = 'Stop'
-function Stop-Branch($p) {
+$tree = New-Object Collections.ArrayList
+$ids = @{}
+function Add-Process($p) {
   $null = $p.Handle
-  if ($PSVersionTable.PSVersion.Major -ge 7) { $p.Kill($true); return }
-  $born = $p.StartTime
-  $p.Kill()
-  $p.WaitForExit()
-  foreach ($row in Get-CimInstance Win32_Process -Filter "ParentProcessId=$($p.Id)" -Property ProcessId,CreationDate) {
-    try { $c = [Diagnostics.Process]::GetProcessById($row.ProcessId); $null = $c.Handle }
-    catch [ArgumentException] { continue }
-    try {
-      if ($c.StartTime -ge $born -and [Math]::Abs(($c.StartTime - $row.CreationDate).Ticks) -lt 10) { Stop-Branch $c }
-    } finally { $c.Dispose() }
+  $null = $tree.Add(@{ Process = $p; Id = $p.Id; Born = $p.StartTime })
+  $ids[$p.Id] = $true
+}
+function Stop-Tree {
+  $stopped = 0
+  while ($true) {
+    $children = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | Group-Object ParentProcessId -AsHashTable
+    for ($i = 0; $i -lt $tree.Count; $i++) {
+      foreach ($row in $children[[uint32]$tree[$i].Id]) {
+        if ($ids[[int]$row.ProcessId]) { continue }
+        try { $c = [Diagnostics.Process]::GetProcessById($row.ProcessId); $null = $c.Handle }
+        catch [ArgumentException] { continue }
+        if ($c.StartTime -ge $tree[$i].Born -and [Math]::Abs(($c.StartTime - $row.CreationDate).Ticks) -lt 10) { Add-Process $c }
+      }
+    }
+    if ($stopped -eq $tree.Count) { return }
+    for (; $stopped -lt $tree.Count; $stopped++) {
+      $p = $tree[$stopped].Process
+      try { $p.Kill() } catch { if (-not $p.WaitForExit(2000)) { throw } }
+      if (-not $p.WaitForExit(2000)) { throw 'Process did not exit' }
+    }
   }
 }
 $root = [Diagnostics.Process]::GetProcessById([int]$env:LOGOX_JOB_ROOT)
-$null = $root.Handle
+Add-Process $root
 [Console]::WriteLine('ready')
 if ([Console]::ReadLine() -ne 'stop') { exit 1 }
-Stop-Branch $root
+Stop-Tree
 `;
 
 /** Only invoked on explicit stop; no startup cost or permanent watchdog. */

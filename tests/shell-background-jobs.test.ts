@@ -375,6 +375,24 @@ test('Windows stop covers descendants born during shutdown and releases their wo
   } finally {await f.cleanup(session);}
 });
 
+test('Windows stop reaches a command behind the headless relay, whose shell ends together with it', {skip: process.platform !== 'win32', timeout: 30_000}, async () => {
+  const f = await fixture(), session = 's-relay';
+  let pid = 0;
+  try {
+    const command = await f.script('console.log(process.pid); setInterval(() => {}, 1000);');
+    const job = await start(command, f.cwd, {sessionId: session, detachedOutput: true, logFile: join(f.cwd, 'job.log')});
+    pid = Number(await waitFor(() => {job.refreshOutput?.(); return job.unread;}, text => /\d+\s/.test(text)));
+    assert.ok(alive(pid));
+    stopBackgroundJob(job.id, session);
+    assert.equal(await waitForBackgroundJob(job, 10_000), 'exit');
+    assert.equal(alive(pid), false, 'the command outlived its stopped job');
+    assert.equal(job.stopError, undefined);
+  } finally {
+    if (pid && alive(pid)) process.kill(pid);
+    await f.cleanup(session);
+  }
+});
+
 test('a user Stop of the activity still kills its jobs, without a notice; other activities and sessions keep theirs', {timeout: 20_000}, async () => {
   const f = await fixture();
   const {events, stop} = collect('s-user');
