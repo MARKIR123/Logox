@@ -104,6 +104,11 @@ export interface SceneRow extends Row {
   readonly foldHead?: string;
   /** A hover fade (`timeline/timeline-overlay.ts`): the plane eases `level` from 0 to 1 while `hover.foldId === id` is hovered and back, and asks `paint` for the row's segments at each level. */
   readonly glow?: {readonly id: string; readonly fadeMs?: number; readonly soft?: boolean; readonly paint: (level: number) => readonly SceneSegment[]};
+  /**
+   * Somebody speaks from here, and a look may light the page around it (`retro/light.ts`). `at` counts the rows since the first one. `ground` is a background of
+   * this row that the light takes the place of. `member` marks a dispatch in the Director's window, `live` while they work on it.
+   */
+  readonly lamp?: {readonly who: string; readonly color: string; readonly at: number; readonly member?: boolean; readonly live?: boolean; readonly ground?: string};
   readonly bg?: string;
   readonly prefixSegments?: readonly SceneSegment[];
   readonly suffixSegments?: readonly SceneSegment[];

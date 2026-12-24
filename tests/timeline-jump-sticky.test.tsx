@@ -341,6 +341,8 @@ test('first hover after a wheel scroll brightens the zero-fill label and mirrors
     assertZeroFill();
     await ui.key('a');
     await waitFor(() => colors()[x + 1], value => value === peak, {label: 'full arrow glow'});
+    // The arrow reaches its last colour a frame before the halo does.
+    await waitFor(() => colors().slice(end, end + 10).join(), value => value === right.join(), {label: 'full halo'});
     assertZeroFill();
     assert.equal(colors()[x + 3], peak);
     assert.equal(colors()[end - 2], accent.toLowerCase());

@@ -30,6 +30,8 @@ test('Retro Modern opens a report over the conversation: nothing behind it moves
   const flush = () => act(async () => {await instance.waitUntilRenderFlush(); await new Promise(resolve => setTimeout(resolve, 60));});
   const key = async (text: string) => {await act(async () => {input.write(text);}); await flush();};
   const click = async (x: number, y: number) => {for (const end of ['M', 'm']) await key(`\x1b[<0;${x + 1};${y + 1}${end}`);};
+  // Open page is drawn in half cells where light lies on it.
+  const words = (lines: readonly string[]) => lines.map(line => line.replaceAll('▄', ' ').trimEnd());
   const row = (words: string) => output.lines.findIndex(line => line.includes(words)), away = '\x1b[<35;60;3M';
   try {
     await act(async () => {instance = renderTerminal(<App projectRoot={process.cwd()} store={store} sessionId="s" stage mailbox={mailbox} getStatus={() => ({ownerId: 'logox', name: 'Logox', state: 'running'})}
@@ -41,12 +43,14 @@ test('Retro Modern opens a report over the conversation: nothing behind it moves
     await click(20, head);
     const open = [...output.lines], body = row('It parses.'), top = row('  Inbox') - 1;
     assert.ok(body > 0 && top < head - 2, 'it grew upwards');
-    assert.deepEqual(open.slice(0, top), calm.slice(0, top), 'the conversation stands still');
+    assert.deepEqual(words(open.slice(0, top)), words(calm.slice(0, top)), 'the conversation stands still');
     await click(20, body);
     assert.equal(row('It parses.'), -1, 'a click on the words closes them again');
     await key(away);
-    assert.deepEqual([...output.lines], calm);
-    const was = JSON.parse(colours) as string[][], left = output.backgroundColors.flatMap((line, y) => Array.from(line, (color, x) => (color ?? palette.bg).toLowerCase() === (was[y]![x] ?? palette.bg).toLowerCase() ? '' : `${x},${y}: ${was[y]![x]} is ${color}`)).filter(Boolean);
+    assert.deepEqual(words(output.lines), words(calm));
+    // Logox is at work, so the light under the conversation has moved a little meanwhile. Glass left behind would be far off.
+    const same = (a: string | undefined, b: string | undefined) => [1, 3, 5].every(at => Math.abs(Number.parseInt((a ?? palette.bg).slice(at, at + 2), 16) - Number.parseInt((b ?? palette.bg).slice(at, at + 2), 16)) <= 6);
+    const was = JSON.parse(colours) as string[][], left = output.backgroundColors.flatMap((line, y) => Array.from(line, (color, x) => same(color, was[y]![x]) ? '' : `${x},${y}: ${was[y]![x]} is ${color}`)).filter(Boolean);
     assert.deepEqual(left, []);
   } finally {
     await act(async () => {instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy();

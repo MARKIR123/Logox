@@ -3,6 +3,7 @@ import type {MenuShell} from '../commands/menu-shell.js';
 import {retroComposer} from '../retro/composer.js';
 import {retroFooter} from '../retro/footer.js';
 import {retroInboxShell, retroTray} from '../retro/inbox.js';
+import {TimelineLight} from '../retro/light.js';
 import {retroMenu} from '../retro/menu.js';
 import {loginWizardRows} from '../login/login-wizard.js';
 import {retroStart} from '../retro/start.js';
@@ -23,6 +24,8 @@ interface DockShell {
 }
 
 export const startShell = familyPart<StartShell | undefined>(undefined, retroStart);
+/** What lights the conversation, for as long as its window is open. */
+export const lightShell = familyPart<(() => TimelineLight) | undefined>(undefined, () => new TimelineLight());
 export const dockShell = familyPart<DockShell>(
   {composer: classicComposer, inbox: classicInboxShell, footer: classicFooter},
   {composer: retroComposer, inbox: retroInboxShell, tray: retroTray, footer: retroFooter, menu: retroMenu, loginRows: loginWizardRows},

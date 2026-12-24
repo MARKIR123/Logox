@@ -13,6 +13,8 @@ import {blockBand, readable} from './block.js';
 import {dressProse} from './prose.js';
 
 const NAME_COLS = 12, CLOCK_COLS = 7;
+/** Rows under a first line that its lamp still reaches. */
+export const LAMP_ROWS = 5;
 const MARGIN = 2;
 /** Below this many columns the clock goes, as in `block.ts`. */
 const NARROW = 56;
@@ -57,6 +59,7 @@ export function pushUserWords(builder: RowBuilder, words: {readonly id: string; 
     builder.rows[index] = patchRow(row, {segments, displayText: segments.map(piece => piece.text).join(''), railColor: mark,
       railGlyph: index === first ? '❯' : ' ', band: {color: band, from: 0, to, rail: true, open: true},
       ...(clock ? {turnMargin: [{text: words.clock.padStart(docked) + ' '.repeat(MARGIN), color: quiet, bg: band}]} : {}),
+      lamp: {who: 'user', color: palette.user, at: index - first, ground: band},
       ...(index === first ? {turnStart: true} : {})});
   }
 }
@@ -70,7 +73,8 @@ export function pushOwnWords(builder: RowBuilder, words: {readonly id: string; r
     let segments = (row.segments ?? []).map(piece => piece.color && !row.band ? {...piece, color: readable(piece.color, palette.bg)} : piece);
     if (index === first && docked) segments = dock(segments, words.clock, readable(palette.muted, palette.bg));
     builder.rows[index] = patchRow(row, {segments, displayText: segments.map(piece => piece.text).join(''), railColor: ink,
-      railGlyph: index === first ? ownerStyle(words.owner, roles)?.symbol ?? '◇' : ' '});
+      railGlyph: index === first ? ownerStyle(words.owner, roles)?.symbol ?? '◇' : ' ',
+      ...(index - first < LAMP_ROWS ? {lamp: {who: words.owner, color: ownerColor(words.owner, roles), at: index - first}} : {})});
   }
 }
 

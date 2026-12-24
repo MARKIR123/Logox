@@ -3,7 +3,9 @@ import {palette} from '../appearance/theme.js';
 import {fitRow, type SampleRow} from '../panels/theme-sample.js';
 import {presentedSegments, railCell} from '../timeline/row-presentation.js';
 import {createBuilder, type RowBuilder, type SceneRow} from '../timeline/scene.js';
+import {litCells, litPieces} from '../terminal/plane-light.js';
 import {pushExchangeBlock} from './block.js';
+import {TimelineLight} from './light.js';
 import {taskLedger, type Round} from './ledger.js';
 import {pushGap, pushOwnWords, pushReceived, pushSystemNews, pushUserWords} from './rows.js';
 
@@ -50,10 +52,15 @@ export function retroSampleRows(width: number): readonly SceneRow[] {
   return builder.rows;
 }
 
-/** The same rows as the Gallery paints them: the rail cell belongs to a band that claims it. */
+const nobody = {roster: [], actors: {}, events: []};
+/** The same rows as the Gallery paints them: the rail cell belongs to a band that claims it, and the page lies in its light at rest. */
 export function retroSampleLines(width: number): SampleRow[] {
-  return retroSampleRows(width).map((row, index) => {
+  const rows = retroSampleRows(width);
+  const light = new TimelineLight().over({facts: nobody, owner: 'logox', width}).paint({now: 0, motion: false, rows, height: rows.length, atEnd: false, words: false});
+  return rows.map((row, index) => {
     const rail = row.gutterCols > 0 ? [{...railCell(row), ...(row.band?.rail ? {bg: row.band.color} : {})}] : [];
-    return fitRow([...rail, ...presentedSegments(row, index, null)].map(piece => ({...piece, color: piece.color ?? palette.fg, bg: piece.bg ?? row.bg ?? palette.bg})), width, palette.bg);
+    const pieces = [...rail, ...presentedSegments(row, index, null)].map(piece => ({...piece, color: piece.color ?? palette.fg, bg: piece.bg ?? row.bg ?? palette.bg}));
+    const lit = light.rows[index];
+    return fitRow(lit ? litPieces(litCells(pieces, lit, 0, width, palette.bg, palette.fg)) : pieces, width, palette.bg);
   });
 }

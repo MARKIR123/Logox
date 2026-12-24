@@ -275,6 +275,9 @@ export function pushExchangeBlock(builder: RowBuilder, block: ExchangeBlock, rol
 
   const action: SceneAction = block.outside ? {kind: 'toggle_fold', foldId: block.id}
     : {kind: 'actor_summary', foldId: block.id, owner: block.with, ...(block.activityId ? {value: block.activityId} : {})};
+  // An open card has a ground of its own; only a folded one stands on the page.
+  const live = block.ledger.some(row => row.live);
+  const lamp = (at: number): Partial<SceneRow> => block.open || block.outside || at > 5 ? {} : {lamp: {who: block.with, color, at, member: true, live}};
   /** The sheet, and from the inset on the band of a report or an open call; code and diffs keep their own ground. */
   const sheet = (row: SceneRow, fill: string, title: boolean): SceneSegment[] => {
     let column = 0;
@@ -287,7 +290,7 @@ export function pushExchangeBlock(builder: RowBuilder, block: ExchangeBlock, rol
     const row = builder.rows[index]!;
     const fill = index === first ? head : grounds[index - first] ?? page;
     const working = row.segments?.some(piece => piece.selectionKey?.endsWith(':live'));
-    builder.rows[index] = patchRow(row, {railGlyph: ' ', ...(working ? {animation: {active: true, live: true, actorColor: color}} : {}), ...(block.open ? {segments: sheet(row, fill, index === first), band: {color: index === first ? head : page, from: 0, to: 0, rail: true, open: true}}
+    builder.rows[index] = patchRow(row, {railGlyph: ' ', ...lamp(index - first), ...(working ? {animation: {active: true, live: true, actorColor: color}} : {}), ...(block.open ? {segments: sheet(row, fill, index === first), band: {color: index === first ? head : page, from: 0, to: 0, rail: true, open: true}}
       : fill !== palette.bg ? {band: {color: fill, from: 0, to: builder.contentWidth, rail: true, open: true}} : {}),
       ...(row.hover ? {} : {hover: {foldId: block.id, startCol: 0, endCol: builder.width}}),
       hits: [...row.hits ?? (row.action ? [{...contentSpan(row), action: row.action}] : []), ...!block.open ? [{startCol: 0, endCol: builder.width, action}] : tintHits(0, builder.width, action)],

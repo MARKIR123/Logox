@@ -237,7 +237,7 @@ test('Ctrl+F opens Echoes with an existing draft, searches early Chinese text, a
   const afterText = screenText(ui.output);
   assert.equal(submissions.length, 0, '打开/搜索/退出 Echoes 不得提交草稿');
   assert.ok(afterText.includes(draft), '退出 Echoes 后草稿完整保留');
-  assert.equal(ui.output.lines.indexOf(anchorLine), beforeLines.indexOf(anchorLine), '退出 Echoes 后原滚动位置不变');
+  assert.equal(ui.output.lines.findIndex(line => line.includes(MIDDLE_ANCHOR)), beforeLines.indexOf(anchorLine), '退出 Echoes 后原滚动位置不变');
   assert.equal(afterText.includes(EARLY_QUERY), false, '仅搜索并 Esc 退出不应跳走主时间线');
 });
 

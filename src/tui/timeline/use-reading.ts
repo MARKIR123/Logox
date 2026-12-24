@@ -6,6 +6,7 @@ import type {Message} from '../../runtime/contracts.js';
 import type {CommandSurface} from '../../runtime/command-surface.js';
 import type {StatusbarSnapshot} from '../../config/statusbar-preferences.js';
 import type {PlaneBand, PlanePane, PlanePerch, PlaneScroller, PlaneSide, TerminalPlane} from '../terminal/terminal-plane.js';
+import type {PlaneLight} from '../terminal/plane-light.js';
 import {rowAt, RowDocument, sliceRows, type RowSource} from './row-document.js';
 import {decorateRow} from './row-presentation.js';
 import type {SceneRow} from './scene.js';
@@ -50,6 +51,8 @@ export interface ReadingInput {
   jumpPane?: (() => PlanePane | undefined) | undefined;
   tray?: PlanePane | undefined;
   startSurface?: import('./start-shell.js').StartSurface | undefined;
+  /** Light over the conversation (`retro/light.ts`). */
+  light?: PlaneLight | undefined;
   /** Columns between the conversation and the edge of the screen. */
   bleed?: number | undefined;
   /** The narrow-terminal plan overlay covers the screen like the other takeover pages. */
@@ -82,7 +85,7 @@ export function copySelectedRows(rows: RowSource, selection: ContentSelection | 
 }
 
 export function useReading({plane, messageRows, timelineHeight, anchors, currentView, composerExpanded, glassCover = false, screenRows = 0, surface, welcome, width, layout, contentSelection,
-  hoveredFoldIdRef, view, decorateView, updateJump, baselines, selection, setAnchor, side, band, perch, pane: sheet, jumpPane, tray, startSurface, bleed, welcomeRows, planOverlay = false, focused = false,
+  hoveredFoldIdRef, view, decorateView, updateJump, baselines, selection, setAnchor, side, band, perch, pane: sheet, jumpPane, tray, startSurface, light, bleed, welcomeRows, planOverlay = false, focused = false,
   scrollerWidth = 0, scrollerHeight = timelineHeight, scrollerHoverRef, scrollerIndex, windowColor}: ReadingInput) {
   const [, refreshReading] = useState(0);
   const rowsRef = useRef<RowSource>(messageRows);
@@ -131,6 +134,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
     pane: PlanePane | undefined;
     tray: PlanePane | undefined;
     startSurface: import('./start-shell.js').StartSurface | undefined;
+    light: PlaneLight | undefined;
     focused: boolean;
     welcomeRows: readonly Row[] | undefined;
   } | null>(null);
@@ -159,17 +163,17 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
           prev.selection === range && prev.motion === motion && prev.hoveredFoldId === hovered &&
           prev.side === side && prev.scrollerWidth === scrollerWidth && prev.scrollerHeight === scrollerHeight &&
           prev.scrollerHovered === scrollerHovered && prev.scrollerHoverKey === scrollerHoverKey && prev.windowColor === windowColor &&
-          prev.band === band && prev.perch === perch && prev.pane === pane && prev.tray === tray && prev.startSurface === startSurface &&
+          prev.band === band && prev.perch === perch && prev.pane === pane && prev.tray === tray && prev.startSurface === startSurface && prev.light === light &&
           prev.focused === focused && prev.welcomeRows === welcomeRows))) {
       return;
     }
     lastPresentedRef.current = {
       plane, covered: isCovered, lent, view: current, width, height: timelineHeight,
       selection: range, motion, hoveredFoldId: hovered, side, scrollerWidth, scrollerHeight, scrollerHovered, scrollerHoverKey,
-      windowColor, band, perch, pane, tray, startSurface, focused, welcomeRows,
+      windowColor, band, perch, pane, tray, startSurface, light, focused, welcomeRows,
     };
     // The draft can grow while it is written and take rows from the view. What lies behind the page keeps its place all the same.
-    if (lent) plane.lend({rows: height => sliceRows(rows, current.start + timelineHeight >= rows.length ? Math.max(0, rows.length - height) : current.start, height), source: current, width, height: timelineHeight, screenRows});
+    if (lent) plane.lend({rows: height => sliceRows(rows, current.start + timelineHeight >= rows.length ? Math.max(0, rows.length - height) : current.start, height), source: current, width, height: timelineHeight, light, screenRows});
     else if (isCovered) plane.hide(glassCover && !surface);
     else plane.present({
       ...current,
@@ -184,7 +188,7 @@ export function useReading({plane, messageRows, timelineHeight, anchors, current
       side,
       scroller: scrollerHovered ? activeScroller : makeScroller(rows, current.start),
       band,
-      perch, pane, tray, startSurface,
+      perch, pane, tray, startSurface, light,
       focus: focused,
       ...(source === 'stream' ? {streaming: true} : {}),
       ...welcomePlane,

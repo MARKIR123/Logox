@@ -36,7 +36,9 @@ test('Ctrl-click or Alt+G inspects a tool without changing its fold, submitting 
     input.write('unsent');
     await shows('unsent');
     const y = output.lines.findIndex(line => line.includes('echo example'));
-    const original = output.lines[y]!;
+    // Light on the page is drawn as half cells and moves; to a reader they are blank.
+    const row = () => output.lines[y]!.replaceAll('▄', ' ').trimEnd();
+    const original = row();
     const x = displayWidth(original.split('echo example')[0]!);
     const point = '\x1b[<16;' + (x + 1) + ';' + (y + 1);
     for (const action of [point + 'M' + point + 'm', '\x1bg']) {
@@ -46,7 +48,7 @@ test('Ctrl-click or Alt+G inspects a tool without changing its fold, submitting 
       input.write('\x1b');
       await shows('unsent');
       assert.equal(surfaces.getSnapshot(), null);
-      assert.equal(output.lines[y], original);
+      assert.equal(row(), original);
     }
   } finally {
     instance.unmount(); await instance.waitUntilExit(); input.destroy(); output.destroy(); await app.close();

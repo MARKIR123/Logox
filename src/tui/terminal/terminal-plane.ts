@@ -14,6 +14,7 @@ import {displayWidth as stringWidth, formatClock, segmenter as graphemes} from '
 import {IMAGE_DEBUG, debugLog, imageGraphics, type EncodeSpec} from './image-graphics.js';
 import {InkShadow} from './ink-shadow.js';
 import {BelowBackdrop, CoveredScreen, PlaneBackdrop, type PlanePane} from './plane-backdrop.js';
+import {between, encodeCells, hexOf, litCells, type LightRow, type PlaneLight} from './plane-light.js';
 import type {Backdrop} from '../retro/glass.js';
 export type {PlanePane} from './plane-backdrop.js';
 
@@ -42,7 +43,7 @@ export interface PlaneSide {
   readonly animate?: (now: number, motion: boolean) => {readonly lines: readonly (readonly SideSegment[])[]; readonly busy: boolean};
 }
 /** The conversation behind a page: `rows` gives as many of its rows as were on screen, `source` changes with them. */
-export interface CoveredTalk {readonly rows: (height: number) => readonly Row[]; readonly source: unknown; readonly width: number; readonly height: number; /** Rows of the whole window. */ readonly screenRows: number}
+export interface CoveredTalk {readonly rows: (height: number) => readonly Row[]; readonly source: unknown; readonly width: number; readonly height: number; readonly light?: PlaneLight | undefined; /** Rows of the whole window. */ readonly screenRows: number}
 /** How often a page of glass follows the conversation behind it. */
 const LENT_MS = 120;
 /** How often a pane over the moving sea takes its light anew. */
@@ -94,6 +95,8 @@ const isWater = (text: string) => text === '▄' || text === ' ' || text === '�
 export interface PlaneFrame {
   /** Columns between the start surface and the edge of the screen that nothing else draws in: its last colours are carried into them. */
   readonly bleed?: number | undefined;
+  /** Light over the conversation, on the page itself. */
+  readonly light?: PlaneLight | undefined;
   /** The rows that go on below the visible slice, laid out only when glass over Ink's rows asks for them. */
   readonly below?: ((count: number) => readonly Row[]) | undefined;
   readonly pane?: PlanePane | undefined;
@@ -167,6 +170,11 @@ export function encodeSide(segments: readonly SideSegment[] | undefined, now: nu
   if (!segments) return '';
   const fillBg = canvasBg();
   return segments.map(segment => styled(segment.clock === undefined ? segment : {...segment, text: formatClock(now - segment.clock).padEnd(segment.text.length)}, palette.fg, fillBg)).join('') + reset;
+}
+/** What `encodeRow` writes, as segments: the rail first, and the row's own background on every piece. */
+function groundedSegments(row: SceneRow, y: number, selection: SelectionRange | null, hovered: boolean, focus: number, page: string): SceneSegment[] {
+  const rail = row.gutterCols > 0 ? [{...railCell(row, focus), bg: row.band?.rail && bandActive(row, hovered) ? row.band.color : page}] : [];
+  return [...rail, ...presentedSegments(row, y, selection, hovered).map(segment => segment.bg || !row.bg ? segment : {...segment, bg: row.bg})];
 }
 const encoded = new WeakMap<Row, {revision: number; width: number; focus: number; text: string}>();
 export function encodeRow(raw: Row, index: number, selection: SelectionRange | null, width = Infinity, isHovered = false, railFocus = 0): string {
@@ -398,6 +406,16 @@ export class TerminalPlane {
   /** What each pane showed last: the tray, then the pane. */
   private glass: ({backdrop: PlaneBackdrop; lines: readonly string[]; light: GlowState | undefined; id: string | undefined; /** What the lines were painted from, and when. */ pane: PlanePane; level: number; at: number} | undefined)[] = [];
   private previousLines: readonly string[] = [];
+  /** The same rows without light: what scrolled is told from these, since light stays where it is. */
+  private previousPlain: readonly string[] = [];
+  /** Lit columns between the plane's last one and the edge of the screen. */
+  private previousTail: readonly string[] = [];
+  /** The half cells below the conversation that took light: their row, and what is on screen. */
+  private litEdge: {readonly y: number; readonly cells: (BandCell | undefined)[]} | undefined;
+  private lightTick = 0;
+  private lightBelow: readonly Uint32Array[] | undefined;
+  private lightHeld = -Infinity;
+  private litRows = new Map<Row | number, {readonly light: LightRow; readonly key: string; readonly cells: BandCell[]; readonly text: string}>();
   private previousSide: readonly string[] = [];
   private previousScroller: readonly string[] = [];
   private previousScrollerOverlay: {readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly lines: readonly string[]} | undefined;
@@ -421,7 +439,8 @@ export class TerminalPlane {
   private sideBusy = false;
   private startBusy = false;
   private nextStartTick = 0;
-  private startCells: BandCell[][] | undefined;
+  private startCells: (BandCell[] | undefined)[] | undefined;
+  private onStart = false;
   private picture: PictureCells | undefined;
   private bandBusy = false;
   private panelLines: string[] = [];
@@ -518,15 +537,29 @@ export class TerminalPlane {
   beneath(end: number): Backdrop | undefined {
     if (this.lent && this.active && !this.closed) {
       const {talk, screen} = this.lent;
-      return screen.over(this.under.over(talk.rows(screen.height).map((row, y) => encodeRow(decorateRow(row, this.clock, false), y, null, talk.width)), talk.width, canvasBg()));
+      const page = canvasBg(), rows = talk.rows(screen.height).map(row => decorateRow(row, this.clock, false));
+      const shone = page ? talk.light?.paint({now: this.clock, motion: true, rows, height: screen.height, atEnd: true, words: false, still: true}) : undefined;
+      const lit = shone?.rows;
+      this.lentLight = shone && [...shone.under ?? [], ...shone.below ?? []];
+      return screen.over(this.under.over(Array.from({length: Math.max(rows.length, lit?.length ?? 0)}, (_, y) => {
+        const row = rows[y], light = lit?.[y];
+        return light ? encodeCells(litCells(row ? groundedSegments(row, y, null, false, 0, page!) : [], light, 0, talk.width, page!, palette.fg)) : row ? encodeRow(row, y, null, talk.width) : '';
+      }), talk.width, page));
     }
     const frame = this.frame;
     if (!frame?.below || !this.active || this.closed || frame.startSurface || frame.band) return undefined;
     const count = Math.max(0, end - frame.height), rows = count ? frame.below(count) : [];
     const line = (row: Row, y: number) => encodeRow(decorateRow(row, this.clock, false), y, null, frame.width);
-    const lines = [...this.previousLines.slice(0, frame.height), ...rows.map((row, index) => line(row, frame.height + index))];
+    // Without light: glass gets that as it is, not blurred with the words (`glow`).
+    const page = canvasBg(), lines = [...this.previousPlain.slice(0, frame.height).map((text, y) => {
+      const ground = this.lightBelow && page && (this.displayedRows[y] as SceneRow | undefined)?.lamp?.ground;
+      return ground ? text.replaceAll(rgb(ground, true), rgb(page, true)) : text;
+    }), ...rows.map((row, index) => line(row, frame.height + index))];
     return this.under.over(lines, frame.width, canvasBg());
   }
+  private lentLight: readonly (Uint32Array | undefined)[] | undefined;
+  /** The light on one of Ink's rows below the conversation or of a page that covers it, for glass there: upper halves, then lower ones. */
+  glow(y: number): Uint32Array | undefined {return this.lent ? this.lentLight?.[Math.min(y, this.lentLight.length - 1)] : this.frame && this.lightBelow?.[y - this.frame.height];}
   private lent: {readonly talk: CoveredTalk; readonly screen: CoveredScreen} | undefined;
   private lentTimer: NodeJS.Timeout | undefined;
   /** A page of glass covers the whole screen. The plane draws nothing; behind the page stays what was there, and the conversation in it goes on, a few pictures a second. */
@@ -614,7 +647,7 @@ export class TerminalPlane {
   /** A cleared or repainted screen no longer shows any picture: the next frame draws them again. */
   invalidate(): void {
     this.glass = [];
-    this.startCells = undefined; this.picture = undefined;
+    this.startCells = undefined; this.picture = undefined; this.lightBelow = undefined; this.previousPlain = []; this.previousTail = []; this.litEdge = undefined; this.litRows.clear();
     this.previous = undefined; this.previousLines = []; this.previousSide = []; this.previousScroller = []; this.previousScrollerOverlay = undefined; this.displayedScrollerHeight = 0; this.shown = []; this.overlayShown = null;
     this.panelLines = []; this.bandLines = []; this.bandShown = []; this.perchCells.clear(); this.perchSprites = []; this.perchReadyCache = [];
     this.lastPerchRef = undefined; this.lastPerchAt = -Infinity; this.lastPerchBusy = false; this.perchPendingEncode = false;
@@ -728,7 +761,9 @@ export class TerminalPlane {
       const restore = [...inkRows].sort((a, b) => a - b).map(y => rule && y === rule.y
         ? this.restoreRule(rule, inkSpan, fillBg)
         : this.ink.has(y) ? this.ink.paintRow(y, inkSpan, reset, clearBg) : '').join('');
-      const erase = '\x1b[?2026h\x1b7' + reset + clearBg + rows + (band ? clearBand(band, clearBg) : '') + restore + reset + '\x1b8\x1b[?2026l';
+      this.ink.light();
+      const edge = this.litEdge && this.litEdge.y >= below ? this.unlit(this.litEdge.y, Math.max(inkSpan, this.litEdge.cells.length), clearBg) : '';
+      const erase = '\x1b[?2026h\x1b7' + reset + clearBg + rows + (band ? clearBand(band, clearBg) : '') + restore + edge + reset + '\x1b8\x1b[?2026l';
       // Only the first geometry was painted. Later resizes replace a pending frame.
       if (this.draining) {if (this.previous) this.pendingErase += erase;}
       else this.write(erase);
@@ -736,7 +771,7 @@ export class TerminalPlane {
     this.invalidate();
   }
   /** `covered`: what comes instead writes every cell in the same frame. Clearing the rows first would show an empty screen in between. */
-  hide(covered = false): void {this.recall(); if (covered) this.invalidate(); else this.erase(); this.frame = undefined; this.displayedRows = []; this.cancel();}
+  hide(covered = false): void {this.recall(); if (covered) this.invalidate(); else this.erase(); this.ink.light(); this.frame = undefined; this.displayedRows = []; this.cancel();}
   /** The window has another size: nothing on it holds any more, but a page of glass keeps what lies behind it until the conversation comes laid out anew. */
   resized(): void {const lent = this.lent; this.hide(); this.lent = lent;}
   private cancelAnimation(): void {if (this.animationTimer) clearTimeout(this.animationTimer); this.animationTimer = undefined;}
@@ -761,11 +796,12 @@ export class TerminalPlane {
     });
     if (!hasRunning) {
       // A side animation (the team pulse) asks for the animation frame rhythm until it is done.
-      if (this.sideBusy || this.bandBusy || this.glowBusy) {
+      if (this.sideBusy || this.bandBusy || this.glowBusy || this.lightTick) {
         const stageTick = this.frame?.perch?.frameMs ?? this.frame?.band?.frameMs;
         const streamingActive = performance.now() - this.lastStreamAt < STREAM_ACTIVE_WINDOW_MS;
         const throttledStage = streamingActive ? Math.max(STREAM_THEATER_MS, stageTick ?? 100) : stageTick ?? 80;
-        const wait = this.glowBusy ? 40 : this.frame?.motion === false ? 100 : this.sideBusy ? 80 : throttledStage;
+        const rhythm = this.glowBusy ? 40 : this.frame?.motion === false ? 100 : this.sideBusy ? 80 : this.bandBusy ? throttledStage : Infinity;
+        const wait = Math.min(rhythm, this.lightTick || Infinity);
         this.animationTimer = setTimeout(() => {this.animationTimer = undefined; this.flush();}, wait);
         this.animationTimer.unref?.();
         return;
@@ -779,7 +815,9 @@ export class TerminalPlane {
     }
     const sinceInput = performance.now() - this.lastInputAt;
     const baseWait = this.frame?.motion === false ? 100 : 80;
-    const wait = this.glowBusy ? 40 : sinceInput < 120 ? Math.max(baseWait, 150 - Math.round(sinceInput)) : baseWait;
+    const calm = this.glowBusy ? 40 : sinceInput < 120 ? Math.max(baseWait, 150 - Math.round(sinceInput)) : baseWait;
+    // A sent message lifts the light: that is worth a steady picture, the slow light of work can wait for the keys.
+    const wait = this.lightTick && this.lightTick < baseWait ? Math.min(calm, this.lightTick) : calm;
     this.animationTimer = setTimeout(() => {this.animationTimer = undefined; this.flush();}, wait);
     this.animationTimer.unref?.();
   }
@@ -814,6 +852,49 @@ export class TerminalPlane {
     });
     this.glows = next; this.glowBusy = busy;
     return result;
+  }
+  /** The rows that take light, as cells; their `lines` say the same as text. A row that did not change since the last frame is not laid out again. */
+  private lay(rows: readonly (LightRow | undefined)[], lines: string[], frame: PlaneFrame, hoveredFoldId: string | null | undefined, focus: number, page: string): (BandCell[] | undefined)[] {
+    const known = this.litRows, next: typeof known = this.litRows = new Map();
+    return Array.from({length: frame.height}, (_, y) => {
+      const light = rows[y], row = this.displayedRows[y] as SceneRow | undefined, id = row ?? y;
+      if (!light) return undefined;
+      const hovered = Boolean(hoveredFoldId && row?.hover?.foldId === hoveredFoldId), bounds = row && rowSelectionBounds(row, y, frame.selection);
+      const key = `${themeRevision()}:${frame.width}:${focus}:${hovered}:${bounds}`, old = known.get(id);
+      let laid = old && old.light === light && old.key === key ? old : undefined;
+      if (!laid) {
+        const cells = litCells(row ? groundedSegments(row, y, frame.selection, hovered, focus, page) : [], light, 0, frame.width, page, palette.fg) as BandCell[];
+        laid = {light, key, cells, text: encodeCells(cells)};
+      }
+      next.set(id, laid);
+      lines[y] = laid.text;
+      return laid.cells;
+    });
+  }
+  /** A row the light has left, as Ink drew it. The last column of the screen goes on with the edge beside it. */
+  private unlit(y: number, span: number, clearBg: string): string {return this.ink.paintRow(y, span, reset, clearBg, 0, span, this.ink.cellAt(span - 2, y));}
+  /** The page in the half cells right under the conversation goes on with its light. Ink wrote them; the plane writes back what the light changed. */
+  private paintEdge(edge: {readonly y: number; readonly colors: Uint32Array} | undefined, span: number, width: number, damage: Map<number, Uint8Array>, chunks: string[], clearBg: string): void {
+    const old = this.litEdge;
+    if (old && old.y !== edge?.y && old.y >= this.height) chunks.push(this.unlit(old.y, Math.max(span, old.cells.length), clearBg));
+    if (!edge) {this.litEdge = undefined; return;}
+    const {y, colors} = edge, known = old?.y === y ? old.cells : [], mask = damage.get(y) ?? new Uint8Array(Math.max(span, width)), runs = new Map<number | string, PaintRun>();
+    // A narrower light gives back the columns it leaves.
+    const cells = Array.from({length: Math.max(width, known.length)}, (_, x): BandCell | undefined => {
+      // Ink leaves the last column of the screen to nobody: it goes on with the one before.
+      const cell = this.ink.cellAt(x, y) ?? (x >= span ? this.ink.cellAt(span - 1, y) : undefined);
+      return cell?.text === '▄' && (x >= width || cell.bg === hexOf(colors[Math.min(x, span - 1)]!)) ? {text: cell.text, style: reset + cell.style} : undefined;
+    });
+    for (const [x, cell] of cells.entries()) {
+      if (!cell || known[x]?.style === cell.style && !this.ink.intersects(y, x, 1)) continue;
+      let run = runs.get(cell.style);
+      if (!run) runs.set(cell.style, run = {text: '', row: -1, end: -1, sent: false});
+      run.text += run.row === y ? run.end === x ? '' : moveRight(run.end, x) : `\x1b[${y + 1};${x + 1}H`;
+      run.text += cell.text; run.row = y; run.end = x + 1; mask[x] = 1;
+    }
+    for (const {style, text} of [...runs].map(([style, run]) => ({style, text: run.text}))) chunks.push(style as string, text);
+    if (runs.size) {chunks.push(reset); damage.set(y, mask);}
+    this.litEdge = {y, cells: cells.slice(0, width)};
   }
   private paintBand(band: PlaneBand, motion: boolean, chunks: string[]): void {
     const live = band.animate(this.clock, motion);
@@ -902,10 +983,9 @@ export class TerminalPlane {
     const oldCells = this.startCells;
     const raster = arrival?.lines.raster;
     if (!raster) this.picture = undefined;
-    const nextCells = arrival && Array.from({length: frame.height}, (_, i) =>
+    let nextCells: (BandCell[] | undefined)[] | undefined = arrival && Array.from({length: frame.height}, (_, i) =>
       raster?.plain[i] && raster.width === frame.width ? (this.picture ??= new PictureCells()).row(raster, i, oldCells?.[i])
         : bandCells(arrival.lines[i] ?? [], frame.width, this.clock));
-    this.startCells = nextCells;
     const lines: string[] = arrival
       ? new Array<string>(frame.height).fill('')
       : Array.from({length: frame.height}, (_, index) => {
@@ -914,6 +994,17 @@ export class TerminalPlane {
           const isHovered = Boolean(hoveredFoldId && (row as SceneRow).hover?.foldId === hoveredFoldId);
           return encodeRow(row, index, frame.selection, frame.width, isHovered, rail.level);
         });
+    const light = arrival || !fillBg ? undefined : frame.light;
+    const lit = light?.paint({now: this.clock, motion: frame.motion !== false, rows: this.displayedRows, height: frame.height,
+      atEnd: frame.totalRows === undefined || frame.start + frame.height >= frame.totalRows, words: frame.streaming === true && this.previous !== frame});
+    this.lightTick = lit?.busy ?? 0;
+    const plain = lit ? lines.slice() : lines;
+    if (lit) nextCells = this.lay(lit.rows, lines, frame, hoveredFoldId, rail.level, fillBg!);
+    else this.litRows.clear();
+    this.startCells = nextCells;
+    this.lightBelow = frame.band ? undefined : lit?.below;
+    const edgeLight = light?.edge === undefined ? undefined : this.lightBelow?.[light.edge - frame.height], lightEdge = edgeLight && {y: light!.edge!, colors: edgeLight};
+    if (lightEdge) this.ink.light(lightEdge.y, lightEdge.colors, fillBg!); else this.ink.light();
     const encodedArrival = arrival ? new Uint8Array(frame.height) : undefined;
     const ensureLine = (index: number): string => {
       if (!arrival || encodedArrival![index]) return lines[index]!;
@@ -932,12 +1023,18 @@ export class TerminalPlane {
     const live = side?.animate?.(this.clock, frame.motion !== false);
     this.sideBusy = Boolean(live?.busy);
     const sideSource = live?.lines ?? side?.lines ?? [];
-    const sideLines = side ? Array.from({length: this.height}, (_, index) => encodeSide(sideSource[index], this.clock)) : [];
+    const sideLines = side ? Array.from({length: this.height}, (_, index) => {
+      // While the sidebar is away its column only holds the button that brings it back, and the light goes on behind that.
+      const row = light && light.width > side.x ? lit?.rows[index] : undefined;
+      return row ? encodeCells(litCells(sideSource[index] ?? [], row, side.x, side.width, fillBg!, palette.fg)) : encodeSide(sideSource[index], this.clock);
+    }) : [];
     const scroller = frame.scroller;
     const paneSpan = scroller ? Math.max(frame.width, scroller.x + scroller.width) : frame.width;
     const previous = this.previous;
     const sameBase = Boolean(previous && previous.width === frame.width && previous.height === frame.height && previous.side?.x === side?.x && previous.side?.width === side?.width && previous.scroller?.x === scroller?.x && previous.scroller?.width === scroller?.width);
-    const leavingStart = Boolean(oldCells && !arrival);
+    const leavingStart = this.onStart && !arrival;
+    this.onStart = !!arrival;
+    const plainAt = (index: number) => arrival ? ensureLine(index) : plain[index]!, plainBefore = leavingStart ? [] : this.previousPlain;
     let shifted = leavingStart ? [] : this.previousLines, scrolled = 0, reuseColumns = false;
     let scrollHeight = frame.height;
     let delta = previous ? frame.start - previous.start : 0;
@@ -969,7 +1066,7 @@ export class TerminalPlane {
         while (scrollHeight > 0) {
           const i = scrollHeight - 1;
           const row = frame.rows[i] as SceneRow | undefined, old = previous!.rows[i];
-          if (ensureLine(i) !== shifted[i] && !(row?.animation && old?.messageId === row.messageId && old.line === row.line)) break;
+          if (plainAt(i) !== plainBefore[i] && !(row?.animation && old?.messageId === row.messageId && old.line === row.line)) break;
           scrollHeight--;
         }
       }
@@ -979,12 +1076,12 @@ export class TerminalPlane {
       const floating = (rows: readonly Row[], index: number) => Boolean((rows[index] as SceneRow | undefined)?.glow);
       for (let i = 0; i < count; i++) {
         const now = i + Math.max(0, -delta), then = i + Math.max(0, delta);
-        const equal = ensureLine(now) === shifted[then];
+        const equal = plainAt(now) === plainBefore[then];
         if (equal || floating(frame.rows, now) || floating(previous!.rows, then)) matches++;
         if (streamScroll && equal) aligned++;
       }
       if (streamScroll && matches < count) {
-        for (let i = 0; i < scrollHeight; i++) if (ensureLine(i) === shifted[i]) stationary++;
+        for (let i = 0; i < scrollHeight; i++) if (plainAt(i) === plainBefore[i]) stationary++;
       }
       if (count > 0 && (matches === count || (streamScroll && aligned > count / 2 && aligned > stationary + 1))) {
         scrolled = delta;
@@ -1003,7 +1100,9 @@ export class TerminalPlane {
     const perchBackgrounds = new Map<number, Array<{end: number; bg: string | undefined}>>();
     const backgroundAt = (x: number, y: number): string | undefined => {
       const row = this.displayedRows[y] as SceneRow | undefined;
-      if (!row) return y >= frame.height ? this.ink.bgAt(x, y) ?? fillBg : fillBg;
+      const lamp = y < frame.height ? lit?.rows[y] : undefined, span = lamp ? lamp.ink.length / 2 : 0;
+      const page = (bg: string | undefined) => lamp && x < span && (bg === fillBg || bg === lamp.ground) ? hexOf(between(lamp.ink[x]!, lamp.ink[span + x]!)) : bg;
+      if (!row) return y >= frame.height ? this.ink.bgAt(x, y) ?? fillBg : page(fillBg);
       let runs = perchBackgrounds.get(y);
       if (!runs) {
         let end = Math.max(0, row.gutterCols);
@@ -1015,7 +1114,7 @@ export class TerminalPlane {
         perchBackgrounds.set(y, runs);
       }
       const run = runs.find(run => x < run.end);
-      return run ? run.bg : fillBg;
+      return page(run ? run.bg : fillBg);
     };
     const streamingActive = performance.now() - this.lastStreamAt < STREAM_ACTIVE_WINDOW_MS;
     const minPerchGap = streamingActive ? Math.max(STREAM_THEATER_MS, frame.perch?.frameMs ?? 100) : frame.perch?.frameMs ?? 0;
@@ -1095,7 +1194,10 @@ export class TerminalPlane {
       this.scrollerSlideState = undefined;
     }
     const scrollerPainted = scroller && scrollerHeight > 0 ? scroller.paint(scrollerStep.level, scrollerHeight, slideLevel) : undefined;
-    const scrollerLines = scroller && scrollerHeight > 0 ? Array.from({length: scrollerHeight}, (_, index) => encodeSide(scrollerPainted?.lines[index], this.clock)) : [];
+    const scrollerLines = scroller && scrollerHeight > 0 ? Array.from({length: scrollerHeight}, (_, index) => {
+      const row = lit?.rows[index];
+      return row ? encodeCells(litCells(scrollerPainted?.lines[index] ?? [], row, scroller.x, scroller.width, fillBg!, palette.fg)) : encodeSide(scrollerPainted?.lines[index], this.clock);
+    }) : [];
     const scrollerOverlay = scrollerHeight > 0 ? scrollerPainted?.overlay : undefined;
     const scrollerOverlayLines = scrollerOverlay ? scrollerOverlay.lines.map(line => encodeSide(line, this.clock)) : undefined;
     const overlayRect = scrollerOverlay && scrollerOverlayLines
@@ -1200,8 +1302,11 @@ export class TerminalPlane {
     // Transparent Sixel sits on the water we actually sent, not on the next
     // wave. Keep that physical cell in the diff baseline until the pose or
     // content changes. A stopped animation then catches up without a new tick.
-    if (same && !scrolled && oldCells && nextCells && this.startBusy && frame.motion !== false && terminalFocus() !== false &&
-        previous?.startSurface === frame.startSurface && !panes.some(Boolean) && !scrollerOverlay && !this.shown.length) {
+    // Light over the conversation is let through every so often: it moves for as long as somebody works.
+    const still = arrival ? this.startBusy && previous?.startSurface === frame.startSurface : this.lightTick > 0 && this.clock - this.lightHeld < 4 * this.lightTick;
+    if (!arrival && !still) this.lightHeld = this.clock;
+    if (same && !scrolled && oldCells && nextCells && still && frame.motion !== false && terminalFocus() !== false &&
+        !panes.some(Boolean) && !scrollerOverlay && !this.shown.length) {
       poses: for (const spot of perchSprites) {
         if (!spot.spec.transparent || !this.perchSprites.some(old => samePixels(spot, old))) continue;
         const left = Math.max(0, spot.x), right = Math.min(frame.width, spot.x + spot.cols);
@@ -1209,12 +1314,16 @@ export class TerminalPlane {
         for (let y = top; y < bottom; y++) {
           const mask = startDamage.get(y);
           if (forced.has(y) || this.ink.intersects(y, left, right - left)) continue poses;
-          for (let x = left; x < right; x++) {
+          if (!oldCells[y] !== !nextCells[y]) continue poses;
+          if (nextCells[y]) for (let x = left; x < right; x++) {
             const before = oldCells[y]![x]!, after = nextCells[y]![x]!;
             if (mask?.[x] || (!sameCell(before, after) && (!isWater(before.text) || !isWater(after.text)))) continue poses;
           }
         }
         for (let y = top; y < bottom; y++) {
+          if (!nextCells[y]) continue;
+          // Lit rows are remembered between frames, so they are changed in a copy.
+          if (lit) nextCells[y] = nextCells[y]!.slice();
           for (let x = left; x < right; x++) nextCells[y]![x] = oldCells[y]![x]!;
         }
       }
@@ -1223,6 +1332,14 @@ export class TerminalPlane {
     const hidden = panes.filter((pane, slot): pane is PlanePane => !!pane && !!before[slot] && !movedPanes[slot]);
     const water = new Map<number | string, PaintRun>(), bleed = arrival && !side && !scroller ? frame.bleed ?? 0 : 0;
     let paintedRows = 0;
+    // Columns beside the conversation that nothing else draws in: up to a docked sidebar, and to the edge of the screen.
+    const screenSpan = side ? side.x + side.width : paneSpan;
+    const strips = light ? [[paneSpan, Math.min(light.width, side?.x ?? Infinity)], ...side ? [[screenSpan, light.span ?? light.width]] : []].filter(([from, to]) => from! < to!) as [number, number][] : [];
+    const blank = strips.map(([from, to]) => `\x1b[${from + 1}G${reset}${clearBg}${' '.repeat(to - from)}`).join('');
+    const tail = blank ? Array.from({length: frame.height}, (_, i) => {
+      const row = lit?.rows[i], parts = row ? strips.map(([from, to]) => ({from, cells: litCells([], row, from, to - from, fillBg!, palette.fg)})) : [];
+      return parts.some(({cells}) => cells.some(cell => cell.text !== ' ' || !cell.style.endsWith(clearBg))) ? parts.map(({from, cells}) => `\x1b[${from + 1}G${reset}${encodeCells(cells)}`).join('') : blank;
+    }) : [];
     for (let i = 0; i < Math.max(lines.length, sideLines.length); i++) {
       const rowHasScroller = scroller !== undefined && i < scrollerHeight;
       // Compare with the row SU actually moved here. Newly exposed rows
@@ -1232,7 +1349,7 @@ export class TerminalPlane {
       const repaintColumns = !same || (moved && (!reuseColumns || source >= scrollHeight));
       const scrollerDirty = rowHasScroller && (repaintColumns || forced.has(i) || scrollerLines[i] !== this.previousScroller[source]);
       const sideDirty = side !== undefined && (repaintColumns || sideDamage.has(i) || sideLines[i] !== this.previousSide[source]);
-      const canCellDiff = Boolean(same && !sideDirty && !scrollerDirty && !moved && !forced.has(i) && oldCells?.[i] && nextCells?.[i] && !scrollerOverlay && !this.shown.length);
+      const canCellDiff = Boolean(same && !moved && !forced.has(i) && oldCells?.[i] && nextCells?.[i] && !scrollerOverlay && !this.shown.length);
       // A newly exposed blank row has already been cleared by SU/SD.
       const historyDirty = i < lines.length && (
         canCellDiff
@@ -1263,15 +1380,13 @@ export class TerminalPlane {
           mask[x] = 1;
           if (group.end > x + 1) mask.fill(1, x + 1, group.end);
         }
-        paintedRows++;
-        continue;
       }
-      const patch = historyDirty && same && !moved && !forced.has(i) && !scrollerOverlay &&
+      const patch = historyDirty && !canCellDiff && same && !moved && !forced.has(i) && !scrollerOverlay &&
         !this.shown.length && !this.overlayShown && !perchSprites.length && rowPatch(shifted[i]!, lines[i]!);
       if (patch) {
         chunks.push(`\x1b[${i + 1};${patch.left + 1}H${patch.ansi}`);
         rowDamage.set(i, patch);
-      } else if (historyDirty) {
+      } else if (historyDirty && !canCellDiff) {
         repainted.add(i);
         if (side || scroller || fillBg) {
           const used = stringWidth(lines[i]!.replace(/\x1b\[[\d;]*m/g, ''));
@@ -1303,6 +1418,7 @@ export class TerminalPlane {
         chunks.push(`\x1b[${i + 1};${side.x + 1}H${reset}${sideLines[i]}${sidePad ? clearBg + ' '.repeat(sidePad) : ''}${reset}`);
       }
       if (historyDirty || scrollerDirty || sideDirty) paintedRows++;
+      if (tail[i] && (!previous || tail[i] !== this.previousTail[source] || moved && source >= scrollHeight || historyDirty && !canCellDiff && !patch)) chunks.push(`\x1b[${i + 1};1H${tail[i]}${reset}`);
     }
     paintStartRuns(water, chunks);
     if (water.size) chunks.push(reset);
@@ -1317,7 +1433,7 @@ export class TerminalPlane {
         }
       }
     }
-    this.previous = frame; this.previousLines = lines; this.previousSide = sideLines; this.previousScroller = scrollerLines;
+    this.previous = frame; this.previousLines = lines; this.previousPlain = plain; this.previousTail = tail; this.previousSide = sideLines; this.previousScroller = scrollerLines;
     this.previousScrollerOverlay = scrollerOverlay && scrollerOverlayLines
       ? {x: scrollerOverlay.x, y: scrollerOverlay.y, width: scrollerOverlay.width, height: scrollerOverlayLines.length, lines: scrollerOverlayLines}
       : undefined;
@@ -1366,6 +1482,7 @@ export class TerminalPlane {
         }
       }
     }
+    this.paintEdge(lightEdge, screenSpan, lightEdge ? lightEdge.colors.length / 2 : 0, startDamage, chunks, clearBg);
     const overwritten = (y: number, x: number, width: number) => {
       const span = vacated.get(y) ?? rowDamage.get(y);
       const mask = startDamage.get(y);
@@ -1408,7 +1525,11 @@ export class TerminalPlane {
       if (step?.busy) this.glowBusy = true;
       // Only the tray lies on rows the conversation does not reach by itself.
       const past = slot ? 0 : pane.y + pane.height - frame.height;
-      const under = past > 0 && !arrival && frame.below ? frame.below(past).map((row, index) => encodeRow(decorateRow(row, this.clock, false), frame.height + index, null, frame.width)) : [];
+      const hidden = past > 0 && !arrival && frame.below ? frame.below(past).map(row => decorateRow(row, this.clock, false)) : [];
+      const under = Array.from({length: Math.max(hidden.length, slot ? 0 : Math.min(past, this.lightBelow?.length ?? 0))}, (_, index) => {
+        const row = hidden[index], y = frame.height + index, ink = this.lightBelow?.[index];
+        return ink ? encodeCells(litCells(row ? groundedSegments(row, y, null, false, 0, fillBg!) : [], {ink}, 0, frame.width, fillBg!, palette.fg)) : encodeRow(row!, y, null, frame.width);
+      });
       const level = step?.level ?? 0;
       // Over the sea of the start page the light in a pane may lag a little behind: through frost nobody sees it, and the blur costs more than the sea.
       const held = arrival && this.startBusy && known && sameBase && known.pane === pane && known.level === level && this.clock - known.at < GLASS_MS;

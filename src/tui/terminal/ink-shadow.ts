@@ -26,6 +26,8 @@ export class InkShadow {
   private bg: string | undefined;
   private saved = {x: 0, y: 0};
   private seen = false;
+  /** Light on the edge of a pane; see `light`. */
+  private lit: {readonly y: number; readonly colors: Uint32Array; readonly page: string; readonly cells: WeakMap<InkCell, (InkCell | undefined)[]>} | undefined;
 
   reset(): void {this.rows = []; this.x = 0; this.y = 0; this.styles.clear(); this.bg = undefined; this.saved = {x: 0, y: 0};}
   /** Where Ink left the cursor. */
@@ -39,11 +41,31 @@ export class InkShadow {
   edgeCell(y: number, x: number): InkCell | undefined {
     const row = this.rows[y], cell = row?.[x];
     const edge = (c: InkCell | undefined) => c?.text === '─' || c?.text === '▄';
-    return edge(cell) ? cell : row?.find(edge);
+    return this.toned(edge(cell) ? cell : row?.find(edge), x, y);
   }
-  cellAt(x: number, y: number): InkCell | undefined {return this.rows[y]?.[x];}
+  cellAt(x: number, y: number): InkCell | undefined {return this.toned(this.rows[y]?.[x], x, y);}
+  /** Ink draws the edge of a pane as `▄` on the plain page. From now on the page half of row `y` has these colours and the edge catches the light, whoever writes the
+   * row back. `colors`: the upper halves of all columns, then the lower ones. */
+  light(y: number, colors: Uint32Array, page: string): void;
+  light(): void;
+  light(y?: number, colors?: Uint32Array, page?: string): void {
+    if (!colors) this.lit = undefined;
+    else if (this.lit?.colors !== colors || this.lit.y !== y || this.lit.page !== page!.toLowerCase()) this.lit = {y: y!, colors, page: page!.toLowerCase(), cells: new WeakMap()};
+  }
+  private toned(cell: InkCell | undefined, x: number, y: number): InkCell | undefined {
+    const {lit} = this;
+    if (!cell || lit?.y !== y || cell.text !== '▄' || cell.bg && cell.bg !== lit.page) return cell;
+    const half = lit.colors.length / 2;
+    if (x >= half) return cell;
+    let known = lit.cells.get(cell);
+    if (!known) lit.cells.set(cell, known = []);
+    if (known[x]) return known[x];
+    const color = lit.colors[x]!, below = lit.colors[half + x]!, page = Number.parseInt(lit.page.slice(1), 16), own = /.*\x1b\[38;2;(\d+);(\d+);(\d+)m/s.exec(cell.style);
+    const sum = (shift: number, at: number) => Math.max(0, Math.min(255, Number(own![at]) + (below >> shift & 255) - (page >> shift & 255)));
+    return known[x] = {text: cell.text, style: `${cell.style}\x1b[48;2;${color >> 16};${color >> 8 & 255};${color & 255}m` + (own ? `\x1b[38;2;${sum(16, 1)};${sum(8, 2)};${sum(0, 3)}m` : ''), bg: '#' + color.toString(16).padStart(6, '0')};
+  }
   /** The background colour (`#rrggbb`) Ink painted at a cell, when it is a true colour. */
-  bgAt(x: number, y: number): string | undefined {return this.rows[y]?.[x]?.bg;}
+  bgAt(x: number, y: number): string | undefined {return this.cellAt(x, y)?.bg;}
   /** The text Ink drew on a row, one string per column (wide glyph tails are empty strings). For tests and diagnostics. */
   textAt(y: number): string {return (this.rows[y] ?? []).map(cell => cell?.text ?? ' ').join('');}
 
@@ -194,7 +216,7 @@ export class InkShadow {
     if (right < span && row[right]?.text === '') right++;
     let out = `\x1b[${y + 1};${left + 1}H`, current: string | undefined, covered = 0;
     for (let x = left; x < right; x++) {
-      const cell = row[x] ?? fallback;
+      const cell = this.toned(row[x], x, y) ?? fallback;
       if (x < covered) continue;
       let text = cell?.text ?? ' ';
       if (text === '') text = ' ';

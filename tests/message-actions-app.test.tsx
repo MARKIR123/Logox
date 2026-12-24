@@ -52,7 +52,8 @@ async function mount(t: TestContext, reply = 'Done', columns = 120) {
   cleanup.push(async () => {await act(async () => {ui.unmount();}); await ui.waitUntilExit(); input.destroy(); output.destroy();});
   await ui.waitUntilRenderFlush();
   const press = async (key: string) => {await act(async () => {input.write(key);}); await ui.waitUntilRenderFlush();};
-  const screen = () => output.lines.join('\n');
+  // Light on the page is drawn as half cells; to a reader they are blank.
+  const screen = () => output.lines.join('\n').replaceAll('▄', ' ');
   const composer = () => output.lines.findLast(line => line.trimStart().startsWith('❯')) ?? '';
   const until = (label: string, check: () => boolean) => waitFor(async () => {
     await act(async () => {await delay(20);}); await ui.waitUntilRenderFlush(); return screen().split('\n').filter(line => /Compare|later message|Rewind|clear|draft|↶|❯/i.test(line)).join('\n');

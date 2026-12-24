@@ -44,7 +44,9 @@ for (const theme of ['moonlight', 'morning']) test('Retro glass question (' + th
       'the question belongs to Techne even in the Director window');
     // Mouse columns are one-based. Only the terminal margin and sidebar toggle sit outside the pane.
     const col = output.columns - 1 - TOGGLE_GUTTER;
-    assert.equal(output.lines[row]!.length, col, 'glass extends through the scroll rail to the main pane edge');
+    // Beside the sheet lies the page with its light, which looks nothing like glass.
+    const grounds = output.backgroundColors[row]!, apart = (a: number, b: number) => [1, 3, 5].reduce((sum, at) => sum + Math.abs(Number.parseInt(grounds[a]!.slice(at, at + 2), 16) - Number.parseInt(grounds[b]!.slice(at, at + 2), 16)), 0);
+    assert.ok(apart(col - 1, col) > 3 * apart(col, col + 1) + 6, 'glass extends through the scroll rail to the main pane edge');
     let answered = false;
     void ticket.result.then(() => {answered = true;});
     const key = async (value: string) => {await act(async () => {input.write(value);}); await instance!.waitUntilRenderFlush();};

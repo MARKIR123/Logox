@@ -10,7 +10,7 @@ import type {CommandSurfaces} from '../commands/surfaces.js';
 import {RenameSession} from './panels/rename-session.js';
 import {Picker} from './panels/picker.js';
 import {presentSessionOpening, presentWorkspaceBrowser, SessionPicker} from './panels/session-picker.js';
-import {dockShell, startShell} from './input/dock-shell.js';
+import {dockShell, lightShell, startShell} from './input/dock-shell.js';
 import {dockBudget, placeComposer} from './input/dock.js';
 import type {LoginFlow} from '../providers/login.js';
 import type {StageStatus} from '../runtime/stage-status.js';
@@ -567,9 +567,11 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
   const {inputY, jumpY: jumpRowY, echoesY, perchY, caret, atExpandButton} = placeComposer(composerLayout, composerY, inputView.start);
   const theaterEnabled = Boolean(plane) && !demoScene;
   const {theater: theaterSetting, theaterGraphics, theaterSize, theaterShadow} = uiSettings();
-  const facts = useMemo(() => theaterEnabled && theaterSetting !== 'off'
+  const makeLight = lightShell();
+  const doing = useMemo(() => theaterEnabled && (theaterSetting !== 'off' || makeLight)
     ? stageFacts(snapshot, sessionId, events, roles) : noStageFacts,
-  [snapshot, structureRev, sessionId, events, roles, theaterEnabled, theaterSetting]);
+  [snapshot, structureRev, sessionId, events, roles, theaterEnabled, theaterSetting, makeLight]);
+  const facts = theaterSetting === 'off' ? noStageFacts : doing;
   const docked = inlineHeight ? menuY : pendingHeight ? trayY : undefined;
   const theater = useTheater({sessionId, modeState: theaterMode, facts, enabled: theaterEnabled, covered: Boolean(surface || loginState || (questionHeight && !panelLayout) || composerExpanded || planOverlay), hovered: hoveredStageActor,
     cols: paneWidth, screenRows, timelineHeight: readingHeight, composerBorder: panelLayout ? panelLayout.pane.y - 1 : perchY,
@@ -666,6 +668,12 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
   useEffect(() => {
     if (!splashActive) updateSplashPointer(null);
   }, [splashActive, updateSplashPointer]);
+  const lamps = useRef<ReturnType<NonNullable<typeof makeLight>>>(undefined);
+  // The light reaches the edge of the screen, or the sheet of a docked sidebar behind its margin.
+  const lightWidth = planSidebar.docked ? paneWidth + 1 : width + 1, lightFoot = composerY + composerLayout.before + composerLayout.inputHeight + composerLayout.after;
+  const light = useMemo(() => makeLight && theaterEnabled && !timelineWelcome ? (lamps.current ??= makeLight()).over({facts: doing, owner: currentView, width: lightWidth,
+    span: width + 1, foot: lightFoot, edge: composerLayout.before ? composerY : undefined}) : undefined,
+    [makeLight, theaterEnabled, timelineWelcome, doing, currentView, lightWidth, width, lightFoot, composerLayout.before, composerY, themeVersion]);
   const start = startShell(), [startPick, setStartPick] = useState<string>(), startPickRef = useRef<string>(undefined);
   // The ref is the choice, the state only paints it: an arrow and Enter can arrive together, before the next frame.
   const chooseStart = useCallback((id: string | undefined) => {startPickRef.current = id; setStartPick(id);}, []);
@@ -927,7 +935,7 @@ export function App({projectRoot, store, savedView, messageRewind, backgroundBus
     [trayRows, tray, pendingShown, trayY, trayHead, width, windowColor, inboxFlash, themeVersion]);
   const {presentReading, pushStreamRows, copySelection, readingRows, scroll} = useReading({updateJump: jump.update, focused: region === 'timeline', plane, messageRows, timelineHeight, anchors, currentView, composerExpanded: composerExpanded || echoesOpen, glassCover: composerExpanded && !!editorShell().glass, screenRows: rows, surface,
     welcome: timelineWelcome, width: timelineWidth, layout, contentSelection, hoveredFoldIdRef, view, decorateView: messagesUI.decorateView, baselines, selection, setAnchor, side: sidebarPanel?.side,
-    band: theater.band, perch: theater.perch, pane: sidebarPanel?.pane ?? panelLayout?.pane ?? floating.pane, jumpPane, tray: trayPane, startSurface, bleed: width + 1 - timelineWidth, welcomeRows, planOverlay: planOverlay && !sidebarPanel?.pane, scrollerWidth: scrollerReserve, scrollerHeight, scrollerHoverRef, scrollerIndex, windowColor});
+    band: theater.band, perch: theater.perch, pane: sidebarPanel?.pane ?? panelLayout?.pane ?? floating.pane, jumpPane, tray: trayPane, startSurface, light, bleed: width + 1 - timelineWidth, welcomeRows, planOverlay: planOverlay && !sidebarPanel?.pane, scrollerWidth: scrollerReserve, scrollerHeight, scrollerHoverRef, scrollerIndex, windowColor});
   presentReadingRef.current = presentReading;
 
   const studio = useStudio({owner: currentView, session: sessionId, open: openStudioUrl, flash,

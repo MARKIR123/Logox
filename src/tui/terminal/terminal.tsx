@@ -65,7 +65,7 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
   }, options.onHistoryFrame, text => {plane.observeWrite(terminal.write(text));}, flushInput, terminal);
   let resized = false;
   let glass: PageGlass | undefined;
-  const owned = (y: number): boolean => plane.owns(y), beneath = (end: number) => plane.beneath(end);
+  const owned = (y: number): boolean => plane.owns(y), beneath = (end: number) => plane.beneath(end), glow = (y: number) => plane.glow(y);
   /** The sea behind a page moves while somebody can see it: motion on, terminal in front. It never waits in line, a busy terminal just skips a picture. */
   let water: ReturnType<typeof setTimeout> | undefined;
   const seen = () => !cleaned && !!glass?.afloat && options.motion?.() !== false && terminalFocus() !== false;
@@ -102,7 +102,7 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
     }
     paintPlane(text: string): boolean {
       // The conversation moved without Ink: the glass over its rows moves in the same frame.
-      const moved = glass?.moved(this.columns, this.rows, owned, beneath);
+      const moved = glass?.moved(this.columns, this.rows, owned, beneath, glow);
       if (moved && text.endsWith('\x1b[?2026l')) text = text.slice(0, -'\x1b[?2026l'.length) + '\x1b7' + moved + '\x1b8\x1b[?2026l';
       if (this.restoreCell) {
         if (!plane.animatingDock || !plane.idleComposer) text += this.releaseCaret();
@@ -214,8 +214,8 @@ export function renderTerminal(node: ReactNode, options: TerminalOptions = {}): 
         const ground = !options.handoff?.outgoing() && pageGround()().backgroundColor;
         if (!ground || inkText.includes('\x1b[?1049l')) glass = undefined;
         else if (!glass && drawsGlass(inkText)) glass = new PageGlass();
-        const whole = glass?.instead(inkText, this.columns, this.rows, owned, beneath);
-        const page = whole === undefined ? glass?.after(inkText, this.columns, this.rows, owned, beneath) ?? '' : '';
+        const whole = glass?.instead(inkText, this.columns, this.rows, owned, beneath, glow);
+        const page = whole === undefined ? glass?.after(inkText, this.columns, this.rows, owned, beneath, glow) ?? '' : '';
         if (whole !== undefined) inkText = whole;
         if (!glass?.active) glass = undefined;
         flow();

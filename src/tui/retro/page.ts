@@ -9,6 +9,7 @@ import {hexLuminance} from '../appearance/lighting.js';
 import {glassAt, type Veil} from '../appearance/page-ground.js';
 import {palette} from '../appearance/theme.js';
 import {InkShadow} from '../terminal/ink-shadow.js';
+import {lightened} from '../terminal/plane-light.js';
 import {displayWidth, segmenter} from '../terminal/text.js';
 import type {SideSegment} from '../terminal/terminal-plane.js';
 import {glaze, gridOf, type Cell, type Grid} from './glaze.js';
@@ -126,7 +127,20 @@ function changes(y: number, before: Drawn, after: Drawn): string {
   return out;
 }
 
+/** Light behind the glass of a row: the page's colours as numbers, upper halves of all columns, then the lower ones. */
+type Glow = (y: number) => Uint32Array | undefined;
+interface Shone {readonly from: readonly [readonly string[], readonly string[]]; readonly light: Uint32Array; readonly theme: number; readonly to: readonly [readonly string[], readonly string[]]}
+
 export class PageGlass {
+  private shone = new Map<number, Shone>();
+  /** The two halves of a row of the pane with the light behind them. It is soft already, so it is laid on and not blurred again, and the same light gives the same rows. */
+  private shine(y: number, top: readonly string[], bottom: readonly string[], light: Uint32Array): Shone['to'] {
+    const known = this.shone.get(y);
+    if (known && known.from[0] === top && known.from[1] === bottom && known.light === light && known.theme === themeRevision()) return known.to;
+    const half = light.length / 2, page = Number.parseInt(palette.bg.slice(1), 16);
+    const lay = (row: readonly string[], from: number) => row.map((color, x) => x < half ? lightened(color, light[from + x]!, page) : color), to = [lay(top, 0), lay(bottom, half)] as const;
+    this.shone.set(y, {from: [top, bottom], light, theme: themeRevision(), to}); return to;
+  }
   private shadow = new InkShadow();
   private shown = new Map<number, Drawn>();
   private rowSigs = new Map<number, string>();
@@ -146,10 +160,10 @@ export class PageGlass {
    * `text` is one finished Ink frame. Returns what the terminal gets after it, nothing when no row is glass. Rows the terminal plane paints itself are `owned` and
    * left alone; `beneath` gives what lies behind the rows down to a given one, while a conversation is on screen.
    */
-  after(text: string, width: number, height: number, owned?: (y: number) => boolean, beneath?: (end: number) => Backdrop | undefined): string {
+  after(text: string, width: number, height: number, owned?: (y: number) => boolean, beneath?: (end: number) => Backdrop | undefined, glow?: Glow): string {
     if (!this.read(text, width, height)) return '';
     this.plain.clear();
-    return this.settle(this.paint(width, height, true, owned, beneath));
+    return this.settle(this.paint(width, height, true, owned, beneath, glow));
   }
 
   /**
@@ -157,14 +171,14 @@ export class PageGlass {
    * whole window for a pointer that moved; sent as it is, with the glass painted over it, every such frame would show a bare page first.
    * Undefined when the frame holds something the shadow cannot follow. Then send Ink's text and let `after` paint over it.
    */
-  instead(text: string, width: number, height: number, owned?: (y: number) => boolean, beneath?: (end: number) => Backdrop | undefined): string | undefined {
+  instead(text: string, width: number, height: number, owned?: (y: number) => boolean, beneath?: (end: number) => Backdrop | undefined, glow?: Glow): string | undefined {
     if (/\x1b\[\?(?:1049|47)[hl]/.test(text) || text.replace(ASIDE, '').replace(FOLLOWED, '').includes('\x1b')) return undefined;
     const cleared = /\x1b\[(\d*)(?:;1?)?H\x1b\[[02]?J/.exec(text), from = cleared ? Math.min(this.knownFrom, (Number(cleared[1]) || 1) - 1) : this.knownFrom;
     if (from >= height || this.sizeKey && this.sizeKey !== `${width}x${height}`) return undefined;
     const before = this.shown;
     if (!this.read(text, width, height)) return undefined;
     this.knownFrom = from;
-    let out = this.paint(width, height, false, owned, beneath, true);
+    let out = this.paint(width, height, false, owned, beneath, glow, true);
     const canvas = `\x1b[${rgb(palette.fg, false)};${rgb(palette.bg, true)}m`;
     for (let y = 0; y < height; y++) {
       if (this.shown.has(y)) {this.plain.delete(y); continue;}
@@ -191,8 +205,8 @@ export class PageGlass {
     return true;
   }
   /** What moved behind the glass since the last frame, while Ink drew nothing. */
-  moved(width: number, height: number, owned?: (y: number) => boolean, beneath?: (end: number) => Backdrop | undefined): string {
-    return this.sheet && this.theme === themeRevision() && this.sizeKey === `${width}x${height}` ? this.settle(this.paint(width, height, false, owned, beneath)) : '';
+  moved(width: number, height: number, owned?: (y: number) => boolean, beneath?: (end: number) => Backdrop | undefined, glow?: Glow): string {
+    return this.sheet && this.theme === themeRevision() && this.sizeKey === `${width}x${height}` ? this.settle(this.paint(width, height, false, owned, beneath, glow)) : '';
   }
 
   /** The page is on screen and nothing but the sea lies behind it. */
@@ -242,7 +256,7 @@ export class PageGlass {
     return this.settle(out);
   }
 
-  private paint(width: number, height: number, ink: boolean, owned?: (y: number) => boolean, beneath?: (end: number) => Backdrop | undefined, whole = false): string {
+  private paint(width: number, height: number, ink: boolean, owned?: (y: number) => boolean, beneath?: (end: number) => Backdrop | undefined, glow?: Glow, whole = false): string {
     const before = this.shown, prevSigs = this.rowSigs; this.shown = new Map(); this.rowSigs = new Map();
     let out = '';
     if (this.sheet) {
@@ -255,7 +269,9 @@ export class PageGlass {
         if (owned?.(y)) continue;
         const gRow = rows[index]!, veil = veils[index], share = veil?.top === undefined ? veil?.share ?? 0 : veil.top + (veil.share - veil.top) * (rows.length > 1 ? (index / (rows.length - 1)) ** 2 : 1), sig = (veil && share ? veil.color + share : '') + glazedRowSig(gRow);
         this.rowSigs.set(y, sig);
-        const prevRow = before.get(y), upper = pane[(y - top) * 2]!, lower = pane[(y - top) * 2 + 1]!;
+        const light = glow?.(y), prevRow = before.get(y);
+        let upper = pane[(y - top) * 2]!, lower = pane[(y - top) * 2 + 1]!;
+        if (light) [upper, lower] = this.shine(y, upper, lower, light);
         let row: Drawn;
         if (prevRow !== undefined && prevRow.top === upper && prevRow.bottom === lower && prevSigs.get(y) === sig) {
           row = prevRow;
