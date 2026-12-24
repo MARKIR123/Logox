@@ -40,7 +40,7 @@ export function tileColor(owner: string | null | undefined, windowColor: string,
   return color;
 }
 
-export function cabinetTile({title, description, owner, first, selected, hovered, windowColor, width, height}: GridTile): Seg[][] {
+export function cabinetTile({title, description, owner, first, note = '', fresh, selected, hovered, windowColor, width, height}: GridTile): Seg[][] {
   const level = selected ? 1 : hovered ? 0.4 : 0, bg = tileColor(owner, windowColor, level), pad = width < 10 ? 0 : 1;
   // Names are for finding, the rest is for reading: only the chosen tile speaks up.
   const quiet = selected ? palette.fg : mixHex(palette.fg, bg, 0.7);
@@ -54,5 +54,7 @@ export function cabinetTile({title, description, owner, first, selected, hovered
   const label = first && owner !== undefined ? owner ? ownerHeader(owner) : 'Everyone' : '';
   const count = Math.max(1, height - 3), lines = wrapCells(safeText(description).replace(/\s+/g, ' ').trim(), room, {trim: true});
   const words = Array.from({length: count}, (_, i) => i === count - 1 && lines.length > count ? clipLine(lines[i]!, room - 1).trimEnd() + '…' : lines[i] ?? '');
-  return [...(height > 3 ? [row(label, owner ? ownerColor(owner) : palette.muted)] : []), name, ...words.map(text => row(text, quiet)), foot];
+  const top = row(label, owner ? ownerColor(owner) : palette.muted), last = top.at(-1)!, spare = displayWidth(last.text) - displayWidth(note) - pad - 1;
+  if (note && spare > 0) top.splice(-1, 1, {...last, text: ' '.repeat(spare)}, {text: note, color: fresh ? palette.strong : quiet, bold: !!fresh, bg}, {...last, text: ' '.repeat(pad + 1)});
+  return [...(height > 3 ? [top] : []), name, ...words.map(text => row(text, quiet)), foot];
 }

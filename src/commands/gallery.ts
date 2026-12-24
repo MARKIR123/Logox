@@ -17,7 +17,7 @@ export const componentStates = [
   {name: 'Question', states: ['One answer', 'Several', 'Review']},
   {name: 'Approval', states: ['Choosing', 'Waiting', 'Deny note']},
   {name: 'Start', states: ['Fresh', 'Returning']},
-  {name: 'Page', states: ['Glass']},
+  {name: 'Page', states: ['Glass', 'Note']},
   {name: 'Scroller', states: ['Resting', 'Pointed at', 'Many rounds']},
 ] as const;
 export const motionStates = [

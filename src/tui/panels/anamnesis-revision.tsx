@@ -49,7 +49,8 @@ export function RevisionPreview({target, width, height, y, onRevision, onRestore
       if (revision.diff) {
         add(' ');
         add(`${revision.previous ?? 'Previous'} → ${revision.latest ?? 'Recorded version'}`, accent, true);
-        for (const raw of revision.diff.split(/\r?\n/)) {
+        // The page already says which file this is: start at the first change.
+        for (const raw of revision.diff.slice(Math.max(0, revision.diff.search(/^@@ /m))).split(/\r?\n/)) {
           add(raw, /^(?:@@|--- |\+\+\+ )/.test(raw) ? palette.strong : raw.startsWith('+') ? palette.success : raw.startsWith('-') ? palette.error : palette.fg);
         }
       } else if (revision.latest) add('Recorded version · ' + revision.latest);

@@ -17,9 +17,14 @@ import {tabRow, tabRowLights} from '../components/tab-row.js';
 import {CARD_HEIGHT, groupSection, roundedCard, type GroupCardRow} from './card-frame.js';
 import type {Seg} from './settings-layout.js';
 import {selectionLook} from '../appearance/selection.js';
+import {familyPart} from '../appearance/family.js';
+import {isNew, orderMemories, orderSkills, recollectionControls, recollectionMemories, recollectionNote, recollectionOverview, recollectionSkills, type RecollectionBody} from '../retro/recollection.js';
+import type {GridDirection} from './workbench-grid.js';
 
 export const EMPTY_MEMORY_TEXT = 'No records yet. Anamnesis saves them when a prompt cache is about to expire, and you can ask any actor to remember something.';
 export const EMPTY_SKILLS_TEXT = 'No learned skills yet. Anamnesis writes them during cache harvests; hand-written skills live in /skills.';
+/** Retro Modern lays out the body itself and puts what belongs together side by side (`retro/recollection.ts`); indices always follow the shown order. */
+const ownBody = familyPart(false, true);
 export const ANAMNESIS_TABS: readonly AnamnesisTabId[] = ['overview', 'memory', 'skills', 'controls'];
 
 export interface AnamnesisOpenItem {
@@ -48,13 +53,15 @@ export interface AnamnesisViewState {
 export type OverviewTarget =
   | {readonly kind: 'memory'; readonly filter: AnamnesisMemoryFilter}
   | {readonly kind: 'skills'; readonly filter: AnamnesisSkillFilter}
-  | {readonly kind: 'skill-item'; readonly id: string};
+  | {readonly kind: 'skill-item'; readonly id: string}
+  | {readonly kind: 'memory-item'; readonly id: string};
 
 export type AnamnesisCommand =
   | {readonly kind: 'focus'; readonly tabs: boolean} | {readonly kind: 'adjacent'; readonly delta: -1 | 1}
   | {readonly kind: 'tab'; readonly tab: AnamnesisTabId}
   | {readonly kind: 'tabStep'; readonly delta: -1 | 1}
   | {readonly kind: 'move'; readonly delta: number}
+  | {readonly kind: 'select'; readonly index: number}
   | {readonly kind: 'scroll'; readonly delta: number}
   | {readonly kind: 'edge'; readonly end: boolean}
   | {readonly kind: 'open'; readonly index: number}
@@ -89,6 +96,8 @@ export interface AnamnesisLayout {
   readonly detailMaxScroll: number;
   readonly overviewTargets: readonly OverviewTarget[];
   readonly overviewMaxScroll: number;
+  /** Where an arrow key leads on a page of tiles; without it the page is a list. */
+  readonly step?: ((direction: GridDirection) => number) | undefined;
 }
 
 export function initialAnamnesisState(data: AnamnesisData): AnamnesisViewState {
@@ -105,13 +114,13 @@ export function initialAnamnesisState(data: AnamnesisData): AnamnesisViewState {
   }
   if (data.initialOpen) {
     if (tab === 'memory') {
-      const at = data.memories.findIndex(item => item.id === data.initialOpen || item.name === data.initialOpen);
-      if (at >= 0) {memoryIndex = at; open = {kind: 'memory', id: data.memories[at]!.id, scroll: 0};}
+      const at = visibleMemories(data, memoryFilter).findIndex(item => item.id === data.initialOpen || item.name === data.initialOpen);
+      if (at >= 0) {memoryIndex = at; open = {kind: 'memory', id: visibleMemories(data, memoryFilter)[at]!.id, scroll: 0};}
       else if (!status) status = data.initialOpen + ' no longer exists.';
     } else if (tab === 'skills') {
       const target = data.initialOpen.toLowerCase();
-      const at = data.skills.findIndex(item => item.id === target || item.name === target);
-      if (at >= 0) {skillIndex = at; open = {kind: 'skill', id: data.skills[at]!.id, scroll: 0};}
+      const at = visibleSkills(data, skillFilter).findIndex(item => item.id === target || item.name === target);
+      if (at >= 0) {skillIndex = at; open = {kind: 'skill', id: visibleSkills(data, skillFilter)[at]!.id, scroll: 0};}
       else if (!status) status = data.initialOpen + ' no longer exists.';
     }
   }
@@ -141,31 +150,34 @@ export function skillCardMeta(item: AnamnesisSkillItem): string {
 }
 
 export function visibleMemories(data: AnamnesisData, filter: AnamnesisMemoryFilter): readonly AnamnesisMemoryItem[] {
-  if (filter === 'unread') return data.memories.filter(item => item.unread);
+  const memories = ownBody() ? orderMemories(data.memories) : data.memories;
+  if (filter === 'unread') return memories.filter(item => item.unread);
   if (typeof filter === 'object') {
     const allowed = new Set(filter.items);
-    return data.memories.filter(item => allowed.has(item.id) || allowed.has(item.name));
+    return memories.filter(item => allowed.has(item.id) || allowed.has(item.name));
   }
-  return data.memories;
+  return memories;
 }
 
 export function visibleSkills(data: AnamnesisData, filter: AnamnesisSkillFilter): readonly AnamnesisSkillItem[] {
-  if (filter === 'unread') return data.skills.filter(item => item.unread);
-  if (filter === 'unused') return data.skills.filter(item => item.uses === 0);
+  const skills = ownBody() ? orderSkills(data.skills) : data.skills;
+  if (filter === 'unread') return skills.filter(item => item.unread);
+  if (filter === 'unused') return skills.filter(item => item.uses === 0);
   if (typeof filter === 'object') {
     const allowed = new Set(filter.items.map(item => item.toLowerCase()));
-    return data.skills.filter(item => allowed.has(item.id) || allowed.has(item.name.toLowerCase()));
+    return skills.filter(item => allowed.has(item.id) || allowed.has(item.name.toLowerCase()));
   }
-  return data.skills;
+  return skills;
 }
 
 function tabLabel(id: AnamnesisTabId, data: AnamnesisData): string {
   if (id === 'overview') return 'Overview';
   if (id === 'controls') return 'Controls';
-  const list = id === 'memory' ? data.memories : data.skills;
+  const list: readonly (AnamnesisMemoryItem | AnamnesisSkillItem)[] = id === 'memory' ? data.memories : data.skills;
   const unread = list.filter(item => item.unread).length;
   const base = id === 'memory' ? 'Memory' : 'Skills';
   if (!list.length) return base;
+  if (ownBody()) {const fresh = list.filter(isNew).length; return `${base} ${list.length}${fresh ? ` · ${fresh} new` : ''}`;}
   return unread ? `${base} (${list.length} · ${unread} new)` : `${base} (${list.length})`;
 }
 
@@ -358,6 +370,7 @@ function detailRows(data: AnamnesisData, open: AnamnesisOpenItem, columns: numbe
 export function anamnesisLayout(input: {
   data: AnamnesisData; state: AnamnesisViewState; width: number; height: number; y: number;
   pointer: Pointer | null; hoverColor: string; error?: string; notice?: string;
+  /** The pointer has not moved since the last key or wheel step, so the choice speaks and not the row that happens to lie under it. */ resting?: boolean;
 }): AnamnesisLayout {
   const {data, width, height, y, pointer, hoverColor, error = '', notice = ''} = input;
   const padding = panePadding(width), columns = Math.max(1, width - 2 * padding), frame = panelRows(height);
@@ -371,8 +384,12 @@ export function anamnesisLayout(input: {
   const shownSkills = visibleSkills(data, skillFilter);
 
   const overview = data.overview ?? fallbackOverview(data);
-  const overviewCards = buildOverviewCards(overview);
-  const overviewTargets: OverviewTarget[] = overviewCards.flatMap(card => card.entries.flatMap(entry => entry.target ? [entry.target] : []));
+  const own = ownBody();
+  const overviewCards = own ? [] : buildOverviewCards(overview);
+  // The body below replaces the empty frame; here it only tells what can be chosen.
+  const ownOverview = (selectedTarget: number, area = {height: Math.max(1, frame.bodyHeight - 2), scroll: 0, pointer: null as Pointer | null}) =>
+    recollectionOverview({overview, memories: visibleMemories(data, 'all'), skills: visibleSkills(data, 'all'), empty: EMPTY_MEMORY_TEXT}, {...area, columns, selected: selectedTarget, windowColor: hoverColor});
+  const overviewTargets: readonly OverviewTarget[] = own ? ownOverview(-1).targets : overviewCards.flatMap(card => card.entries.flatMap(entry => entry.target ? [entry.target] : []));
 
   const countFor = (t: AnamnesisTabId): number =>
     t === 'overview' ? overviewTargets.length
@@ -423,7 +440,7 @@ export function anamnesisLayout(input: {
     hits.push({region: backRegion, command: {kind: 'back'}});
     tabsSegs.push({text: backLabel, color: backHover ? hoverColor : palette.muted, ...(backHover ? {bold: true} : {})});
     const detail = detailRows(data, open, columns, hoverColor);
-    const crumb = ' · ' + (detail?.title ?? open.id);
+    const crumb = ' · ' + (ownBody() ? open.kind === 'memory' ? 'Memory' : 'Skills' : detail?.title ?? open.id);
     tabsSegs.push({text: clipLine(crumb, Math.max(1, columns - stringWidth(backLabel))), color: hoverColor, bold: true});
     tabRuleSegs = [padSeg(), {text: '─'.repeat(columns), color: palette.line}];
   } else {
@@ -482,6 +499,7 @@ export function anamnesisLayout(input: {
       {text: clearLabel, color: hoverColor, bold: true},
     ]);
     reserved += 1;
+    if (ownBody()) {rows.push([]); reserved += 1;}
   }
 
   const listTop = contentTop + reserved;
@@ -489,8 +507,23 @@ export function anamnesisLayout(input: {
   const nextScroll: Record<AnamnesisTabId, number> = {...input.state.scroll};
   let detailMaxScroll = 0;
   let overviewMaxScroll = 0;
+  let step: AnamnesisLayout['step'];
+  let bodyRows = listHeight;
 
-  if (open) {
+  const items = tab === 'memory' ? shownMemories.length : tab === 'skills' ? shownSkills.length : 1;
+  if (own && (open || items)) {
+    const near = pointer && !confirm ? {x: pointer.x - padding, y: pointer.y - listTop} : null;
+    // A line of air above the key hints.
+    const area = {columns, height: listHeight > 8 ? listHeight - 1 : listHeight, pointer: near, windowColor: hoverColor, selected: tabsFocused ? -1 : selected[tab], scroll: open ? open.scroll : input.state.scroll[tab] ?? 0};
+    const memory = open?.kind === 'memory' ? data.memories.find(item => item.id === open!.id) : undefined, skill = open?.kind === 'skill' ? data.skills.find(item => item.id === open!.id) : undefined;
+    const body: RecollectionBody = memory ? recollectionNote({kind: 'memory', item: memory}, area) : skill ? recollectionNote({kind: 'skill', item: skill}, area)
+      : tab === 'overview' ? ownOverview(area.selected, area) : tab === 'memory' ? recollectionMemories(shownMemories, input.resting ? {...area, pointer: null} : area)
+        : tab === 'skills' ? recollectionSkills(shownSkills, area) : recollectionControls(data.controls, area);
+    for (const line of body.rows) rows.push([padSeg(), ...line]);
+    if (!confirm) for (const hit of body.hits) hits.push({region: {y: listTop + hit.y, x0: padding + hit.x0, x1: padding + hit.x1}, command: hit.command});
+    if (open) {open = {...open, scroll: body.scroll}; detailMaxScroll = body.maxScroll ?? 0; bodyRows = body.page ?? listHeight;}
+    else {nextScroll[tab] = body.scroll; step = body.step; if (tab === 'overview') overviewMaxScroll = body.maxScroll ?? 0;}
+  } else if (open) {
     const detail = detailRows(data, open, columns, hoverColor)!;
     detailMaxScroll = Math.max(0, detail.rows.length - listHeight);
     const clamped = Math.max(0, Math.min(detailMaxScroll, open.scroll));
@@ -566,7 +599,7 @@ export function anamnesisLayout(input: {
       }
     });
   } else if (tab === 'memory' || tab === 'skills') {
-    const items = tab === 'memory'
+    const cards = tab === 'memory'
       ? shownMemories.map(item => ({
         title: item.id,
         description: item.description || firstNonEmptyLine(item.content),
@@ -580,16 +613,16 @@ export function anamnesisLayout(input: {
         unread: item.unread,
       }));
 
-    if (!items.length) {
+    if (!cards.length) {
       const empty = activeFilterLabel
         ? 'No matching items in this filter. Press Esc or click Clear filter to show all.'
         : tab === 'memory' ? EMPTY_MEMORY_TEXT : EMPTY_SKILLS_TEXT;
       for (const line of wrapCells(empty, columns).slice(0, listHeight)) {
-        rows.push([padSeg(), {text: line, color: palette.muted, italic: true}]);
+        rows.push([padSeg(), {text: line, color: palette.muted, ...(own ? {} : {italic: true})}]);
       }
       nextScroll[tab] = 0;
     } else {
-      const totalRows = items.length * CARD_HEIGHT;
+      const totalRows = cards.length * CARD_HEIGHT;
       const maxScroll = Math.max(0, totalRows - listHeight);
       const selIndex = selected[tab];
       const selTop = selIndex * CARD_HEIGHT, selBottom = selTop + CARD_HEIGHT;
@@ -603,19 +636,19 @@ export function anamnesisLayout(input: {
       if (!confirm && pointer && pointer.x >= padding && pointer.x < padding + columns && pointer.y >= listTop && pointer.y < listTop + listHeight) {
         const virtualRow = scroll + (pointer.y - listTop);
         const idx = Math.floor(virtualRow / CARD_HEIGHT);
-        if (idx >= 0 && idx < items.length) hoveredIndex = idx;
+        if (idx >= 0 && idx < cards.length) hoveredIndex = idx;
       }
 
       const startCard = Math.floor(scroll / CARD_HEIGHT);
-      const endCard = Math.min(items.length, Math.ceil((scroll + listHeight) / CARD_HEIGHT));
+      const endCard = Math.min(cards.length, Math.ceil((scroll + listHeight) / CARD_HEIGHT));
       const renderedRows: {readonly segs: Seg[]; readonly cardIndex: number}[] = [];
       for (let i = startCard; i < endCard; i++) {
         const card = roundedCard({
           width: columns,
-          title: items[i]!.title,
-          description: items[i]!.description,
-          meta: items[i]!.meta,
-          unread: items[i]!.unread,
+          title: cards[i]!.title,
+          description: cards[i]!.description,
+          meta: cards[i]!.meta,
+          unread: cards[i]!.unread,
           selected: !tabsFocused && i === selIndex,
           hovered: i === hoveredIndex,
           unreadColor: palette.anamnesis,
@@ -730,10 +763,11 @@ export function anamnesisLayout(input: {
     hits,
     footer: {text: footerText, actions: error || notice || status ? [] : footerActions},
     state: {tab, tabsFocused, selected, scroll: nextScroll, memoryFilter, skillFilter, ...(open ? {open} : {}), ...(confirm ? {confirm} : {}), ...(status ? {status} : {})},
-    bodyRows: listHeight,
+    bodyRows,
     detailMaxScroll,
     overviewTargets,
     overviewMaxScroll,
+    ...(step ? {step} : {}),
   };
 }
 
@@ -770,8 +804,16 @@ export function stepAnamnesis(
     if (target.kind === 'skills') {
       return {state: {...rest, tab: 'skills', skillFilter: target.filter, selected: {...current.selected, skills: 0}, scroll: {...current.scroll, skills: 0}}};
     }
-    const idx = Math.max(0, data.skills.findIndex(item => item.id === target.id));
-    const found = data.skills[idx];
+    if (target.kind === 'memory-item') {
+      const all = visibleMemories(data, 'all'), at = all.findIndex(item => item.id === target.id), memory = all[at];
+      if (!memory) return {state: {...rest, tab: 'memory', memoryFilter: 'all'}};
+      return {
+        state: {...rest, tab: 'memory', memoryFilter: 'all', selected: {...current.selected, memory: at}, open: {kind: 'memory', id: memory.id, scroll: 0}},
+        effect: {kind: 'markRead', itemKind: 'memory', id: memory.id},
+      };
+    }
+    const all = visibleSkills(data, 'all'), idx = Math.max(0, all.findIndex(item => item.id === target.id));
+    const found = all[idx];
     if (!found) return {state: {...rest, tab: 'skills', skillFilter: 'all'}};
     return {
       state: {...rest, tab: 'skills', skillFilter: 'all', selected: {...current.selected, skills: idx}, open: {kind: 'skill', id: found.id, scroll: 0}},
@@ -853,7 +895,9 @@ export function stepAnamnesis(
       const next = Math.max(0, Math.min(total - 1, current.selected[current.tab] + command.delta));
       return {state: {...current, selected: {...current.selected, [current.tab]: next}}};
     }
+    case 'select': return {state: {...current, selected: {...current.selected, [current.tab]: command.index}}};
     case 'scroll': {
+      if (!current.open && plan.step) return {state: {...current, selected: {...current.selected, [current.tab]: plan.step(command.delta > 0 ? 'down' : 'up')}}};
       if (current.open) {
         const scroll = Math.max(0, Math.min(plan.detailMaxScroll, current.open.scroll + command.delta));
         return {state: {...current, open: {...current.open, scroll}}};

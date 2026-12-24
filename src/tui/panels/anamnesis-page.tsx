@@ -29,7 +29,8 @@ export function AnamnesisPage({data, width, height, y = 0, motion = true, error 
   const dataRef = useRef(data); dataRef.current = data;
   const [, rerender] = useState(0);
   const pointer = usePointer(), hoverColor = useAccent();
-  const plan = anamnesisLayout({data, state: view.current, width, height, y, pointer, hoverColor, error, notice});
+  const left = useRef<typeof pointer>(null), resting = !!pointer && left.current?.x === pointer.x && left.current.y === pointer.y;
+  const plan = anamnesisLayout({data, state: view.current, width, height, y, pointer, hoverColor, error, notice, resting});
   view.current = plan.state;
   const latest = useRef(plan); latest.current = plan;
 
@@ -44,6 +45,7 @@ export function AnamnesisPage({data, width, height, y = 0, motion = true, error 
     else onControl(effect.id);
   };
   const run = (command: AnamnesisCommand) => {
+    left.current = pointer;
     const result = stepAnamnesis(view.current, command, latest.current, dataRef.current);
     view.current = result.state;
     rerender(count => count + 1);
@@ -62,11 +64,17 @@ export function AnamnesisPage({data, width, height, y = 0, motion = true, error 
     if (key.tab && !state.open) {run({kind: 'tabStep', delta: key.shift ? -1 : 1}); return;}
     const upArrow = key.upArrow || input === 'w', downArrow = key.downArrow || input === 's';
     const leftArrow = key.leftArrow || input === 'a', rightArrow = key.rightArrow || input === 'd';
-    const atTop = state.selected[state.tab] === 0 && (state.tab !== 'overview' || latest.current.overviewTargets.length > 0 || state.scroll.overview === 0);
+    const tiles = state.open ? undefined : latest.current.step;
+    const atTop = (tiles ? tiles('up') === state.selected[state.tab] : state.selected[state.tab] === 0) && (state.tab !== 'overview' || latest.current.overviewTargets.length > 0 || state.scroll.overview === 0);
     const nav = state.open ? undefined : tabNavigation({upArrow, downArrow, leftArrow, rightArrow, return: key.return || input === ' '}, !!state.tabsFocused, atTop);
     if (nav === 'tabs' || nav === 'body') {run({kind: 'focus', tabs: nav === 'tabs'}); return;}
     if (nav === 'prev' || nav === 'next') {run({kind: 'adjacent', delta: nav === 'prev' ? -1 : 1}); return;}
-    if (state.tabsFocused || leftArrow || rightArrow) return;
+    if (state.tabsFocused) return;
+    if (tiles) {
+      const way = upArrow ? 'up' : downArrow ? 'down' : leftArrow ? 'left' : rightArrow ? 'right' : key.pageUp ? 'pageUp' : key.pageDown ? 'pageDown' : key.home ? 'home' : key.end ? 'end' : undefined;
+      if (way) {run({kind: 'select', index: tiles(way)}); return;}
+    }
+    if (leftArrow || rightArrow) return;
     if (upArrow || downArrow) {run({kind: 'move', delta: upArrow ? -1 : 1}); return;}
     if (key.pageUp || key.pageDown) {
       const step = view.current.open ? latest.current.bodyRows : Math.max(1, Math.floor(latest.current.bodyRows / 5));

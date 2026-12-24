@@ -9,7 +9,7 @@ import type {Seg} from './settings-layout.js';
 interface GridInput {
   kind: 'skills' | 'tools';
   /** `owner`: whose it is, `null` for everyone's; left out where one window owns the whole grid. */
-  items: readonly {title: string; description: string; owner?: string | null | undefined}[];
+  items: readonly {title: string; description: string; owner?: string | null | undefined; note?: string | undefined; fresh?: boolean | undefined}[];
   width: number;
   height: number;
   selected: number;
@@ -24,6 +24,7 @@ export type GridDirection = 'left' | 'right' | 'up' | 'down' | 'pageUp' | 'pageD
 /** One card for a family to draw; `first`: the first one in view of its owner. */
 export interface GridTile {
   readonly title: string; readonly description: string; readonly owner?: string | null | undefined; readonly first: boolean;
+  /** A word at the right of the top row; `fresh`: it says that the card is new. */ readonly note?: string | undefined; readonly fresh?: boolean | undefined;
   readonly selected: boolean; readonly hovered: boolean; readonly windowColor: string; readonly width: number; readonly height: number;
 }
 /** Framed cards stand apart; tiles bring their own gap below, fill the width, and one that is cut off below shows that there is more. */

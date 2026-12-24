@@ -19,6 +19,7 @@ import {pushApproval} from '../interactions/approval-stage.js';
 import {questionFacts} from '../interactions/question-shell.js';
 import {fitRow} from '../panels/theme-sample.js';
 import {SideLine} from '../panels/plan-sidebar-view.js';
+import {recollectionNote} from '../retro/recollection.js';
 import {pushExchangeBlock} from '../retro/block.js';
 import {pageRows} from '../retro/page.js';
 import type {FooterProjection} from '../status/footer-facts.js';
@@ -157,7 +158,13 @@ function start({width, height, state}: Area): Drawing {
 }
 
 const glass = familyPart((rows: SideSegment[][], _width: number, _height: number, _y: number): SideSegment[][] => rows, pageRows);
-function page({width, height, accent}: Area): Drawing {
+function page({width, height, accent, state}: Area): Drawing {
+  if (state === 1) {
+    const note = recollectionNote({kind: 'skill', item: {id: 'turn-wheels', name: 'turn-wheels-in-place', scope: 'project', actor: 'kalon', description: 'Use when a wheel in a drawing must turn around its own centre.',
+      body: '1. Give every turning part its own group.\n2. Watch one full turn: the hub **stays where it is**.', filePath: 'skills/kalon/motion/turn-wheels-in-place/SKILL.md', learnedAt: '2026-12-24', uses: 1, unread: false}},
+    {columns: width, height, scroll: 0, selected: 0, windowColor: accent, pointer: null});
+    return {lines: glass()(note.rows.map(row => [...row]), width, note.rows.length, 0)};
+  }
   const option = (index: number) => ({width, focused: index === 0, windowColor: accent});
   const rows: SideSegment[][] = [
     planGroupHeader({label: 'Appearance', count: 3, width, active: true, windowColor: accent}).segments,

@@ -472,8 +472,8 @@ test('quiet harvest: single-item and multi-item actions still work, including on
     const filteredPlan = anamnesisLayout({data: memSurf.data, state: memState, width: 84, height: 24, y: 0, pointer: null, hoverColor: palette.accent});
     const filteredText = filteredPlan.rows.map(row => row.map(seg => seg.text).join('')).join('\n');
     assert.match(filteredText, /Filter: this harvest \(2\) · Clear filter/);
-    assert.match(filteredText, /project\/prefer-tabs/);
-    assert.match(filteredText, /project\/build-cmd/);
+    assert.match(filteredText, /prefer-tabs/);
+    assert.match(filteredText, /build-cmd/);
     assert.ok(!filteredText.includes('user/older-note'), 'unrelated memory is filtered out');
     const cleared = stepAnamnesis(memState, {kind: 'back'}, filteredPlan, memSurf.data);
     assert.equal(cleared.effect, undefined, 'Esc clears harvest filter without closing page');
