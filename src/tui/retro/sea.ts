@@ -2,7 +2,8 @@
  * The night sea and its morning: Retro Modern's one picture. Everything follows from one light, the moon or the sun in the second O of the name, and from the
  * slope of the water; no reflection is drawn by hand. Pixels are half cells. All work happens on numbers: a frame is computed thirty times a second.
  *
- * Approved by Kurios on 2026-12-22 (`opus-tide-cabinet.mjs`). The speeds, the strength of the halo and the colours are settled: do not add shows to them.
+ * Approved by Kurios on 2026-12-22 (`opus-tide-cabinet.mjs`), the lit air over the horizon on 2026-12-24. The speeds, the strength of the halo and the colours are
+ * settled: do not add shows to them.
  */
 import {existsSync, readFileSync} from 'node:fs';
 import {z} from 'zod';
@@ -42,10 +43,12 @@ interface Hour {
   readonly water: readonly [number, number, number]; readonly lit: number; readonly path: number;
   readonly mirror: number; readonly mid: number; readonly light: number; readonly glow: number;
   readonly disc: readonly [number, number]; readonly halo: readonly number[];
+  /** The thin air over the horizon in the light of the moon or the sun: at the water, above it, and where it runs into the sky. */
+  readonly air: readonly [number, number, number];
 }
 const ink = z.string().regex(/^#[0-9A-F]{6}$/i).transform(int);
 const hourSchema = z.strictObject({clay: ink, fg: ink, ring: ink, core: ink, dusk: ink, edge: ink, back: ink, water: z.tuple([ink, ink, ink]), lit: ink,
-  mirror: ink, mid: ink, light: ink, glow: ink, disc: z.tuple([ink, ink]), halo: z.array(ink)});
+  mirror: ink, mid: ink, light: ink, glow: ink, disc: z.tuple([ink, ink]), halo: z.array(ink), air: z.tuple([ink, ink, ink])});
 /** The picture's colours are theme data (`scenes/sea.json` beside the family's themes), read once: `dist/src` keeps the source layout, the bundle sits two levels up. */
 const HOURS = (() => {
   const file = 'config/themes/retro-modern/scenes/sea.json', local = new URL('../../' + file, import.meta.url), bundled = new URL('../src/' + file, import.meta.url);
@@ -72,6 +75,8 @@ export interface Lamp {readonly x: number; readonly y: number; readonly k: numbe
 const WAVES = [[0.11, 0.9, 1 / 1700, 1], [0.047, -0.55, -1 / 2600, 1.2], [0.29, 1.7, 1 / 1100, 0.45]] as const;
 const FADE = 0.35;
 const row = (j: number) => j < 14 ? j : 14 + (j - 14) * 0.62;
+/** How much of each tone of `air` there is, and how much of the light lies on the water below it. */
+const AIR = {night: [0.62, 0.34, 0.42, 0.62], day: [0.95, 0.62, 0.50, 0.55]} as const, SHEEN = 7;
 const SEAS = [[-1.7, -1.5, 1.3], [1.5, 0.5, 1], [-0.5, 2.3, 0.8]] as const;
 
 /** One picture of a given size. Reuse it from frame to frame: it keeps what does not move. */
@@ -93,6 +98,8 @@ export class Sea {
   private readonly cos: Float32Array;
   private readonly litMask: Uint8Array;
   private readonly skies = new Map<number, Int32Array>();
+  private readonly air: Int32Array;
+  private readonly dusk: Float32Array;
   constructor(readonly plan: SeaPlan) {
     const {width, height, mark, markX, markY} = plan;
     this.pixels = new Int32Array(width * height).fill(this.hour.page);
@@ -102,10 +109,22 @@ export class Sea {
     this.sines = WAVES.map(([step]) => along(step)); this.tilts = [along(-0.17), along(0.33)];
     this.bend = new Float32Array(width); this.sin = new Float32Array(width); this.cos = new Float32Array(width);
     this.litMask = new Uint8Array(Math.max(0, Math.min(height, this.horizon)) * width);
+    const T = this.hour, skyRows = Math.max(0, Math.min(height, this.horizon)), [low, middle, high, sheen] = AIR[T.day ? 'day' : 'night'], reach = 7.5 * art.scale;
+    // The air lies thickest on the water, and only the moon lights it: straight below it is brightest, and with the distance from it the night comes back,
+    // in a small window too.
+    const near = Math.min(30 * art.scale, width * 0.19), lit = (dx: number, dy: number) => 1 / (1 + (dx * dx + dy * dy * 1.6) / (near * near)) ** 1.25;
+    this.dusk = Float32Array.from({length: width}, (_, x) => sheen * lit(x - this.lightX, 0));
+    this.air = new Int32Array(skyRows * width);
+    for (let y = 0; y < skyRows; y++) {
+      const v = (this.horizon - y - 0.5) / reach, a = high * Math.exp(-v * 0.62), b = middle * Math.exp(-v * 1.25), c = low * Math.exp(-v * 3);
+      for (let x = 0; x < width; x++) {
+        const k = lit(x - this.lightX, Math.max(0, this.horizon - y - 8 * art.scale));
+        this.air[y * width + x] = mix(mix(mix(T.page, T.air[2], a * k), T.air[1], b * k), T.air[0], c * k);
+      }
+    }
     const depth = Math.max(0, height - this.horizon);
     // The original fade has eight steps between each of four stops. Keep both
     // rounds of RGB mixing in order, once per depth and crest rather than per pixel.
-    const T = this.hour;
     this.shades = new Int32Array(depth * 50);
     for (let j = 0; j < depth; j++) {
       const faint = Math.round(((1 - j / (depth + 3)) ** 0.95) * 32) / 32;
@@ -137,14 +156,14 @@ export class Sea {
   paint(time: number, lamp?: Lamp): Int32Array {
     const breath = Math.round((1 + 0.10 * Math.sin(time / 2100) + 0.05 * Math.sin(time / 3400 + 1)) * 50) / 50;
     this.sky(breath, lamp && lamp.k > 0.01 ? lamp : undefined);
-    this.water(time); this.reflect(time); this.glitter(time, breath, lamp && lamp.k > 0.01 ? lamp : undefined);
+    this.water(time); this.sheen(); this.reflect(time); this.glitter(time, breath, lamp && lamp.k > 0.01 ? lamp : undefined);
     return this.pixels;
   }
 
   private sky(breath: number, lamp: Lamp | undefined): void {
     const {width, height} = this.plan, end = Math.max(0, Math.min(height, this.horizon)) * width, known = lamp ? undefined : this.skies.get(breath);
     if (known) {this.pixels.set(known); return;}
-    const {hour: T, pixels, lightX, lightY, litMask: lit} = this, sky = pixels.subarray(0, end).fill(T.page);
+    const {hour: T, pixels, lightX, lightY, litMask: lit} = this, sky = pixels.subarray(0, end); sky.set(this.air);
     lit.fill(0);
     const {markX, markY} = this.plan, {rows, scale, lightX: own} = this.art;
     const r0 = 19 * scale, r0Wide = r0 * 2.1;
@@ -182,7 +201,7 @@ export class Sea {
       if (lit[at]) continue;
       const d = Math.hypot(x - lightX, y - lightY); let k = (gauss(d, 8.5 * scale) * 0.30 + gauss(d, 20 * scale) * 0.26) * breath;
       if (lamp) k += gauss(Math.hypot(x - lamp.x, y - lamp.y), 8) * 0.22 * lamp.k;
-      if (k > 0.012) sky[at] = mix(T.page, T.glow, Math.min(0.7, Math.round(k * 64) / 64));
+      if (k > 0.012) sky[at] = mix(sky[at]!, T.glow, Math.min(0.7, Math.round(k * 64) / 64));
     }
     // The round light, and the coloured ring it makes through thin cloud: felt before it is seen.
     for (let y = Math.max(0, Math.floor(lightY) - Math.ceil(14 * scale)); y < Math.min(skyRows, lightY + 15 * scale); y++) for (let x = Math.max(0, Math.floor(lightX) - Math.ceil(16 * scale)); x < Math.min(width, lightX + 17 * scale); x++) {
@@ -219,6 +238,18 @@ export class Sea {
         const v = base + wave * 0.645 + light * calmFactor + (bayer(i, j) - 0.5) * 1.25, k = Math.floor(v);
         const step = k < 0 ? 0 : k >= 3 ? 24 : k * 8 + Math.round(ease((v - k - 1 + FADE) / FADE) * 8);
         pixels[start + i] = shades[j * 50 + (light > T.path ? 25 : 0) + step]!;
+      }
+    }
+  }
+
+  /** The first rows of the water lie so flat that they carry the light of the air above them: the sky does not end in a cut. */
+  private sheen(): void {
+    const {hour: T, pixels, dusk} = this, {width, height} = this.plan, tone = T.day ? T.air[0] : mix(T.air[2], T.air[0], 0.4);
+    for (let j = 0; j < SHEEN && this.horizon + j < height; j++) {
+      const fall = Math.exp(-j / 2.4), start = (this.horizon + j) * width;
+      for (let i = 0; i < width; i++) {
+        const k = Math.round(dusk[i]! * fall * 24) / 24;
+        if (k > 0) pixels[start + i] = mix(pixels[start + i]!, tone, k);
       }
     }
   }
