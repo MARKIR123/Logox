@@ -47,7 +47,7 @@
 需要 [Node.js](https://nodejs.org/) 22.19 或更高版本。
 
 ```sh
-npm install -g https://github.com/MARKIR123/Logox/releases/download/v0.2.0-preview.3/kurios-logox-0.2.0-preview.3.tgz
+npm install -g @kurios/logox@preview
 ```
 
 还没有 API key？先看一遍离线演示：
@@ -157,7 +157,10 @@ logox --demo
 - 运行 `logox --doctor` 检查环境。
 - 缺少成员？重新启动 Logox 会自动补上，也可以运行 `logox --install-profiles`。两种方式都不覆盖你改过的档案。
 - 图标显示成方块？给终端换一款 Nerd Font，例如 [Maple Mono NF CN](https://github.com/subframe7536/maple-font/releases)。
-- npm 上的 `@kurios/logox` 目前还是 0.1.0，没有这里展示的新界面。升级前请备份重要的会话和设置。
+- 装到的是 0.1.0？安装命令末尾要带上 `@preview`，不带就是旧版，没有这里展示的新界面。
+- npm 提示拦下了安装脚本？不用处理，Logox 启动时会自己补齐需要的文件。
+- 连不上 npm？也可以从 [GitHub Releases](https://github.com/MARKIR123/Logox/releases) 下载 `.tgz` 安装。
+- 升级前请备份重要的会话和设置。
 
 还是不行，就[告诉我们](https://github.com/MARKIR123/Logox/issues/new/choose)：写明版本、系统、终端和卡住的那一步。Issue 是公开的，请先去掉密钥、私人代码和会话原文。
 

@@ -47,7 +47,7 @@ Teammates can write their own skills and small programs and share them. Later wo
 Requires [Node.js](https://nodejs.org/) 22.19 or later.
 
 ```sh
-npm install -g https://github.com/MARKIR123/Logox/releases/download/v0.2.0-preview.3/kurios-logox-0.2.0-preview.3.tgz
+npm install -g @kurios/logox@preview
 ```
 
 No API key yet? Watch the offline demo first:
@@ -159,7 +159,10 @@ The guides are written in Chinese for now.
 - Run `logox --doctor` to check your setup.
 - Teammates are missing? Restarting Logox adds them, and so does `logox --install-profiles`. Neither overwrites a profile you changed.
 - Icons show up as squares? Use a Nerd Font such as [Maple Mono NF CN](https://github.com/subframe7536/maple-font/releases) in your terminal.
-- `@kurios/logox` on npm is still 0.1.0 and does not have the interface shown here. Back up important sessions and settings before upgrading.
+- Got 0.1.0? The command must end in `@preview`; without it npm installs the old version, which does not have the interface shown here.
+- npm says it blocked an install script? Nothing to do: Logox adds the files it needs when it starts.
+- Cannot reach npm? Install the `.tgz` from [GitHub Releases](https://github.com/MARKIR123/Logox/releases) instead.
+- Back up important sessions and settings before upgrading.
 
 Still stuck? [Tell us](https://github.com/MARKIR123/Logox/issues/new/choose) your version, OS, terminal and the step that failed. Issues are public, so remove credentials, private code and conversations first.
 
