@@ -15,6 +15,7 @@
 </p>
 
 <p align="center">
+  <a href="https://www.bilibili.com/video/BV1XjS8z2EeU/">看片（1 分半）</a> ·
   <a href="#快速上手">安装</a> ·
   <a href="https://github.com/MARKIR123/Logox/tree/HEAD/docs">文档</a> ·
   <a href="https://github.com/MARKIR123/Logox/blob/HEAD/docs/ROADMAP.md">路线图</a> ·
