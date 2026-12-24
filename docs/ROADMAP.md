@@ -1,6 +1,6 @@
 # Logox 长期计划书
 
-**2026-12-21 · GitHub 试用版 0.2.0-preview.1**　[上手](../README.md#快速上手) · [反馈](https://github.com/MARKIR123/Logox/issues/new/choose) · [模型与维护者视图](#接手索引)
+**2026-12-24 · GitHub 试用版 0.2.0-preview.3**　[上手](../README.md#快速上手) · [反馈](https://github.com/MARKIR123/Logox/issues/new/choose) · [模型与维护者视图](#接手索引)
 
 ## 久别回来
 

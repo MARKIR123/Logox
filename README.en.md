@@ -47,8 +47,7 @@ Teammates can write their own skills and small programs and share them. Later wo
 Requires [Node.js](https://nodejs.org/) 22.19 or later.
 
 ```sh
-npm install -g https://github.com/MARKIR123/Logox/releases/download/v0.2.0-preview.2/kurios-logox-0.2.0-preview.2.tgz
-logox --install-profiles
+npm install -g https://github.com/MARKIR123/Logox/releases/download/v0.2.0-preview.3/kurios-logox-0.2.0-preview.3.tgz
 ```
 
 No API key yet? Watch the offline demo first:
@@ -57,11 +56,7 @@ No API key yet? Watch the offline demo first:
 logox --demo
 ```
 
-When you are ready, run `logox` in your project directory:
-
-1. Connect a model provider with `/login`. Online providers may charge for usage.
-2. Choose a model with `/model`.
-3. Write down what you want done and press Enter.
+When you are ready, run `logox` in your project directory. The first time, it asks what to call you, connects a model provider, helps you choose a model and lets you pick night or day. Then write down what you want done. Online providers may charge for usage; `/setup` runs these steps again.
 
 <br>
 
@@ -162,7 +157,7 @@ The guides are written in Chinese for now.
 <summary><strong>Trouble installing?</strong></summary>
 
 - Run `logox --doctor` to check your setup.
-- Teammates are missing? Run `logox --install-profiles` again. It only adds what is not there.
+- Teammates are missing? Restarting Logox adds them, and so does `logox --install-profiles`. Neither overwrites a profile you changed.
 - Icons show up as squares? Use a Nerd Font such as [Maple Mono NF CN](https://github.com/subframe7536/maple-font/releases) in your terminal.
 - `@kurios/logox` on npm is still 0.1.0 and does not have the interface shown here. Back up important sessions and settings before upgrading.
 

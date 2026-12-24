@@ -47,8 +47,7 @@
 需要 [Node.js](https://nodejs.org/) 22.19 或更高版本。
 
 ```sh
-npm install -g https://github.com/MARKIR123/Logox/releases/download/v0.2.0-preview.2/kurios-logox-0.2.0-preview.2.tgz
-logox --install-profiles
+npm install -g https://github.com/MARKIR123/Logox/releases/download/v0.2.0-preview.3/kurios-logox-0.2.0-preview.3.tgz
 ```
 
 还没有 API key？先看一遍离线演示：
@@ -57,11 +56,7 @@ logox --install-profiles
 logox --demo
 ```
 
-正式开始时，在项目目录里运行 `logox`，然后：
-
-1. 用 `/login` 连接一个模型服务。在线服务可能会收费。
-2. 用 `/model` 选一个模型。
-3. 直接写下你想做的事，按 Enter。
+正式开始时，在项目目录里运行 `logox`。第一次打开，它会问你的称呼、连接模型、选好模型，再让你挑白天还是夜晚，之后就可以直接写下想做的事。在线模型服务可能会收费；想重新设置，输入 `/setup`。
 
 <br>
 
@@ -160,7 +155,7 @@ logox --demo
 <summary><strong>安装遇到问题？</strong></summary>
 
 - 运行 `logox --doctor` 检查环境。
-- 缺少成员？再运行一次 `logox --install-profiles`，它只补上缺的。
+- 缺少成员？重新启动 Logox 会自动补上，也可以运行 `logox --install-profiles`。两种方式都不覆盖你改过的档案。
 - 图标显示成方块？给终端换一款 Nerd Font，例如 [Maple Mono NF CN](https://github.com/subframe7536/maple-font/releases)。
 - npm 上的 `@kurios/logox` 目前还是 0.1.0，没有这里展示的新界面。升级前请备份重要的会话和设置。
 

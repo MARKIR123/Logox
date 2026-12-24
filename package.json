@@ -1,6 +1,6 @@
 {
   "name": "@kurios/logox",
-  "version": "0.2.0-preview.2",
+  "version": "0.2.0-preview.3",
   "type": "module",
   "description": "LOGOX terminal UI programming assistant and subagent ensemble",
   "license": "MIT",
