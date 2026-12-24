@@ -93,6 +93,12 @@ export function killActivityProcesses(activityId: string, reason = 'Terminated b
   return count;
 }
 
+/**
+ * How long a stopped command may take to end before the call returns anyway. `taskkill` needs over a second to find the tree on a busy Windows
+ * machine: returning earlier reported a stop while the command's children still ran and wrote files.
+ */
+const STOP_LIMIT_MS = process.platform === 'win32' ? 6000 : 1500;
+
 export function runProcess(
   command: string,
   args: readonly string[],
@@ -149,7 +155,7 @@ export function runProcess(
             cleanup();
             reject(withOutput(reason));
           }
-        }, 1500);
+        }, STOP_LIMIT_MS);
         forceTimer.unref?.();
       }
     };
@@ -256,13 +262,23 @@ export function runProcess(
   });
 }
 
+/** Trees to end with the next `taskkill`: one run lists every process, so stopping several commands together costs the same as one. */
+let doomed: ChildProcess[] = [];
+function killDoomed(): void {
+  const children = doomed;
+  doomed = [];
+  const fallback = () => {for (const child of children) if (child.exitCode === null && child.signalCode === null) child.kill();};
+  const killer = spawn('taskkill', [...children.flatMap(child => ['/PID', String(child.pid)]), '/T', '/F'], {windowsHide: true, stdio: 'ignore'});
+  killer.on('error', fallback);
+  killer.once('close', code => {if (code !== 0) fallback();});
+}
+
 /** Kills a process and everything it started. */
 function killTree(child: ChildProcess): void {
   if (!child.pid) return;
   if (process.platform === 'win32') {
-    const killer = spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {windowsHide: true, stdio: 'ignore'});
-    killer.on('error', () => child.kill());
-    killer.once('close', code => {if (code !== 0) child.kill();});
+    if (!doomed.length) queueMicrotask(killDoomed);
+    doomed.push(child);
   } else {
     try {process.kill(-child.pid, 'SIGKILL');} catch {child.kill('SIGKILL');}
   }

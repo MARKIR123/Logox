@@ -290,11 +290,27 @@ test('暂时故障在可见增量前后都按 max_retries 有界重试，最后�
   } finally {await f.cleanup();}
 });
 
-test('Windows 进程树终止失败时仍及时回收直属子进程', {timeout: 5000}, async () => {
+test('stopping commands together returns only when each one and its children have ended', {timeout: 40000}, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'logox-stop-tree-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const alive = (pid: number) => {try {process.kill(pid, 0); return true;} catch {return false;}};
+  const inner = (file: string) => `require('fs').writeFileSync(${JSON.stringify(file)}, String(process.pid)); setTimeout(() => {}, 30000)`;
+  const outer = (file: string) => `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(inner(file))}], {stdio: 'inherit'}); setTimeout(() => {}, 30000)`;
+  const controller = new AbortController(), files = [1, 2, 3].map(id => join(dir, id + '.pid'));
+  const runs = files.map(async file => {
+    await assert.rejects(runProcess(process.execPath, ['-e', outer(file)], dir, controller.signal), /cancelled/);
+    return alive(Number(await readFile(file, 'utf8')));
+  });
+  for (const file of files) while (!await readFile(file, 'utf8').catch(() => '')) await delay(20);
+  controller.abort();
+  assert.deepEqual(await Promise.all(runs), [false, false, false], 'no child outlives the reported stop');
+});
+
+test('Windows 进程树终止失败时仍及时回收直属子进程', {timeout: 15000}, async () => {
   const start = Date.now();
-  await assert.rejects(runProcess(process.execPath, ['-e', 'setTimeout(()=>process.exit(),2500)'],
+  await assert.rejects(runProcess(process.execPath, ['-e', 'setTimeout(()=>process.exit(),12000)'],
     process.cwd(), new AbortController().signal, 100), /(?:timed out|超时)/i);
-  assert.ok(Date.now() - start < 1500, '超时后必须回收子进程，不能等待它自行结束');
+  assert.ok(Date.now() - start < 9000, '超时后必须回收子进程，不能等待它自行结束');
 });
 
 test('Shell excludes the UI default in foreground and background but keeps explicit NODE_ENV values', async t => {
