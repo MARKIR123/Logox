@@ -21,7 +21,7 @@ Rules:
 const MEMORY_RULES_BODY = `What belongs in memory: facts that will change how a future session should act.
 - user: who the user is, their role, expertise and standing preferences across work. Stored in user memory (every project).
 - feedback: only what the user said or explicitly confirmed as a standing preference for future work. Never the team's own methods or lessons, and never a reaction to one deliverable (its price, its defects) unless the user states it as a rule for future work. Record what was said, why, and when it applies.
-- project: goals, decisions and constraints of this project that cannot be read from the code or the git history.
+- project: goals, decisions and constraints of this project that cannot be read from the code or the git history, and an environment trap that kept recurring in this session, with the way around it that worked.
 - reference: where to find something outside the repository (a URL, a dashboard, a ticket, a path on this machine).
 Not memory (never store):
 - working procedures and how a result was checked or proved (those are skills under the skill rules, or nothing);

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {DREAM_SYSTEM_PROMPT, HARVEST_INSTRUCTIONS} from '../src/anamnesis/prompts.js';
 import {
   composeBaseSystemPrompt,
   PROMPT_CACHE_BOUNDARY,
@@ -187,6 +188,18 @@ test('browser guidance opens static pages with file:// and keeps any HTTP server
   const skill = readFileSync(new URL('../src/resources/builtin-skills/public/browser-screenshot.md', import.meta.url), 'utf8');
   assert.ok(skill.includes('Open static pages with `file://`. Start a local HTTP server only when the page needs a real origin (fetch, ES modules, service workers); start your own inside your own task and never share one across actors.'));
   assert.doesNotMatch(skill, /Start the HTTP preview for local files/);
+});
+
+test('every actor is told the workspace persists, what it may shape and what stays with the user', () => {
+  const section = SHARED_EXECUTION_RULES.split('## Your workspace\n')[1]!;
+  assert.match(section, /^This workspace is persistent\./);
+  assert.match(section, /`\.logox\/` skills, programs and notes are yours to shape/);
+  assert.match(section, /user's task your whole attention; improve the workspace after it is delivered/);
+  assert.match(section, /No need to keep watch for this: when you are idle, Anamnesis reviews the session/);
+  for (const text of [HARVEST_INSTRUCTIONS['memory+skills']!, DREAM_SYSTEM_PROMPT]) assert.match(text, /an environment trap that kept recurring/, 'the promise is kept by the review');
+  assert.match(section, /LOGOX itself, permissions and user settings are the user's to decide/);
+  const skill = readFileSync(new URL('../src/resources/builtin-skills/public/extend-logox.reference.md', import.meta.url), 'utf8');
+  assert.match(skill, /^name: extend-logox$/m, 'the skill the prompt names is shipped');
 });
 
 test('.logox work-file rule lives once in SHARED_EXECUTION_RULES and is not repeated in other prompt layers', () => {
