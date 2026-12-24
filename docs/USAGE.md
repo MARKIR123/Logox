@@ -460,6 +460,7 @@ playwright = false
 | Splash | Start page | 空会话是否显示带徽标的欢迎页；关闭后只显示普通欢迎文字 |
 | | Emblem size | `auto`（按空间取最大）/ `small 26`（不画 52 像素大徽标）/ `large 52`（尽量用大徽标，放不下时回退） |
 | | Tagline | `fixed`（A persistent workspace for LLMs）或 `rotate daily`（按本地日期从一份静态英文列表轮换，含 λόγος 一行） |
+| | Weather | 启动页的天气（Retro Modern 主题）：`auto`（默认：每天一种，随季节变化，多数是晴天）/ `clear` / `rain` / `snow` / `aurora`（只在深色主题出现） |
 | Conversation | Your name | 与 `/name` 同一份存储（`user-profile.json`），保存后时间线标签立即更新 |
 | | Thinking display | `folded`（一行，默认）/ `preview`（已完成的思考默认展开，只显示 3 行，其余在 `… N more lines` 后）/ `full`（默认完整展开）。进行中的思考始终折叠；点击单张卡片仍可单独折叠或展开 |
 | | Diff layout | `auto (by width)`（卡片宽度小于 72 列时用无行号的紧凑版）/ `unified`（带行号）/ `compact`（始终无行号） |

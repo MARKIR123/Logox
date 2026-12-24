@@ -1,27 +1,36 @@
 import test, {afterEach, beforeEach} from 'node:test';
 import assert from 'node:assert/strict';
 import {activeTheme, activeThemeFamily, applyTheme, setActiveTheme} from '../src/config/theme-palette.js';
+import {applyUiSettings, uiSettings, weatherChoices} from '../src/config/ui-settings.js';
 import {applyThemePreset} from '../src/config/theme-presets.js';
+import {Aurora} from '../src/tui/retro/aurora.js';
 import {markArt} from '../src/tui/retro/mark.js';
 import {retroStart} from '../src/tui/retro/start.js';
-import {Snow, weatherAt} from '../src/tui/retro/weather.js';
+import {Rain} from '../src/tui/retro/rain.js';
+import {Snow} from '../src/tui/retro/snow.js';
+import {weatherAt} from '../src/tui/retro/weather.js';
 import type {StartModel} from '../src/tui/timeline/start-shell.js';
 
-const before = {name: activeTheme(), family: activeThemeFamily()};
+const before = {name: activeTheme(), family: activeThemeFamily(), ui: uiSettings()};
 beforeEach(() => applyThemePreset('moonlight', 'retro-modern'));
-afterEach(() => {setActiveTheme(before.name, before.family); applyTheme();});
+afterEach(() => {applyUiSettings(before.ui); setActiveTheme(before.name, before.family); applyTheme();});
 
 const at = (year: number, month: number, day: number, hour = 12) => new Date(year, month - 1, day, hour).getTime();
 const model: StartModel = {version: '9.9.9', info: ['Logox'], recent: [{sessionId: 's1', title: 'Tide clock', status: 'Completed', when: '2h ago'}]};
 
-test('it snows every Christmas, never outside winter, and most days are clear', () => {
-  let winter = 0, snow = 0;
-  for (let year = 2026; year < 2046; year++) {
+test('weather follows the season: snow at Christmas and in winter, rain outside it, northern lights rarely and in the dark months, and most days are clear', () => {
+  const seen = {clear: 0, rain: 0, snow: 0, aurora: 0}, winter = {all: 0, snow: 0}, warm = {all: 0, rain: 0};
+  for (let year = 2026; year < 2066; year++) {
     for (const day of [24, 25, 26]) assert.equal(weatherAt(at(year, 12, day)), 'snow');
-    for (let month = 3; month <= 11; month++) for (const day of [1, 9, 17, 28]) assert.equal(weatherAt(at(year, month, day)), 'clear');
-    for (const month of [1, 2]) for (let day = 1; day <= 28; day++) {winter++; if (weatherAt(at(year, month, day)) === 'snow') snow++;}
+    for (let month = 1; month <= 12; month++) for (let day = 1; day <= 28; day++) {
+      const weather = weatherAt(at(year, month, day)); seen[weather]++;
+      if (month <= 2) {winter.all++; winter.snow += Number(weather === 'snow'); assert.notEqual(weather, 'rain');}
+      if (month >= 3 && month <= 11) {warm.all++; warm.rain += Number(weather === 'rain'); assert.notEqual(weather, 'snow');}
+      if (month >= 4 && month <= 9) assert.notEqual(weather, 'aurora');
+    }
   }
-  assert.ok(snow / winter > 0.17 && snow / winter < 0.33, String(snow / winter));
+  const all = seen.clear + seen.rain + seen.snow + seen.aurora, within = (share: number, low: number, high: number) => assert.ok(share > low && share < high, `${share} ${JSON.stringify(seen)}`);
+  within(seen.clear / all, 0.68, 0.78); within(winter.snow / winter.all, 0.2, 0.3); within(warm.rain / warm.all, 0.2, 0.3); within(seen.aurora / all, 0.01, 0.04);
 });
 
 test('one day has one weather, at whatever hour the page is opened', () => {
@@ -43,18 +52,58 @@ test('snow settles slowly, stays where it lies, and leaves the light of the name
   assert.ok(passing < 12, String(passing));
 });
 
-test('the page keeps its size, its words and its hits in the snow, and without motion it stands still', () => {
+test('the page keeps its size, its words and its hits in any weather, and without motion it stands still', () => {
+  const now = at(2026, 7, 1);
   for (const [width, height] of [[28, 9], [60, 17], [98, 27], [168, 46], [230, 60]] as const) for (const motion of [true, false]) {
-    const draw = (now: number) => {
-      const frame = retroStart(model, {width, height, now, pointer: null, motion})!;
+    const draw = (weather: typeof weatherChoices[number], time = now) => {
+      applyUiSettings({...before.ui, weather});
+      const frame = retroStart(model, {width, height, now: time, pointer: null, motion})!;
       return {hits: frame.hits, rows: Array.from({length: height}, (_, y) => frame.lines[y]!.map(part => ({...part})))};
     };
-    const snowy = draw(at(2026, 12, 24)), clear = draw(at(2026, 7, 1)), name = `${width}x${height}`;
-    assert.deepEqual(snowy.hits, clear.hits, name);
-    const words = (rows: typeof snowy.rows) => rows.map(row => row.map(part => part.text).join('').replace(/▄/g, ' '));
-    assert.deepEqual(words(snowy.rows), words(clear.rows), name);
-    if (!motion) assert.deepEqual(draw(at(2026, 12, 24) + 5000).rows, snowy.rows, name);
+    const words = (rows: ReturnType<typeof draw>['rows']) => rows.map(row => row.map(part => part.text).join('').replace(/▄/g, ' ')), clear = draw('clear');
+    for (const weather of ['rain', 'snow', 'aurora'] as const) {
+      const other = draw(weather), name = `${weather} ${width}x${height}`;
+      assert.deepEqual(other.hits, clear.hits, name);
+      assert.deepEqual(words(other.rows), words(clear.rows), name);
+      assert.notDeepEqual(other.rows, clear.rows, name);
+      if (!motion) assert.deepEqual(draw(weather, now + 5000).rows, other.rows, name);
+    }
   }
+});
+
+test('a chosen weather wins over the day, and northern lights stay away from the morning', () => {
+  const pixels = (weather: typeof weatherChoices[number], now: number) => {applyUiSettings({...before.ui, weather}); return Array.from(retroStart(model, {width: 168, height: 46, now, pointer: null, motion: false})!.lines, row => row.map(part => ({...part})));};
+  const christmas = at(2026, 12, 25);
+  assert.deepEqual(pixels('auto', christmas), pixels('snow', christmas));
+  assert.notDeepEqual(pixels('clear', christmas), pixels('snow', christmas));
+  applyThemePreset('morning', 'retro-modern');
+  assert.deepEqual(pixels('aurora', christmas), pixels('clear', christmas));
+});
+
+test('it stays dry under a hand, and a hand on the water leaves rings', () => {
+  const width = 132, height = 92, art = markArt('full'), plan = {width, height, horizon: 60, day: false, art, markX: 20, markY: 44, ledges: []}, page = 0x0B1226;
+  const open = new Rain(plan), kept = new Rain(plan), x = 30, y = 20;
+  const paint = (rain: Rain, time: number, hand?: {x: number; y: number}) => {const pixels = new Int32Array(width * height).fill(page); rain.paint(pixels, time, time, hand); return pixels;};
+  const box = (a: Int32Array, b: Int32Array, y0: number, y1: number, x0 = x - 4, x1 = x + 4) => {let sum = 0; for (let j = y0; j < y1; j++) for (let i = x0; i <= x1; i++) sum += Number(Math.abs((a[j * width + i]! & 255) - (b[j * width + i]! & 255)) > 14); return sum;};
+  const wet = [0, 0], last: (Int32Array | undefined)[] = [undefined, undefined];
+  for (let time = 0; time < 12_000; time += 33) [open, kept].forEach((rain, i) => {
+    const pixels = paint(rain, time, i ? {x, y} : undefined);
+    if (last[i] && time > 1500) wet[i]! += box(pixels, last[i]!, y + 1, y + 10);
+    last[i] = pixels;
+  });
+  assert.ok(wet[0]! > 40 && wet[1]! < wet[0]! * 0.5, wet.join(' '));
+  let rings = 0;
+  for (let time = 12_000, i = 0; i < 30; i++, time += 33) rings += box(paint(open, time), paint(kept, time, {x: 40 + i, y: 80}), 74, 87, 38, 74);
+  assert.ok(rings > 60, String(rings));
+});
+
+test('northern lights leave the moon as it is and give the water only a breath of their colour', () => {
+  const width = 132, height = 92, art = markArt('full'), markX = 20, markY = 24, horizon = markY + 16, page = 0x0B1226, pixels = new Int32Array(width * height).fill(page);
+  new Aurora({width, height, horizon, day: false, art, markX, markY, ledges: []}).paint(pixels, 20_000, 0);
+  const green = (at: number) => (pixels[at]! >> 8 & 255) - (page >> 8 & 255), most = (from: number, to: number) => {let top = 0; for (let at = from * width; at < to * width; at++) top = Math.max(top, green(at)); return top;};
+  assert.ok(green((markY + 7) * width + markX + Math.round(art.lightX)) < 16);
+  assert.ok(most(0, horizon) > 40 && most(0, horizon) < 150, String(most(0, horizon)));
+  assert.ok(most(horizon, height) < most(0, horizon) / 2, String(most(horizon, height)));
 });
 
 test('a hand brushes the snow off where it passes, the snow falls into the water, and later it lies there again', () => {

@@ -134,7 +134,7 @@ test('/settings and its legacy alias open the data-driven page, the old two-tab 
     for (const command of ['/settings', '/animations']) {
       await f.open(command);
       const surface = f.app.surfaces.getSnapshot(); assert.equal(surface?.kind, 'settings');
-      assert.ok(surface?.kind === 'settings' && surface.items.length === 26 && surface.pages.map(page => page.id).join() === 'theme,providers,statusbar,permissions,models,shortcuts');
+      assert.ok(surface?.kind === 'settings' && surface.items.length === 27 && surface.pages.map(page => page.id).join() === 'theme,providers,statusbar,permissions,models,shortcuts');
       assert.deepEqual(surface.items.filter(item => item.key.startsWith('theater'))
         .map(({key, group, value, options}) => [key, group, value, options]), [
         ['theater', 'appearance', 'always', ['auto', 'always', 'off']], ['theaterGraphics', 'appearance', 'auto', ['auto', 'sixel', 'halfblock']],

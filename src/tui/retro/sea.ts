@@ -10,19 +10,9 @@ import {z} from 'zod';
 import {isLightTheme} from '../appearance/lighting.js';
 import {palette} from '../appearance/theme.js';
 import {markArt, type Mark, type MarkArt} from './mark.js';
+import {add, ease, mix} from './pixels.js';
 
 const int = (color: string): number => Number.parseInt(color.slice(1), 16);
-const mix = (a: number, b: number, k: number): number => {
-  if (k <= 0 || a === b) return a;
-  if (k >= 1) return b;
-  const r = a >> 16 & 255, g = a >> 8 & 255, l = a & 255;
-  return Math.round(r + ((b >> 16 & 255) - r) * k) << 16 | Math.round(g + ((b >> 8 & 255) - g) * k) << 8 | Math.round(l + ((b & 255) - l) * k);
-};
-/** Colours add like light, so a ring over blue never turns muddy. */
-const add = (under: number, c: number, k: number): number => {
-  const one = (shift: number) => {const u = under >> shift & 255; return Math.round(255 - (255 - u) * (255 - (c >> shift & 255) * k) / 255);};
-  return one(16) << 16 | one(8) << 8 | one(0);
-};
 const names = new Map<number, string>();
 export function hexOf(color: number): string {
   const known = names.get(color); if (known) return known;
@@ -30,7 +20,6 @@ export function hexOf(color: number): string {
   if (names.size >= 20_000) names.clear();
   names.set(color, name); return name;
 }
-const ease = (x: number) => x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x);
 const gauss = (d: number, r: number) => Math.exp(-(d * d) / (2 * r * r));
 const BAYER = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5].map(value => (value + 0.5) / 16);
 const bayer = (x: number, y: number) => BAYER[(y & 3) * 4 + (x & 3)]!;

@@ -4,7 +4,7 @@ import {themeFamilyLabel} from './theme-presets.js';
 import {permissionModes} from '../runtime/permission-mode.js';
 import {sanitizeUserName} from './user-profile.js';
 import {
-  defaultThemeFamily, defaultUiSettings, diffLayoutChoices, toolOutputChoices, emblemChoices, enterKeyChoices, notifyChoices, taglineChoices, theaterChoices, theaterGraphicsChoices, theaterShadowChoices, theaterSizeChoices, thinkingDisplayChoices, toolTintChoices,
+  defaultThemeFamily, defaultUiSettings, diffLayoutChoices, toolOutputChoices, emblemChoices, enterKeyChoices, notifyChoices, taglineChoices, weatherChoices, theaterChoices, theaterGraphicsChoices, theaterShadowChoices, theaterSizeChoices, thinkingDisplayChoices, toolTintChoices,
   type UiPreferences, type UiPreferencesData,
 } from './ui-settings.js';
 
@@ -138,6 +138,9 @@ export const settingDefinitions: readonly SettingDefinition[] = [
   {key: 'tagline', label: 'Tagline', group: 'splash', kind: 'select', default: 'fixed', options: taglineChoices, labels: {rotate: 'rotate daily'},
     description: 'The line under the emblem: always the same, or a different one each calendar day.',
     ...uiBacked('tagline')},
+  {key: 'weather', label: 'Weather', group: 'splash', kind: 'select', default: 'auto', options: weatherChoices,
+    description: 'Auto gives each day its own weather by season, mostly clear. Retro Modern only; aurora needs a dark theme.',
+    ...uiBacked('weather')},
   {key: 'userName', label: 'Your name', group: 'conversation', kind: 'text', default: '',
     description: 'What Logox calls you and the label on your messages; the same as /name. Empty shows You.',
     read: env => env.userName() ?? '',
