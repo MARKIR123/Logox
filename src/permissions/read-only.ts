@@ -3,9 +3,11 @@ const READ_ONLY_COMMANDS = new Set(['pwd', 'ls', 'dir', 'cat', 'head', 'tail', '
   'sort-object', 'sort', 'measure-object', 'measure', 'format-table', 'ft', 'format-list', 'fl', 'format-hex', 'out-string', 'out-null', 'write-output', 'write-host', 'test-path',
   'resolve-path', 'split-path', 'join-path', 'get-command', 'gcm', 'get-date', 'get-filehash', 'cd', 'set-location', 'sl', 'git']);
 const READ_ONLY_GIT = new Set(['status', 'diff', 'log', 'show', 'ls-files', 'rev-parse']);
+/** ripgrep options that run another program. */
+export const RG_RUNS_PROGRAM = /^--(?:pre|hostname-bin)(?:=.*)?$/;
 /** Per command, an option that makes it write, run or block (`find -delete`, `rg --pre`, `tail -f`, `Get-Content -Wait`). */
 const BLOCKED: Readonly<Record<string, RegExp>> = {
-  sort: /^(?:-[a-z]*o[a-z]*|--output(?:=.*)?)$/, find: /^-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/, rg: /^--(?:pre|hostname-bin)(?:=.*)?$/, tail: /^(?:-[a-z]*f[a-z]*|--follow(?:=.*)?)$/,
+  sort: /^(?:-[a-z]*o[a-z]*|--output(?:=.*)?)$/, find: /^-(?:exec|execdir|ok|okdir|delete|fprint0?|fprintf|fls)$/, rg: RG_RUNS_PROGRAM, tail: /^(?:-[a-z]*f[a-z]*|--follow(?:=.*)?)$/,
   'get-content': /^-(?:wait|tail)$/, gc: /^-(?:wait|tail)$/, git: /^(?:--output|--ext-diff|--textconv|--exec|-c|--no-index|--open-files-in-pager|-o)(?:=.*)?$/,
 };
 const CONTROL_WORDS = new Set(['if', 'elseif', 'else', '-not', '!']);

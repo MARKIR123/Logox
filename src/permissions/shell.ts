@@ -1,5 +1,6 @@
 import {relative, resolve} from 'node:path';
 import {pathDanger, runtimePath} from './paths.js';
+import {RG_RUNS_PROGRAM} from './read-only.js';
 
 // Recognize only this literal property read. Expose the actual path and cmdlet to
 // both the path checks and explicit rules. Other parentheses remain dynamic.
@@ -107,7 +108,7 @@ export function shellImpact(command: string, depth = 0, root?: string): ShellImp
   // Fast path only for recognizable single read-only operations; scripts, pipes and substitutions go on to mode adjudication.
   const name = executable(words[0] ?? '');
   const readOnly = new Set(['pwd', 'ls', 'dir', 'cat', 'head', 'tail', 'wc', 'rg', 'grep', 'findstr', 'type']);
-  const unsafeOption = words.some(word => /^(?:--output|--pre|--ext-diff|--textconv|--exec|-(?:file|command|encodedcommand|outfilepath|outfile|output|outvariable)(?:[:=]|$))/.test(word));
+  const unsafeOption = words.some(word => /^(?:--output|--pre|--ext-diff|--textconv|--exec|-(?:file|command|encodedcommand|outfilepath|outfile|output|outvariable)(?:[:=]|$))/.test(word)) || name === 'rg' && words.some(word => RG_RUNS_PROGRAM.test(word));
   const safeGit = name === 'git' && ['status', 'diff', 'log', 'show', 'ls-files', 'rev-parse'].includes(words[1] ?? '');
   if (!parsed.compound && !parsed.dynamic && !unsafeOption && (readOnly.has(name) || safeGit || powerShellInspection(words))) return {kind: 'safe', reason: 'Verifiably read-only command'};
   return {kind: 'unknown', reason: "The command's actual impact needs further assessment"};
@@ -156,6 +157,7 @@ function routineSegment(segment: string): boolean {
     if (args[0] === '-m') return ['pytest', 'unittest', 'compileall'].includes(args[1] ?? '');
     return positional.length > 0 && !args.some(arg => /^-[a-z]*[cm]/.test(arg)) && /\.py$/.test(positional[0]!);
   }
+  if (name === 'rg' && flagged(args, RG_RUNS_PROGRAM)) return false;
   return UTILITIES.has(name);
 }
 /** Ordinary workspace development: build, test, lint, project package-manager installs, routine git and project scripts. Dynamic syntax never qualifies. */

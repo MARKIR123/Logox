@@ -108,7 +108,7 @@ test('auto allows positively recognised read-only shell commands and keeps every
       'ls $(rm a)', 'ls `rm a`', 'powershell -EncodedCommand AAAA', 'Get-ChildItem | ForEach-Object { Remove-Item $_ }', 'python -c "print(1)"', 'powershell -File x.ps1',
       '& $tool', 'ls | sh', 'git push', 'git -c core.pager=x log',
     ]) assert.notEqual(decide(command), 'allow', command);
-    for (const command of ['echo x > out.txt', 'cat a >> b', 'Get-Content a < b', 'tail -f log.txt', 'rg --pre cmd foo', 'sort -o a a', 'find . -delete', 'ls > a', 'ls 2>err.txt', 'echo "$HOME"', 'ls @(1)']) assert.equal(readOnlyShell(command), false, command);
+    for (const command of ['echo x > out.txt', 'cat a >> b', 'Get-Content a < b', 'tail -f log.txt', 'rg --pre cmd foo', 'rg --hostname-bin=cmd foo', 'sort -o a a', 'find . -delete', 'ls > a', 'ls 2>err.txt', 'echo "$HOME"', 'ls @(1)']) assert.equal(readOnlyShell(command), false, command);
     for (const command of ['cd src; ls', 'Get-ChildItem; if (Test-Path x) { Get-Content x } else { "no x here" }', 'echo ok 2>&1', 'Write-Output "a > b"', "echo 'a; rm x'"]) assert.equal(readOnlyShell(command), true, command);
     // paths: outside the workspace and credentials never ride the read-only class
     assert.equal(decide('cat ../outside.txt | head', [join(root, '..', 'outside.txt')], true), 'review');

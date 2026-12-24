@@ -3,12 +3,14 @@ import assert from 'node:assert/strict';
 import {existsSync} from 'node:fs';
 import {mkdir, mkdtemp, realpath, rm, symlink, writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {delimiter, dirname, join} from 'node:path';
 import type {ActorContext} from '../src/actors/ensemble.js';
 import {Tools, schemas, toolDefinitions} from '../src/tools/tools.js';
 import {validateToolCall} from '../src/tools/index.js';
 import {executeGlob} from '../src/tools/GlobTool/GlobTool.js';
-import {resolveRgPath} from '../src/tools/GrepTool/rg-path.js';
+import {resolveRgPath, withBundledRg} from '../src/tools/GrepTool/rg-path.js';
+import {executeShell} from '../src/tools/ShellTool/ShellTool.js';
+import {startBackgroundProcess, waitForBackgroundJob} from '../src/tools/process.js';
 import {getInteractionUI} from '../src/tools/ui-registry.js';
 import type {Interaction} from '../src/runtime/contracts.js';
 
@@ -82,6 +84,30 @@ test('内置 ripgrep 路径存在且指向 ripgrep 二进制', () => {
   const path = resolveRgPath();
   assert.ok(existsSync(path), 'ripgrep 二进制不存在：' + path);
   assert.match(path.toLowerCase(), /ripgrep|(?:^|[\\/])rg(?:\.exe)?$/);
+});
+
+test('Shell commands can run the bundled rg by name, after any rg the user installed', {timeout: 30000}, async t => {
+  const rg = resolveRgPath(), folder = dirname(rg);
+  assert.equal(withBundledRg({PATH: 'user'}, rg).PATH, 'user' + delimiter + folder, 'the user folder is searched first');
+  const listed = {PATH: folder + delimiter + 'user'};
+  assert.equal(withBundledRg(listed, rg), listed, 'never listed twice');
+  for (const env of [{}, {PATH: ''}]) assert.equal(withBundledRg(env, rg), env, 'the shell default stays');
+  assert.equal(withBundledRg(listed, 'rg'), listed, 'nothing to add when the binary comes from PATH');
+  if (process.platform === 'win32') assert.deepEqual(withBundledRg({Path: 'user'}, rg), {Path: 'user' + delimiter + folder});
+
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-shell-rg-')), original = process.env;
+  t.after(async () => {process.env = original; await rm(cwd, {recursive: true, force: true});});
+  await writeFile(join(cwd, 'a.txt'), 'needle here\n');
+  // Only the shell's own folder: an rg installed on this machine must not make the test pass.
+  const system = process.platform === 'win32' ? join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0') : '/nowhere';
+  process.env = {...Object.fromEntries(Object.entries(original).filter(([key]) => key.toUpperCase() !== 'PATH')), PATH: system};
+  const signal = new AbortController().signal;
+  const found = await executeShell({command: 'rg -n needle', run_in_background: false}, cwd, signal);
+  assert.match(found.text, /a\.txt:1:needle here/);
+  assert.equal(found.isError, false);
+  const job = await startBackgroundProcess(process.execPath, ['-e', 'process.stdout.write(process.env.PATH)'], cwd);
+  assert.equal(await waitForBackgroundJob(job, 10000), 'exit');
+  assert.equal(job.unread, system + delimiter + folder, 'background commands get the same PATH');
 });
 
 test('Grep 三种 output_mode、glob、大小写与 head_limit', async () => {

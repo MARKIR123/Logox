@@ -1,6 +1,7 @@
 import {spawn, type ChildProcess} from 'node:child_process';
 import {stopWindowsTree} from './windows-process.js';
 import {projectEnv} from '../project-env.js';
+import {withBundledRg} from './GrepTool/rg-path.js';
 import {appendFile, mkdir, open, readFile, writeFile} from 'node:fs/promises';
 import {dirname} from 'node:path';
 import {chunkDecoder} from './stream-decoding.js';
@@ -106,7 +107,7 @@ export function runProcess(
 ): Promise<ProcessResult> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const env = projectEnv(extraEnv);
+    const env = withBundledRg(projectEnv(extraEnv));
     const files = !onLine && metadata?.detachedOutput && metadata.logFile && autoBackground && autoBackground.afterMs <= timeoutMs
       ? new FileProcessOutput(metadata.logFile) : undefined;
     const child = spawnJob(command, args, {cwd, env, windowsHide: true, detached: process.platform !== 'win32'}, files);
@@ -576,7 +577,7 @@ export function startBackgroundProcess(
 ): Promise<BackgroundJob> {
   return new Promise((resolve, reject) => {
     const files = metadata?.detachedOutput && metadata.logFile ? new FileProcessOutput(metadata.logFile) : undefined;
-    const child = spawnJob(command, args, {cwd, env: projectEnv(), windowsHide: true, detached: process.platform !== 'win32'}, files);
+    const child = spawnJob(command, args, {cwd, env: withBundledRg(projectEnv()), windowsHide: true, detached: process.platform !== 'win32'}, files);
     child.once('exit', notifyExit);
     let started = false;
     child.once('error', error => {if (!started) reject(error);});

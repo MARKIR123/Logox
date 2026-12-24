@@ -69,7 +69,7 @@ test('auto 矩阵：普通开发操作直接放行，只有真正有风险的才
     const decide = (target: PermissionTarget) => f.engine.evaluate(target).decision;
     for (const command of ['npm test', 'npm ci --ignore-scripts', 'npm install left-pad', 'npm run build', 'pnpm lint', 'yarn build', 'node script.js', 'node --test dist/tests/a.test.js',
       'tsc --noEmit', 'git status', 'git diff HEAD~1', 'git log --oneline', 'git add src/a.ts', 'git commit -m "feat: x"', 'cargo test', 'go build ./...', 'python -m pytest', 'pytest -q',
-      'npm run build && npm test', 'npm test | tee log.txt', 'ls -la', 'mkdir out']) {
+      'npm run build && npm test', 'npm test | tee log.txt', 'ls -la', 'mkdir out', 'rg -n foo src', 'rg --pre-glob "*.pdf" foo']) {
       assert.equal(decide(shell(command)), 'allow', command);
       assert.equal(routineShell(command), true, command);
     }
@@ -77,7 +77,7 @@ test('auto 矩阵：普通开发操作直接放行，只有真正有风险的才
     assert.equal(decide({tool: 'read', paths: ['C:/Users/x/.logox/skills/a.md'], risky: true, effect: 'read'}), 'allow', '工作区外读取');
     assert.equal(decide({tool: 'mcp:playwright:browser_click', paths: [], risky: false, effect: 'unknown'}), 'allow');
     for (const command of ['curl https://example.com/a -o a', 'node -e "1"', 'python -c "print(1)"', 'sudo apt install x', 'npm install -g typescript', 'npm exec foo', 'npx foo', 'rm -rf dist',
-      'git push origin main', 'npm test && curl https://example.com', 'npm test $(whoami)', 'FOO=1 npm test', 'git checkout -- .', 'node script.js; pwsh -File x.ps1']) {
+      'git push origin main', 'npm test && curl https://example.com', 'npm test $(whoami)', 'FOO=1 npm test', 'rg --pre ./x.sh foo', 'rg --pre=./x.sh foo', 'rg "--hostname-bin" ./x.exe foo', 'npm test && rg --hostname-bin=./x.exe foo', 'git checkout -- .', 'node script.js; pwsh -File x.ps1']) {
       assert.equal(decide(shell(command)), 'review', command);
     }
     assert.equal(decide(write('../outside.txt', true)), 'review', '工作区外写入');
