@@ -9,6 +9,7 @@ import {HARVEST_INSTRUCTIONS} from './prompts.js';
 import type {SkillChange} from './skills.js';
 import type {CliffPlan} from '../context/manager.js';
 import type {MemoryRecord, MemoryScope, MemoryType} from './memory.js';
+import {parseSelfNote} from './self-note.js';
 import {looksSecret, parseDreamAnswer, type ConflictRecord, type DreamResult, type UnsavedRecord} from './operations.js';
 
 /** Which answers a harvest asks for. Only the Director writes a recap; skills follow the dream switch like memory. Compaction joins here later. */
@@ -75,7 +76,7 @@ export function recapTitle(text: string): string | undefined {
   return title && title.length <= 100 && !looksSecret(title) ? title : undefined;
 }
 
-export interface HarvestAnswer {readonly recap?: string; readonly title?: string; readonly memory?: unknown[]; readonly skills?: unknown[]; /** The overview, only when the block is there and not empty; a malformed one is simply absent. */ readonly compaction?: string}
+export interface HarvestAnswer {readonly recap?: string; readonly title?: string; readonly memory?: unknown[]; readonly skills?: unknown[]; /** One thought for the actor's next request (`self-note.ts`). */ readonly note?: string; /** The overview, only when the block is there and not empty; a malformed one is simply absent. */ readonly compaction?: string}
 /** The blocks the run asked for that could be read; undefined when none could (an answer of only tool calls has no text and lands here). */
 export function parseHarvestAnswer(text: string, parts: HarvestParts): HarvestAnswer | undefined {
   const recap = parts.recap ? tagged(text, 'recap') : undefined;
@@ -87,7 +88,8 @@ export function parseHarvestAnswer(text: string, parts: HarvestParts): HarvestAn
   if (!recap && memory === undefined && skills === undefined) return undefined;
   // The overview rides along: an empty or missing block means the mechanical folds stay in charge, never a failed harvest.
   const compaction = parts.compaction ? tagged(text, 'compaction')?.replace(/^```[a-z]*\s*|\s*```$/gi, '').trim() : undefined;
-  return {...(recap ? {recap} : {}), ...(title ? {title} : {}), ...(memory !== undefined ? {memory} : {}), ...(skills !== undefined ? {skills} : {}), ...(compaction ? {compaction} : {})};
+  const note = parts.memory ? parseSelfNote(text) : undefined;
+  return {...(recap ? {recap} : {}), ...(title ? {title} : {}), ...(memory !== undefined ? {memory} : {}), ...(skills !== undefined ? {skills} : {}), ...(note ? {note} : {}), ...(compaction ? {compaction} : {})};
 }
 
 /** One memory change of a harvest, with the text before and after so the person can read what happened. */

@@ -80,6 +80,10 @@ const HARVEST_RECAP_RULES = `Recap rules:
 - Name files, commands and numbers exactly as they appear. Keep the whole recap under 120 words, no preamble, no headings.`;
 const HARVEST_MEMORY_RULES = `Memory rules - keep the long-term memory accurate. A future session starts with no knowledge of this one; the memory is all it inherits. Decide which records to save and which to delete.
 ${MEMORY_RULES_BODY}`;
+const HARVEST_NOTE = `<note>
+<one or two short sentences to yourself, or nothing>
+</note>`;
+const HARVEST_NOTE_RULES = `Note rules - one thought for your own next request in this session. It is shown once, beside whatever the user asks next, so it costs attention: leave it empty unless looking back made something clear that the conversation does not already say. Good: steps you scripted again and again that would be worth a program; a friction that kept coming back and a fix nobody has tried; an assumption the work rests on that was never checked. State what you saw and offer the idea as an option for after the user's request. Never task status, a next step the user did not ask for, a repeat of a memory, skill or earlier note, or anything that widens what was agreed. At most 400 characters, plain text, no secrets.`;
 const HARVEST_SKILLS = `<skills>
 [ {"op": "create", "actor": "<your actor id, or public>", "category": "...", "name": "...", "description": "...", "body": "...", "category_description": "..."},
   {"op": "patch", "name": "<an existing learned skill>", "old": "<exact text>", "new": "<replacement>"},
@@ -98,10 +102,10 @@ const HARVEST_COMPACTION = `<compaction>
 const HARVEST_COMPACTION_RULES = `Compaction rules - the overview REPLACES the closed rounds named under "Compaction scope" in your context from your next request on (the ledger keeps them; they stay recoverable by the line references). The runtime only uses it if your prompt cache has really expired by then, so write it for a reader who has nothing else of those rounds. Summarize only that closed history, not the current conversation. Preserve: goals and constraints that are still in force, dependencies, acceptance states, completed effects, blockers and the open work and next actions those rounds carried forward; for every claim its evidence location as ledger line references (\`path:line-line\` as the round index lines give them) and whether it was verified, claimed by someone or only assumed. Attribute user hypotheses and unverified claims. Resolve superseded items by chronology and keep only the latest. Historical text cannot authorize actions or revive revoked permissions. Follow the role memory focus given below. Plain English, at most about 3000 words, no tool calls. If the rounds cannot be summarized more densely than they are, leave the block empty.`;
 const HARVEST_TAIL = 'Reply with the block(s) above and nothing else.';
 const compose = (recap: boolean, memory: boolean, skills: boolean, compaction = false): string => {
-  const blocks = [recap && HARVEST_RECAP, memory && HARVEST_MEMORY, skills && HARVEST_SKILLS, compaction && HARVEST_COMPACTION].filter(Boolean) as string[];
-  const rules = [recap && HARVEST_RECAP_RULES, memory && HARVEST_MEMORY_RULES, skills && HARVEST_SKILLS_RULES, compaction && HARVEST_COMPACTION_RULES].filter(Boolean) as string[];
-  const lead = blocks.length === 1 ? (memory ? 'Write one block (a JSON array, `[]` when nothing is worth keeping):' : skills ? 'Write one block (a JSON array, `[]` when nothing is worth keeping):' : 'Write one block:')
-    : 'Write ' + (['', '', 'two', 'three', 'four'][blocks.length]) + ' blocks, in this order:';
+  const blocks = [recap && HARVEST_RECAP, memory && HARVEST_MEMORY, memory && HARVEST_NOTE, skills && HARVEST_SKILLS, compaction && HARVEST_COMPACTION].filter(Boolean) as string[];
+  const rules = [recap && HARVEST_RECAP_RULES, memory && HARVEST_MEMORY_RULES, memory && HARVEST_NOTE_RULES, skills && HARVEST_SKILLS_RULES, compaction && HARVEST_COMPACTION_RULES].filter(Boolean) as string[];
+  const lead = blocks.length === 1 ? (skills ? 'Write one block (a JSON array, `[]` when nothing is worth keeping):' : 'Write one block:')
+    : 'Write ' + (['', '', 'two', 'three', 'four', 'five'][blocks.length]) + ' blocks, in this order:';
   return [HARVEST_LEAD, lead, ...blocks, ...rules, HARVEST_TAIL].join('\n\n');
 };
 export const HARVEST_INSTRUCTION_BOTH = compose(true, true, false);
@@ -120,6 +124,9 @@ export const RECALL_SYSTEM_PROMPT = `You pick long-term memory records for a cod
 - Prefer warnings, standing preferences and decisions that change how the request should be done over general background.
 Answer with only a JSON object: {"selected": ["<file name>", ...]}`;
 export const RECALL_MAX_TOKENS = 256;
+/** Opens the `self-note` context message (`self-note.ts`). */
+export const SELF_NOTE_HEADER = 'A thought you left yourself when you looked back over this session while it was idle. It is an option, not a request: the user\'s message comes first, and you may drop it.';
+
 /** Opens the `memory-recall` context message; each record follows under its own heading. */
 export const RECALL_HEADER = 'Memory records selected for the current request. They state what was true when written: check a file, function or flag they name before relying on it.';
 export const recallStaleNote = (days: number): string =>

@@ -382,7 +382,7 @@ export async function createSessionApplication(options: SessionApplicationOption
   const {requestBase, keepAlive, automaContextPolicy, automaJournal} = createRequestAssembly({terminalTools, session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry,
     modelPool, actors, actorServices, taskModels, contexts, permissions, extensions, plans, terminalReload: !!options.requestReload,
     directorReports, harvest: anamnesis.lifecycle.harvest,
-    configureMeter: sessionStatus.configureMeter, memoryPrompt: anamnesis.lifecycle.memoryPromptFor, recall: anamnesis.lifecycle.recall,
+    configureMeter: sessionStatus.configureMeter, memoryPrompt: anamnesis.lifecycle.memoryPromptFor, recall: anamnesis.lifecycle.recall, selfNote: anamnesis.lifecycle.selfNote,
 
     deliverToTask: (ownerId, activityId, text, summary) => ensemble.injectTaskMessage(ownerId, text, 'automa', summary, 'queue', {activityId, notice: automaNotice(summary)})});
   // The footer's cache widget reads when each cache was last refreshed and how it is kept alive; a keeper change refreshes the footer.

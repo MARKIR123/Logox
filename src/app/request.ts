@@ -68,6 +68,8 @@ export interface RequestAssemblyDeps {
   memoryPrompt(ownerId: string, cacheExpired: boolean): Promise<string>;
   /** The `memory-recall` context for this request, when a selection for the actor's current query has settled (`src/anamnesis/recall.ts`). */
   recall(ownerId: string, entries: readonly HistoryEntry[], boardPaths?: readonly string[]): RuntimeContextMessage | undefined;
+  /** The thought the actor's last harvest left for its next request, once (`src/anamnesis/self-note.ts`). */
+  selfNote(ownerId: string, entries: readonly HistoryEntry[]): Promise<RuntimeContextMessage | undefined>;
   /** Puts a message into a running task's inbox the way a peer message arrives (`EnsembleRuntime.injectTaskMessage()`, queued); false when the task cannot receive it now. */
   deliverToTask(ownerId: string, activityId: string, text: string, summary: string): Promise<boolean>;
 
@@ -75,7 +77,7 @@ export interface RequestAssemblyDeps {
 
 export function createRequestAssembly(deps: RequestAssemblyDeps) {
   const {session, cwd, stateDir, config, state, store, journal, deliveries, tools, toolRegistry, registry, modelPool, actors, actorServices,
-    taskModels, contexts, permissions, extensions, plans, harvest, directorReports, configureMeter, memoryPrompt, recall, deliverToTask} = deps;
+    taskModels, contexts, permissions, extensions, plans, harvest, directorReports, configureMeter, memoryPrompt, recall, selfNote, deliverToTask} = deps;
   const resources = extensions.resources;
   const environment = new EnvironmentState();
   const automaJournal = (sessionId: string) => join(stateDir, 'sessions', sessionId, 'subagents', 'automa.jsonl');
@@ -262,6 +264,8 @@ export function createRequestAssembly(deps: RequestAssemblyDeps) {
     }));
     const recalled = !assembly.validationOnly && recall(context.ownerId, entries, board?.paths);
     if (recalled) contextUpdates.push(recalled);
+    const noted = !assembly.validationOnly && !context.via && await selfNote(context.ownerId, entries);
+    if (noted) contextUpdates.push(noted);
     if (planChange) contextUpdates.push(createRuntimeContextMessage('task-state', planChange.text, {slot: 'plan', token: planChange.token}));
     for (const [slot, text] of [['restriction', restriction], ['handoff', pending ? PENDING_HANDOFF_HEADER + '\n' + pending : '']] as const) {
       const previous = history.findLast(message => message.role === 'context' && message.kind === 'task-state' &&

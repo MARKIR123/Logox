@@ -668,6 +668,29 @@ test('a cold cache (past its lifetime) or an unknown lifetime uses the transcrip
   } finally {mock.timers.reset(); await expired.close();}
 });
 
+test('a note from the look back joins the next message once, after a reopen too, and shows as a row', async () => {
+  const f = await appFixture({ttl: 300});
+  try {
+    f.control.answer = '<memory>[]</memory>\n<skills>[]</skills>\n<note>The export script was written three times; it could be a program.</note>';
+    const app = await f.open();
+    await speak(app, 'Export the report again.');
+    const run = await app.anamnesis.runNow('dream').done;
+    assert.equal(run.status, 'completed');
+    await app.close();
+    const again = await f.open();
+    const notesIn = (req: ModelRequest) => req.messages.filter(message => message.role === 'context' && message.kind === 'self-note');
+    assert.equal(real(f.seen).flatMap(notesIn).length, 0, 'nothing before the user writes');
+    await speak(again, 'Now rename the column.');
+    await speak(again, 'And sort it by date.');
+    const [second, third] = real(f.seen).slice(-2);
+    assert.deepEqual([notesIn(second!).length, notesIn(third!).length], [1, 1], 'delivered with one message and then plain history');
+    assert.match(notesIn(second!)[0]!.text, /the user's message comes first, and you may drop it\.\nThe export script was written three times/);
+    const asked = second!.messages.findIndex(message => message.role === 'user' && message.text.includes('rename the column'));
+    assert.ok(asked >= 0 && second!.messages.indexOf(notesIn(second!)[0]!) > asked, 'it follows the request it accompanies');
+    assert.equal(again.store.getSnapshot().messages.filter(message => message.notice?.label === 'Note to self').length, 1);
+  } finally {await f.close();}
+});
+
 test('user activity aborts a running harvest: nothing is applied, no card, no notice', async () => {
   const f = await appFixture({ttl: 300, hold: true});
   try {

@@ -69,6 +69,8 @@ export interface RunnerDeps {
   skills?: SkillStore;
   /** Stores the overview a harvest wrote as a pending fold of the actor's context (`context/manager.ts:ContextManager.stageFold()`); undefined when it cannot be used. */
   stageFold?(ownerId: string, plan: CliffPlan, text: string, request: ModelRequest, touchedAt: number): Promise<{before: number; after: number; window: number} | undefined>;
+  /** Keeps the thought a harvest left for the actor's next request; undefined clears an undelivered one (`self-note.ts:SelfNotes.set()`). */
+  keepNote?(ownerId: string, text: string | undefined): Promise<void>;
   gitStatus?(cwd: string): Promise<string>;
   /** `YYYY-MM-DD` of today. */
   today?(): string;
@@ -156,6 +158,8 @@ export class AnamnesisRunner implements AnamnesisDriver {
       // The overview is only staged here: it becomes the actor's view at its next real request, and only if the cache expired by then.
       let fold: {before: number; after: number; window: number} | undefined;
       if (answer.compaction && source.fold) {try {fold = await this.deps.stageFold?.(ownerId, source.fold, answer.compaction, source.request, touchedAt);} catch {fold = undefined;}}
+      // A note that cannot be saved is lost, never a failed harvest.
+      if (parts.memory) await this.deps.keepNote?.(ownerId, answer.note).catch(() => {});
       if (note?.stage) await this.deps.watermarks.save('recap', marksOf(owners));
       // A missing skills block is an empty one; an unreadable memory block leaves the material to be reviewed again.
       const covered = answer.memory !== undefined || (!parts.memory && answer.skills !== undefined);
@@ -166,7 +170,7 @@ export class AnamnesisRunner implements AnamnesisDriver {
         ...(unsaved.length ? {unsaved} : {}), ...(conflicts.length ? {conflicts} : {})};
       const percent = (tokens: number, window: number) => Math.round(tokens / window * 100) + '%';
       const folded = fold ? 'Context compaction staged (' + percent(fold.before, fold.window) + ' to ' + percent(fold.after, fold.window) + ' of the window). It applies at the next request only if the prompt cache has expired by then; otherwise it is dropped.' : '';
-      const detail = [note?.detail, dream ? dreamDetail(dream) : '', coverage, learned ? skillsDetail(learned) : '', folded].filter(Boolean).join('\n\n');
+      const detail = [note?.detail, dream ? dreamDetail(dream) : '', coverage, learned ? skillsDetail(learned) : '', answer.note && this.deps.keepNote ? 'Note for the next request: ' + answer.note : '', folded].filter(Boolean).join('\n\n');
       if (note?.stage) return {...note, detail, harvest: report};
       const memoryStage = dream ? dreamStage(dream) : 'Nothing new to remember';
       const learnedText = skillChanges.length ? 'learned ' + skillChanges.length + (skillChanges.length === 1 ? ' skill' : ' skills') : '';

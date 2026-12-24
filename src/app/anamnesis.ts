@@ -33,6 +33,7 @@ import {DIRECTOR_ID, isDirector} from '../runtime/director-id.js';
 import type {RuntimeStore} from '../runtime/store.js';
 import type {HistoryEntry, Journal} from '../store/journal.js';
 import {MemoryRecall} from '../anamnesis/recall.js';
+import {SelfNotes} from '../anamnesis/self-note.js';
 
 /** Harvests that finish within this long of each other share one notice. */
 export const NOTICE_COALESCE_MS = 3000;
@@ -82,7 +83,7 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
   const dataDir = deps.dataDir ?? dirname(stateDir);
   const memory = new MemoryStore(cwd, homeDir, deps.snapshots, deps.history?.memory.bind(deps.history));
   const readState = new LearnedReadState(dataDir, options.wall);
-  const watermarks = new WatermarkStore(join(stateDir, 'sessions', session));
+  const watermarks = new WatermarkStore(join(stateDir, 'sessions', session)), selfNotes = new SelfNotes(join(stateDir, 'sessions', session));
   const preferenceFile = new StateFile(join(homeDir, '.logox', 'anamnesis.json'), settingsSchema);
   let preferences: z.infer<typeof settingsSchema> | undefined;
   try {preferences = await preferenceFile.read();} catch {preferences = undefined;}
@@ -152,6 +153,7 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
       const staged = await contexts.stageFold({sessionId: session, ownerId}, plan, text, request, touchedAt);
       return staged && {before: staged.before, after: staged.after, window: staged.window};
     },
+    keepNote: (ownerId, text) => selfNotes.set(ownerId, text),
     ...(options.today ? {today: options.today} : {}),
   });
   // The harvest of one actor's last request (see `anamnesis/harvest.ts`): `harvest` owns its timing, `service` its runs and cards.
@@ -475,6 +477,7 @@ export async function createAnamnesis(deps: AnamnesisAppDeps) {
     harvest,
     /** The `memory-recall` context for this request of `ownerId`, when a selection for its current query has settled (see `recall.ts`). */
     recall: (ownerId: string, entries: readonly HistoryEntry[], boardPaths?: readonly string[]) => recallReady ? recall.next(ownerId, entries, boardPaths) : undefined,
+    selfNote: (ownerId: string, entries: readonly HistoryEntry[]) => selfNotes.next(ownerId, entries),
     async close() {
       recall.dispose();
       harvest.dispose();
