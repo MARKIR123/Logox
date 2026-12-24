@@ -1,6 +1,7 @@
 /** The start page: the sea fills it, the last sessions lie on a sheet of glass, and the words of the hour stand in the sky. Layout and words only; the picture is `sea.ts`. */
 import {taglineFor} from '../appearance/emblem.js';
 import {mixHex} from '../appearance/colors.js';
+import {isLightTheme} from '../appearance/lighting.js';
 import {palette} from '../appearance/theme.js';
 import {themeRevision} from '../../config/theme-palette.js';
 import {uiSettings} from '../../config/ui-settings.js';
@@ -11,6 +12,7 @@ import {readable} from './block.js';
 import {MARK_SIZE, markArt, markSizeFor, type Mark} from './mark.js';
 import {hexOf, Sea, type Lamp} from './sea.js';
 import {glassLook, glassSheet, type Ink, type SheetRow} from './sheet.js';
+import {Snow, weatherAt, type Weather} from './weather.js';
 
 /** Rows at the foot of the page where the critters stand. */
 const TROUPE = 6;
@@ -82,22 +84,33 @@ function lampAt(pointer: StartPaint['pointer'], now: number, motion: boolean): L
   return hand.k > 0.01 ? {x: hand.x, y: hand.y, k: Math.round(hand.k * 50) / 50} : undefined;
 }
 
-interface Stage {readonly model: StartModel; readonly width: number; readonly height: number; readonly theme: number; readonly sea: Sea; readonly layout: Layout; glass?: {readonly at: number; readonly chosen: number; readonly browse: boolean; readonly rows: readonly (readonly SideSegment[])[]}}
+interface Stage {readonly model: StartModel; readonly width: number; readonly height: number; readonly theme: number; readonly weather: Weather; readonly sea: Sea; readonly snow?: Snow | undefined; readonly layout: Layout; glass?: {readonly at: number; readonly chosen: number; readonly browse: boolean; readonly rows: readonly (readonly SideSegment[])[]}}
 let stage: Stage | undefined;
 /** Facts, size and theme fix the layout; a tick only paints. */
-function stageFor(model: StartModel, width: number, height: number): Stage | undefined {
-  const theme = themeRevision();
-  if (stage?.model === model && stage.width === width && stage.height === height && stage.theme === theme) return stage;
+function stageFor(model: StartModel, width: number, height: number, now: number): Stage | undefined {
+  const theme = themeRevision(), weather = weatherAt(now);
+  if (stage?.model === model && stage.width === width && stage.height === height && stage.theme === theme && stage.weather === weather) return stage;
   const layout = startLayout(model, width, height);
   if (!layout) return stage = undefined;
-  return stage = {model, width, height, theme, layout, sea: new Sea({width, height: height * 2, mark: layout.mark, size: layout.size, markX: layout.markX, markY: layout.markRow * 2})};
+  const {mark, size, markX, list} = layout, markY = layout.markRow * 2, art = markArt(mark, size);
+  // The pane begins on a lower half: the half above it is the ledge that snow lies on.
+  const snow = weather === 'snow' ? new Snow({width, height: height * 2, horizon: markY + Math.round(16 * art.scale), day: isLightTheme(), art, markX, markY, ledges: list ? [{x: list.x, y: list.y * 2 - 2, width: list.width}] : []}) : undefined;
+  return stage = {model, width, height, theme, weather, layout, snow, sea: new Sea({width, height: height * 2, mark, size, markX, markY})};
+}
+/** How long the page has been standing open: snow keeps settling on it. A page that was away for a minute begins again. */
+const SNOWED = 90_000;
+let open: {readonly since: number; readonly last: number} | undefined;
+function lainAt(now: number, motion: boolean): number {
+  open = {since: open && now >= open.last && now - open.last < 60_000 ? open.since : now, last: now};
+  return motion ? now - open.since : SNOWED;
 }
 
 export const retroStart: StartShell = (model, paint): StartFrame | undefined => {
   const {width, height, pointer, now, motion, pick} = paint;
-  const scene = stageFor(model, width, height);
+  const scene = stageFor(model, width, height, now);
   if (!scene) return undefined;
   const {layout} = scene, own = markArt(layout.mark, layout.size).width, time = motion ? now % 86_400_000 : STILL, pixels = scene.sea.paint(time, lampAt(pointer, now, motion));
+  scene.snow?.paint(pixels, time, lainAt(now, motion), motion && pointer ? {x: pointer.x, y: pointer.y * 2 + 0.5} : undefined);
   const lines: SideSegment[][] = [], words = new Map<number, Ink[]>(), {list} = layout;
   const tagline = taglineFor(uiSettings().tagline), version = model.version ? 'v' + model.version : '';
   const wordX = layout.mark === 'light' ? 2 : layout.markX, limit = layout.mark === 'light' ? layout.markX - 4 : own;
