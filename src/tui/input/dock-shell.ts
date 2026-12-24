@@ -2,6 +2,7 @@ import {familyPart} from '../appearance/family.js';
 import type {MenuShell} from '../commands/menu-shell.js';
 import {retroComposer} from '../retro/composer.js';
 import {retroFooter} from '../retro/footer.js';
+import {retroFolded} from '../retro/question.js';
 import {retroInboxShell, retroTray} from '../retro/inbox.js';
 import {TimelineLight} from '../retro/light.js';
 import {retroMenu} from '../retro/menu.js';
@@ -21,6 +22,8 @@ interface DockShell {
   readonly footer: FooterShell;
   readonly menu?: MenuShell;
   readonly loginRows?: typeof loginWizardRows;
+  /** Sign-in lies on the same sheet as a member's question, over the page that is open; put aside it is this one row. */
+  readonly loginFolded?: typeof retroFolded;
 }
 
 export const startShell = familyPart<StartShell | undefined>(undefined, retroStart);
@@ -28,5 +31,5 @@ export const startShell = familyPart<StartShell | undefined>(undefined, retroSta
 export const lightShell = familyPart<(() => TimelineLight) | undefined>(undefined, () => new TimelineLight());
 export const dockShell = familyPart<DockShell>(
   {composer: classicComposer, inbox: classicInboxShell, footer: classicFooter},
-  {composer: retroComposer, inbox: retroInboxShell, tray: retroTray, footer: retroFooter, menu: retroMenu, loginRows: loginWizardRows},
+  {composer: retroComposer, inbox: retroInboxShell, tray: retroTray, footer: retroFooter, menu: retroMenu, loginRows: loginWizardRows, loginFolded: retroFolded},
 );

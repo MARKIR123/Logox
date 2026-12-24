@@ -24,7 +24,7 @@ import type {Pages} from '../commands/pages.js';
 import type {CommandSurfaces} from '../commands/surfaces.js';
 import {loadConfig} from '../config/config.js';
 import {effortSchema} from '../config/model-preferences.js';
-import {markOnboardingDone, markOnboardingSkipped, ONBOARDING_VERSION} from '../config/onboarding-preferences.js';
+import {markOnboardingDone, ONBOARDING_VERSION} from '../config/onboarding-preferences.js';
 import type {UiPreferences} from '../config/ui-settings.js';
 import {sanitizeUserName, USER_NAME_MAX_CELLS} from '../config/user-profile.js';
 import type {ContextManager} from '../context/manager.js';
@@ -81,6 +81,8 @@ export interface SubmitDeps {
   notice: Notice; receipt: Receipt;
   queryResult(owner: string, title: string, query: () => Promise<string | {text: string; lines: readonly ResultLine[]} | undefined>): Promise<void>;
   input: Pick<InputDelivery, 'beginTask' | 'dispatchInput' | 'ownerIsBusy'>;
+  /** The four pages of the first setup, opened again. */
+  setUp(owner: string): Promise<void> | void;
   modelSelection: Pick<ModelSelection, 'isSelecting' | 'saveSelection' | 'saveEffort' | 'impact' | 'openThinking' | 'openModels' | 'modelCommand' | 'typedBinding' | 'rememberProvider' | 'markedList' | 'current'>;
   providers: Pick<ProviderManagement, 'wizardRows' | 'loginWizard' | 'removeProvider'>;
   pages: Pick<Pages, 'openSettings' | 'openTheme' | 'openEnsemble' | 'pageActions'>;
@@ -93,8 +95,13 @@ export interface SubmitDeps {
 export function createSubmit(deps: SubmitDeps) {
   const {session, cwd, homeDir, state, env, resourceOptions, store, journal, surfaces, authentication, ensemble, permissions, tools, toolRegistry,
     actors, actorServices, plans, resources, contexts, registry, modelPool, owners, memory, anamnesis, shellJobs, ui, signal, notice, receipt, queryResult, input, modelSelection,
-    providers, pages, buildContext, sessionCommand, requireIdle} = deps;
+    providers, pages, buildContext, sessionCommand, requireIdle, setUp} = deps;
   const {beginTask, dispatchInput, ownerIsBusy} = input;
+  /** Without a model a message has nowhere to go: say so before it leaves the composer. A member with a model of its own can still be asked. */
+  const requireModel = (owner: string) => {
+    if (modelSelection.current().model || !isDirector(owner) && actors.find(owner)?.defaultModel?.model) return;
+    throw new InputRejected('No model is connected yet. Run /setup to connect one.');
+  };
   const anamnesisCommand = createAnamnesisCommand({surfaces, anamnesis, registry, modelPool, receipt, env, ...(deps.editFile ? {editFile: deps.editFile} : {})});
   const jobsCommand = createJobsCommand({surfaces, shellJobs});
   const tasksCommand = createTasksCommand({surfaces, store, session, actors, deliveries: () => actorServices.deliveries.snapshot(), journalPath: () => tools.automa?.journalPath?.(session),
@@ -214,6 +221,8 @@ export function createSubmit(deps: SubmitDeps) {
       if (ensemble.isBusy() && (text !== '/login openai-auth' || !authentication.accounts?.view().items.length)) {
         throw new InputRejected('Tasks are running. Wait or cancel before logging in.');
       }
+      // The command is done once the page is open: the composer is free again, and a page put aside does not hold it.
+      if (text === '/setup') {void setUp(source); return;}
       state.loginOwner = source;
       const target = text.startsWith('/login ') ? text.slice(7).trim() : '';
       // A known provider jumps to its key flow, account flow or edit menu in the wizard; any other name is an error.
@@ -221,11 +230,10 @@ export function createSubmit(deps: SubmitDeps) {
       const outcome = await providers.loginWizard(source, target || undefined);
       if (outcome === 'selected') return;
       if (outcome === 'cancelled') {
-        if (text === '/setup') markOnboardingSkipped(ONBOARDING_VERSION, homeDir);
-        notice(text === '/setup' ? 'Setup closed without changes.' : 'Login wizard closed without changes.', 'command_result', source, undefined, {presentation: 'silent'});
+        notice('Login wizard closed without changes.', 'command_result', source, undefined, {presentation: 'silent'});
       } else if (outcome !== 'failed') {
         markOnboardingDone(ONBOARDING_VERSION, homeDir);
-        receipt(text === '/setup' ? 'Setup complete! Model preference activated.' : 'Provider changes saved.', 'status', undefined, source);
+        receipt('Provider changes saved.', 'status', undefined, source);
       }
       return;
     }
@@ -419,6 +427,7 @@ export function createSubmit(deps: SubmitDeps) {
       const {owner, body} = mention;
       surfaces.requestWindow(owner);
       if (!body) return;
+      requireModel(owner);
       await beginTask();
       if (ownerIsBusy(owner)) {
         // The target is mid-round: hold the message above the composer (not in the timeline) until the round ends or Send now steers it.
@@ -428,6 +437,7 @@ export function createSubmit(deps: SubmitDeps) {
       await dispatchInput(owner, body, isDirector(owner) ? owner : 'direct', attachmentsFor(body));
       return;
     }
+    requireModel(source);
     await beginTask();
     if (ownerIsBusy(source)) {
       // The target is mid-round: hold the message above the composer (not in the timeline) until the round ends or Send now steers it.

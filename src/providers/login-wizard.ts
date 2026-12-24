@@ -21,6 +21,21 @@ export interface WizardQuestion {
   readonly multiSelect?: boolean;
   readonly allowEmpty?: boolean;
   readonly defaultSelected?: readonly string[];
+  /** Where a guided run stands; shown instead of the number of pages in this form. */
+  readonly step?: {readonly at: number; readonly of: number};
+  /** What the empty input row says. */
+  readonly placeholder?: string;
+  /** What Enter and Esc do on this page, in one or two words. */
+  readonly enterLabel?: string;
+  readonly escLabel?: string;
+  /** Why the page is asked again. */
+  readonly error?: string;
+  /** Asked again: what was typed the last time is still there. */
+  readonly keepDraft?: boolean;
+  /** The cursor rests on this option, before anything is chosen: a page can show what the choice means. */
+  /** The whole troupe stands on the page, not only the one who asks. */
+  readonly everyone?: boolean;
+  readonly onHighlight?: (id: string) => void;
 }
 export type WizardAnswer = {readonly status: 'answered'; readonly value: string; readonly selected?: readonly string[]}
   | {readonly status: 'cancelled'}
@@ -104,7 +119,7 @@ const menu = (question: string, options: readonly WizardOption[]): WizardQuestio
   ({title: 'Providers', question, options, hideCustomInput: true});
 const field = (question: string, extra: Partial<WizardQuestion> = {}): WizardQuestion =>
   ({title: 'Providers', question, ...extra});
-const protocols = [option('completions', 'Chat Completions'), option('responses', 'Responses'), option('anthropic', 'Anthropic Messages')];
+export const protocols = [option('completions', 'Chat Completions'), option('responses', 'Responses'), option('anthropic', 'Anthropic Messages')];
 const words = (value: string): string[] => value.split(/[\s,]+/u).filter(Boolean);
 const unique = (items: readonly string[]): string[] => [...new Set(items.map(item => item.trim()).filter(Boolean))];
 const sameModels = (a: readonly string[], b: readonly string[]): boolean =>
@@ -112,26 +127,18 @@ const sameModels = (a: readonly string[], b: readonly string[]): boolean =>
 function protocol(record: WizardProviderRecord): string {
   return record.kind === 'anthropic' ? 'anthropic' : record.api ?? 'completions';
 }
-function withProtocol(record: WizardProviderRecord, value: string): WizardProviderRecord {
+export function withProtocol(record: WizardProviderRecord, value: string): WizardProviderRecord {
   const {api: _api, ...rest} = record;
   if (value === 'anthropic') return {...rest, kind: 'anthropic'};
   if (value !== 'completions' && value !== 'responses') throw new Error('Invalid wire protocol.');
   return {...rest, kind: 'openai_compat', api: value};
 }
-function fromRow(row: WizardProviderRow): WizardProviderRecord {
+export function fromRow(row: WizardProviderRow): WizardProviderRecord {
   return {
     name: row.name, base_url: row.baseUrl ?? '', kind: row.kind === 'anthropic' ? 'anthropic' : 'openai_compat',
     ...(row.default_model ? {default_model: row.default_model} : {}),
     ...(row.api ? {api: row.api} : {}), models: [...row.models ?? []], ...(!row.custom ? {catalog: true} : {}),
   };
-}
-
-/** Optional first-run step: returns the typed name, or undefined when skipped (empty Enter or Esc). */
-export async function askPreferredName(ask: WizardAsk): Promise<string | undefined> {
-  const answer = await ask({title: 'Welcome', question: 'What should Logox call you?', allowEmpty: true,
-    detail: 'Optional. Enter or Esc skips; change it later with /name.'});
-  if (answer.status !== 'answered' || answer.value === '__cancel') return undefined;
-  return answer.value.trim() || undefined;
 }
 
 /** Esc on a page: go back to the page before it instead of ending the wizard. */

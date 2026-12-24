@@ -23,7 +23,7 @@ const LIST_MAX = 104, RECENT = 3, STILL = 5200, LAMP_IN = 220, LAMP_REST = 3000;
 /** The glass is a slow surface: it follows the water at this pace (ms). */
 const GLASS_MS = 180;
 
-interface Line {readonly left: string; readonly middle: string; readonly right: string; readonly sessionId?: string; /** Said in passing. */ readonly quiet?: boolean; /** Keys and what they do. */ readonly keys?: readonly (readonly [string, string])[]}
+interface Line {readonly left: string; readonly middle: string; readonly right: string; readonly sessionId?: string; /** Said in passing. */ readonly quiet?: boolean; /** Said to the person. */ readonly hello?: boolean; /** Keys and what they do. */ readonly keys?: readonly (readonly [string, string])[]}
 const BROWSE = 'Ctrl+R';
 const NOTHING: Line = {left: '', middle: '', right: ''};
 /** `Label  words` lines the runtime wrote for the arrival. */
@@ -38,20 +38,23 @@ function factsOf(lines: readonly string[]): Line[] {
  * commands have their menu. Before a model is set up, how to do that takes the place of the sessions.
  */
 function listOf(model: StartModel, room: number, small: boolean): Line[] {
+  const hello: Line[] = model.greeting ? [{...NOTHING, left: model.greeting, hello: true}] : [];
   const facts = factsOf(model.details ?? []), stop = facts.find(line => /^(Stopped at|Last turn|Open plan)$/.test(line.left))?.middle;
   const recent = model.recent.slice(0, RECENT).map((item, index): Line => ({left: item.title, middle: index === 0 && stop || item.status, right: item.when, sessionId: item.sessionId}));
-  const rows = (recent.length ? recent : factsOf(model.info.slice(1))).slice(0, Math.max(0, room));
+  // Until a model is connected the page says how to, and does not invite to type.
+  const first = factsOf(model.info.slice(1));
+  const rows = (recent.length ? recent : [...hello, ...first]).slice(0, Math.max(0, room));
   if (small) return rows;
   const waiting = facts.filter(line => /^(Waiting|Board)$/.test(line.left)).slice(0, 1).map(line => ({...line, quiet: true}));
   const keys: Line = {left: '', middle: '', right: '', keys: recent.length
-    ? [['Enter', 'Open'], ...(recent.length > 1 ? [['↑↓', 'Choose']] as const : []), [BROWSE, 'All sessions'], ['Type', 'to start new']] : [['Type', 'to start'], ['/', 'Commands'], [BROWSE, 'Other sessions']]};
+    ? [['Enter', 'Open'], ...(recent.length > 1 ? [['↑↓', 'Choose']] as const : []), [BROWSE, 'All sessions'], ['Type', 'to start new']] : [...(first.length ? [] : [['Type', 'to start']] as const), ['/', 'Commands'], [BROWSE, 'Other sessions']]};
   const gap = rows.length ? [NOTHING] : [];
   if (rows.length + gap.length + 1 > room) return rows;
   return [...rows, ...(rows.length + waiting.length + gap.length + 1 <= room ? waiting : []), ...gap, keys];
 }
 
 interface Layout {readonly mark: Mark; readonly size: number; readonly markX: number; readonly markRow: number; readonly title: number; readonly list: {readonly x: number; readonly y: number; readonly width: number; readonly lines: readonly Line[]} | undefined}
-export function startLayout(model: StartModel, width: number, height: number): Layout | undefined {
+export function startLayout(model: StartModel, width: number, height: number, bare = false): Layout | undefined {
   if (width < 28 || height < 9) return undefined;
   const mark: Mark = height < 14 || width < 76 ? 'light' : width < 98 ? 'word' : 'full', small = mark === 'light';
   // The name grows with the window. The water keeps more than half of the page: it is the picture, the name only stands in it.
@@ -62,7 +65,7 @@ export function startLayout(model: StartModel, width: number, height: number): L
   const markX = small ? Math.max(12, Math.round(width * 0.66) - 8) : Math.floor((width - own) / 2);
   const sea = markRow + markRows, paneWidth = Math.min(LIST_MAX, width - (width < 60 ? 0 : 8));
   // One row of open water stays above the slab, and enough below the horizon for the reflection.
-  const lines = listOf(model, height - 2 - (sea + (small ? 1 : 4)), small), count = lines.length;
+  const lines = bare ? [] : listOf(model, height - 2 - (sea + (small ? 1 : 4)), small), count = lines.length;
   const list = count > 0 ? {x: Math.floor((width - paneWidth) / 2), width: paneWidth, y: Math.max(sea + (small ? 1 : 4), Math.min(height - 1 - count - TROUPE, sea + 10 + Math.round((markRows - 8) / 2))), lines} : undefined;
   return {mark, size, markX, markRow, title: small ? markRow + 3 : Math.max(0, markRow - 2 - Math.floor((markRow - 3) / 4)), list};
 }
@@ -87,7 +90,7 @@ function lampAt(pointer: StartPaint['pointer'], now: number, motion: boolean): L
   return hand.k > 0.01 ? {x: hand.x, y: hand.y, k: Math.round(hand.k * 50) / 50} : undefined;
 }
 
-interface Stage {readonly model: StartModel; readonly width: number; readonly height: number; readonly theme: number; readonly weather: Weather; readonly sea: Sea; readonly falling: Falling | undefined; readonly layout: Layout; glass?: {readonly at: number; readonly chosen: number; readonly browse: boolean; readonly rows: readonly (readonly SideSegment[])[]}}
+interface Stage {readonly model: StartModel; readonly bare: boolean; readonly width: number; readonly height: number; readonly theme: number; readonly weather: Weather; readonly sea: Sea; readonly falling: Falling | undefined; readonly layout: Layout; glass?: {readonly at: number; readonly chosen: number; readonly browse: boolean; readonly rows: readonly (readonly SideSegment[])[]}}
 let stage: Stage | undefined;
 /** The weather of the day, or the one the person chose. Northern lights need the night. */
 function weatherOf(now: number): Weather {
@@ -96,15 +99,15 @@ function weatherOf(now: number): Weather {
 }
 const FALLING: Readonly<Record<Weather, (plan: WeatherPlan) => Falling | undefined>> = {clear: () => undefined, rain: plan => new Rain(plan), snow: plan => new Snow(plan), aurora: plan => new Aurora(plan)};
 /** Facts, size and theme fix the layout; a tick only paints. */
-function stageFor(model: StartModel, width: number, height: number, now: number): Stage | undefined {
+function stageFor(model: StartModel, width: number, height: number, now: number, bare: boolean): Stage | undefined {
   const theme = themeRevision(), weather = weatherOf(now);
-  if (stage?.model === model && stage.width === width && stage.height === height && stage.theme === theme && stage.weather === weather) return stage;
-  const layout = startLayout(model, width, height);
+  if (stage?.model === model && stage.bare === bare && stage.width === width && stage.height === height && stage.theme === theme && stage.weather === weather) return stage;
+  const layout = startLayout(model, width, height, bare);
   if (!layout) return stage = undefined;
   const {mark, size, markX, list} = layout, markY = layout.markRow * 2, art = markArt(mark, size);
   // The pane begins on a lower half: the half above it is the ledge that rain and snow meet.
   const falling = FALLING[weather]({width, height: height * 2, horizon: markY + Math.round(16 * art.scale), day: isLightTheme(), art, markX, markY, ledges: list ? [{x: list.x, y: list.y * 2 - 2, width: list.width}] : []});
-  return stage = {model, width, height, theme, weather, layout, falling, sea: new Sea({width, height: height * 2, mark, size, markX, markY})};
+  return stage = {model, bare, width, height, theme, weather, layout, falling, sea: new Sea({width, height: height * 2, mark, size, markX, markY})};
 }
 /** How long the page has been standing open: snow keeps settling on it. A page that was away for a minute begins again. */
 const SNOWED = 90_000;
@@ -115,8 +118,8 @@ function lainAt(now: number, motion: boolean): number {
 }
 
 export const retroStart: StartShell = (model, paint): StartFrame | undefined => {
-  const {width, height, pointer, now, motion, pick} = paint;
-  const scene = stageFor(model, width, height, now);
+  const {width, height, pointer, now, motion, pick, bare = false} = paint;
+  const scene = stageFor(model, width, height, now, bare);
   if (!scene) return undefined;
   const {layout} = scene, own = markArt(layout.mark, layout.size).width, time = motion ? now % 86_400_000 : STILL, pixels = scene.sea.paint(time, lampAt(pointer, now, motion));
   scene.falling?.paint(pixels, time, lainAt(now, motion), motion && pointer ? {x: pointer.x, y: pointer.y * 2 + 0.5} : undefined);
@@ -163,7 +166,7 @@ function keysOf(line: Line, width: number): {readonly x: number; readonly key: s
 function sheetRows(lines: readonly Line[], width: number, chosen: number, browse: boolean): SheetRow[] {
   // Facts and key names are read over moving light: quieter than a title, but well clear of the muted grey a still page can afford.
   const soft = mixHex(palette.fg, palette.muted, 0.55);
-  const recent = lines.some(line => line.sessionId), widest = Math.max(...lines.map(line => displayWidth(line.left)));
+  const recent = lines.some(line => line.sessionId), widest = Math.max(...lines.map(line => line.hello ? 0 : displayWidth(line.left)));
   const tab = recent ? Math.max(16, Math.round(width * 0.42)) : Math.min(Math.round(width / 2), 4 + widest + 4);
   return lines.map((line, index): SheetRow => {
     if (line.keys) {
@@ -173,7 +176,7 @@ function sheetRows(lines: readonly Line[], width: number, chosen: number, browse
       })};
     }
     const lit = !!line.sessionId && index === chosen, right = width - 2 - displayWidth(line.right), end = line.right ? right - 3 : width - 2, middle = width >= 56 ? line.middle : '';
-    const inks: Ink[] = [{x: 4, text: clipEllipsis(line.left, Math.max(1, (middle ? tab - 3 : end) - 4)), color: lit ? palette.user : line.quiet ? soft : palette.fg, bold: !line.quiet && (!!line.sessionId || !!line.middle)}];
+    const inks: Ink[] = [{x: 4, text: clipEllipsis(line.left, Math.max(1, (middle ? tab - 3 : end) - 4)), color: lit ? palette.user : line.quiet ? soft : palette.fg, bold: !line.quiet && (!!line.hello || !!line.sessionId || !!line.middle)}];
     if (middle) inks.push({x: tab, text: clipEllipsis(middle, Math.max(1, end - tab)), color: lit ? palette.fg : soft});
     if (line.right) inks.push({x: right, text: line.right, color: lit ? palette.fg : soft});
     if (lit) inks.unshift({x: 2, text: '❯', color: palette.user, bold: true});

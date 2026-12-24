@@ -54,7 +54,7 @@ test('first-time project welcome presents calm /studio, /skills and Echoes guide
   assert.doesNotMatch(body, /new in \/anamnesis/);
 
   const unconfigured = formatWelcomeBody({modelLabel: undefined});
-  assert.match(unconfigured.body, /Run \/login/);
+  assert.match(unconfigured.body, /No model is connected yet\.\n  \/setup    Connect a model/);
   assert.match(unconfigured.body, /\/studio/);
   assert.match(unconfigured.body, /\/skills/);
   assert.match(unconfigured.body, /Alt\+F/);

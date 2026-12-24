@@ -9,7 +9,6 @@ import {loadConfig} from '../src/config/config.js';
 import {commandCatalog} from '../src/commands.js';
 import {EnvironmentState, formatEnvironment, type ExecutionEnvironment} from '../src/context/environment.js';
 import {composeBaseSystemPrompt, PROMPT_CACHE_BOUNDARY} from '../src/prompts/boundary.js';
-import {askPreferredName, type WizardAnswer, type WizardQuestion} from '../src/providers/login-wizard.js';
 import {ONBOARDING_VERSION, markOnboardingDone, readOnboardingPrefs, shouldOfferOnboarding} from '../src/config/onboarding-preferences.js';
 import {loadUserName, sanitizeUserName, saveUserName, setUserLabel, USER_NAME_MAX_CELLS, userLabel} from '../src/config/user-profile.js';
 import {RuntimeStore} from '../src/runtime/store.js';
@@ -19,7 +18,6 @@ import type {ModelRequest} from '../src/runtime/messages.js';
 import {synopsisBlock} from '../src/context/synopsis.js';
 
 const baseEnv: ExecutionEnvironment = {model: 'p/m', effort: 'auto', permission: 'default', directory: '/w', scratchpad: '/s', rules: 'abc', services: []};
-const answering = (answer: WizardAnswer) => async (_question: WizardQuestion) => answer;
 
 test('sanitizeUserName strips control characters, collapses whitespace and caps display cells', () => {
   assert.equal(sanitizeUserName('  Ada\u0000\u0007 \n Lovelace​  '), 'Ada Lovelace');
@@ -42,16 +40,6 @@ test('preferred name persists atomically under ~/.logox and clears', async () =>
     await writeFile(join(home, '.logox', 'user-profile.json'), '{broken');
     assert.equal(await loadUserName(home), undefined, 'a corrupt file never aborts startup');
   } finally {await rm(home, {recursive: true, force: true});}
-});
-
-test('onboarding name step returns a typed name and skips on empty Enter or Esc', async () => {
-  const seen: WizardQuestion[] = [];
-  assert.equal(await askPreferredName(async question => {seen.push(question); return {status: 'answered', value: '  Ada '};}), 'Ada');
-  assert.equal(seen[0]!.question, 'What should Logox call you?');
-  assert.equal(seen[0]!.allowEmpty, true);
-  assert.equal(await askPreferredName(answering({status: 'answered', value: '   '})), undefined);
-  assert.equal(await askPreferredName(answering({status: 'cancelled'})), undefined);
-  assert.equal(await askPreferredName(answering({status: 'answered', value: '__cancel'})), undefined);
 });
 
 test('existing users who completed onboarding are not offered it again', async () => {

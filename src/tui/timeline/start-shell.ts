@@ -15,6 +15,8 @@ export interface StartModel {
   readonly details?: readonly string[] | undefined;
   readonly version?: string | undefined;
   readonly recent: readonly StartRecent[];
+  /** Said to the person by name on a page without sessions. */
+  readonly greeting?: string | undefined;
 }
 export interface StartPaint {
   readonly width: number;
@@ -25,6 +27,8 @@ export interface StartPaint {
   readonly motion: boolean;
   /** The session the person chose, by hand or key. One that is not on the page gives way to the first that is; `null` once something is typed, when Enter sends it. */
   readonly pick?: string | null | undefined;
+  /** Another sheet lies over the page: only the picture and the name are drawn. */
+  readonly bare?: boolean | undefined;
 }
 /** Zero-based cells relative to the start area, x1 exclusive. */
 export interface StartHit {readonly x0: number; readonly x1: number; readonly y: number; /** `null` opens the list of all sessions. */ readonly sessionId: string | null}
@@ -45,11 +49,16 @@ export interface StartFrame {
 export const startChoice = (shown: readonly string[], pick: string | undefined): string | undefined => pick !== undefined && shown.includes(pick) ? pick : shown[0];
 export type StartShell = (model: StartModel, paint: StartPaint) => StartFrame | undefined;
 
+/** The hour of the person's own clock; the name only when they gave one. */
+export function greetingAt(now: Date, name?: string): string {
+  const hour = now.getHours(), part = hour >= 5 && hour < 12 ? 'morning' : hour >= 12 && hour < 18 ? 'afternoon' : 'evening';
+  return 'Good ' + part + (name ? ', ' + safeText(name) : '') + '.';
+}
 const label = (value: string) => safeText(value).replace(/[\t\r\n]+/g, ' ');
-export function startModel(welcome: Pick<Message, 'systemTitle' | 'text'>, version?: string, recent: readonly StartRecent[] = []): StartModel {
+export function startModel(welcome: Pick<Message, 'systemTitle' | 'text'>, version?: string, recent: readonly StartRecent[] = [], greeting?: string): StartModel {
   const raw = safeText(welcome.text).replace(/\t/g, '  ');
   const splitAt = raw.indexOf('\n\n');
-  return {title: welcome.systemTitle, version,
+  return {title: welcome.systemTitle, version, greeting,
     info: (splitAt >= 0 ? raw.slice(0, splitAt) : raw).split('\n'),
     details: splitAt >= 0 ? raw.slice(splitAt + 2).split('\n') : undefined,
     recent: recent.slice(0, 3).map(({sessionId, title, status, when}) => ({sessionId, title: label(title), status: label(status), when: label(when)}))};

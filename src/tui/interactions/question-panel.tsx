@@ -1,4 +1,4 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useLayoutEffect, useRef, useState} from 'react';
 import {Box, Text, useInput, usePaste} from 'ink';
 import stringWidth from 'string-width';
 import {familyPart} from '../appearance/family.js';
@@ -13,6 +13,7 @@ import {useAccent, useMouse, usePointer} from '../terminal/mouse.js';
 import {Caret} from '../terminal/caret.js';
 import {toggleColor, toggleMarker} from '../components/toggle-marker.js';
 import {graphemes, insert, erase, move, moveToLineEdge, type Draft} from '../input/editor.js';
+import {questionActionAt, type QuestionInput, type QuestionLayout} from './question-shell.js';
 import {questionTabNavigation, tabHeaderRows, type QuestionTab, type RowTarget} from './tab-bar.js';
 export type {QuestionTab} from './tab-bar.js';
 
@@ -33,6 +34,17 @@ export interface PanelQuestion {
   readonly secret?: boolean;
   readonly inputLabel?: string;
   readonly allowEmpty?: boolean;
+  /** The words of the empty input row, where a shell shows any. */
+  readonly placeholder?: string;
+  readonly enterLabel?: string;
+  /** Typed words are an answer of their own, never a note on the marked option. */
+  readonly ownWords?: boolean;
+  /** The detail explains the page; it is not what is being asked about. */
+  readonly quietDetail?: boolean;
+  /** The keys in the hint can be clicked. */
+  readonly keyHits?: boolean;
+  /** Answered: the page stands still and says what it waits for. It takes no keys but Esc. */
+  readonly wait?: string | undefined;
 }
 export interface QuestionSelection {readonly selected: readonly string[]; readonly custom?: string}
 export interface QuestionPanelProps {
@@ -56,6 +68,15 @@ export interface QuestionPanelProps {
   readonly tabs?: readonly QuestionTab[] | undefined;
   readonly onJump?: ((index: number) => void) | undefined;
   readonly motion?: boolean;
+  readonly initialError?: string | undefined;
+  /** The host lays the page out and paints it on the plane; the panel keeps the keys, the clicks and the caret. */
+  readonly float?: PanelFloat | undefined;
+}
+export interface FloatingPage {readonly input: QuestionInput; readonly pointer?: {readonly x: number; readonly y: number} | undefined}
+export interface PanelFloat {
+  readonly show: (page: FloatingPage | undefined) => void;
+  /** What the host drew, and where; undefined until the first page is laid out. */
+  readonly drawn?: {readonly layout: QuestionLayout; readonly x: number; readonly y: number} | undefined;
 }
 /** `lead`: the cursor and checkbox lead of a selectable row; hover lights the label after it, never this part. */
 interface Segment {text: string; color: string; bold?: boolean; lead?: boolean}
@@ -157,7 +178,7 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
   });
   // A drawn tab bar moves the question keys there, so the hint names the bar instead of implying ← / → work in the text.
   const navigate = input.canNavigate ? (tabBarShown ? ' · ↑ Bar · ←/→ Question' : ' · ←/→ Question') : '';
-  const hint = input.error || input.hint || `${question.multiSelect ? 'Space Toggle · ' : ''}Enter Submit${navigate} · Ctrl+K Fold · Esc ${question.escLabel ?? 'Cancel'}`;
+  const hint = input.error || input.hint || question.wait && `${question.wait} · Esc ${question.escLabel}` || `${question.multiSelect ? 'Space Toggle · ' : ''}Enter Submit${navigate} · Ctrl+K Fold · Esc ${question.escLabel ?? 'Cancel'}`;
   const inputName = question.inputLabel ?? (question.secret ? 'Input' : 'My view');
   const attachment = input.attached ? ` (${safeText(input.attached)})` : '';
   // The input is a one-row, cursor-following viewport. Newlines remain intact in its draft.
@@ -215,19 +236,19 @@ export function buildQuestionRows(input: QuestionRowsInput): {rows: QuestionRow[
 }
 
 interface LocalAnswer {draft: Draft; checked: number[]; focus: number; error: string; bodyOffset: number}
-function initialAnswer(question: PanelQuestion, initial?: QuestionSelection): LocalAnswer {
+function initialAnswer(question: PanelQuestion, initial?: QuestionSelection, error = ''): LocalAnswer {
   const options = question.options ?? [];
   const selected = initial?.selected ?? question.defaultSelected ?? [];
   let checked = options.flatMap((option, index) => selected.includes(option.label) ? [index] : []);
-  if (!question.multiSelect && options.length && !checked.length) checked = [0];
   const text = initial?.custom ?? '';
-  return {draft: {text, cursor: graphemes(text).length}, checked, focus: checked[0] ?? (options.length ? 0 : options.length), error: '', bodyOffset: 0};
+  if (!question.multiSelect && options.length && !checked.length && !(question.ownWords && text)) checked = [0];
+  return {draft: {text, cursor: graphemes(text).length}, checked, focus: checked[0] ?? (options.length && !text ? 0 : options.length), error, bodyOffset: 0};
 }
 
 /** Standalone controller. Production hosts can call the pure planner while retaining keyboard ownership. */
 export function QuestionPanel({question, position, total, width, height, y = 0, initialDraft, onAnswer, onDraftChange,
-  onCancel, onBack, onForward, collapsed = false, onToggleFold, readClipboard, tabs, onJump, motion = true}: QuestionPanelProps) {
-  const [local, setLocal] = useState(() => initialAnswer(question, initialDraft));
+  onCancel, onBack, onForward, collapsed = false, onToggleFold, readClipboard, tabs, onJump, motion = true, initialError, float}: QuestionPanelProps) {
+  const [local, setLocal] = useState(() => initialAnswer(question, initialDraft, initialError));
   /** The tab bar owns the keyboard: set by ↑ on the content's first row, cleared by ↓, Enter or any other key. */
   const [tabFocus, setTabFocus] = useState(false);
   const current = useRef(local); current.current = local;
@@ -240,7 +261,7 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
   /** A host that offers two or more tabs navigates between questions through the bar, never with the caret's arrows. */
   const hasTabs = !!tabs && tabs.length > 1;
   const selection = (state = current.current): QuestionSelection => ({selected: state.checked.map(index => options[index]!.label),
-    ...(state.draft.text || !options.length || question.allowEmpty ? {custom: state.draft.text} : {})});
+    ...(question.ownWords && state.checked.length ? {} : state.draft.text || !options.length || question.allowEmpty ? {custom: state.draft.text} : {})});
   const change = (state: LocalAnswer) => {current.current = state; setLocal(state); onDraftChange?.(selection(state));};
   useEffect(() => {
     if (identity.current.question !== question || identity.current.position !== position) {
@@ -253,6 +274,9 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
   useEffect(() => () => {live.current = false; clipboardEpoch.current++;}, []);
   useEffect(() => {if (collapsed) {clipboardEpoch.current++; setTabFocus(false);}}, [collapsed]);
   const invalidate = () => {clipboardEpoch.current++;};
+  const waiting = question.wait !== undefined;
+  /** Words of one's own stand in the place of a choice. */
+  const toInput = (state: LocalAnswer): LocalAnswer => ({...state, focus: inputIndex, ...(question.ownWords && !question.multiSelect ? {checked: []} : {})});
   const submit = () => {
     const value = selection();
     if (!value.selected.length && !value.custom?.trim() && !question.allowEmpty) {
@@ -261,10 +285,10 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
     invalidate(); onAnswer(value);
   };
   const type = (text: string) => {
-    if (!hasInput) return;
+    if (!hasInput || waiting) return;
     const next = insert(current.current.draft, text);
     if (Array.from(next.text).length > 8000) {change({...current.current, error: 'Answer maximum 8000 characters'}); return;}
-    change({...current.current, draft: next, error: ''});
+    change({...question.ownWords ? toInput(current.current) : current.current, draft: next, error: ''});
   };
   const focusOption = (index: number, toggle = false) => {
     const state = current.current;
@@ -277,7 +301,8 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
     if (key.eventType === 'release') return;
     if (key.ctrl && text.toLowerCase() === 'k') {invalidate(); onToggleFold(); return;}
     if (collapsed) return;
-    if (key.escape) {invalidate(); live.current = false; onCancel(); return;}
+    if (key.escape) {invalidate(); live.current = waiting; onCancel(); return;}
+    if (waiting) return;
     if ((key.ctrl || key.meta) && text.toLowerCase() === 'v' && readClipboard) {
       const epoch = ++clipboardEpoch.current;
       void readClipboard().then(value => {
@@ -296,7 +321,7 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
     if (tabFocus) setTabFocus(false);
     if (key.return) {submit(); return;}
     if (key.tab) {
-      if (hasInput && state.focus < options.length) change({...state, focus: inputIndex});
+      if (hasInput && state.focus < options.length) change(toInput(state));
       else if (options.length) focusOption(state.checked[0] ?? 0);
       return;
     }
@@ -304,7 +329,7 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
       const direction = key.downArrow ? 1 : -1;
       if (key.meta) {change({...state, bodyOffset: Math.max(0, Math.min(layout.bodyMaxOffset, state.bodyOffset + direction))}); return;}
       const next = Math.max(0, Math.min(options.length - (hasInput ? 0 : 1), state.focus + direction));
-      if (next < options.length) focusOption(next); else change({...state, focus: inputIndex});
+      if (next < options.length) focusOption(next); else change(toInput(state));
       return;
     }
     if (key.leftArrow || key.rightArrow) {
@@ -326,6 +351,16 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
   });
   const state = identity.current.question === question && identity.current.position === position ? local : initialAnswer(question, initialDraft);
   const pointer = usePointer(), hoverColor = useAccent();
+  const drawn = float?.drawn, show = float?.show;
+  // The host only needs to know which target the pointer is on.
+  const over = drawn && pointer ? drawn.layout.hits.find(hit => pointer.x - drawn.x >= hit.x && pointer.x - drawn.x < hit.x + hit.width && pointer.y - drawn.y >= hit.y && pointer.y - drawn.y < hit.y + hit.height) : undefined;
+  const overX = over?.x, overY = over?.y;
+  useLayoutEffect(() => {
+    show?.({input: {question, position, total, focused: true, cursor: state.draft.cursor,
+      draft: {selected: state.focus, checked: state.checked, text: state.draft.text, error: waiting ? '' : state.error}},
+    pointer: overX === undefined || overY === undefined || waiting ? undefined : {x: overX, y: overY}});
+  }, [show, question, position, total, waiting, state.draft, state.focus, state.checked, state.error, overX, overY]);
+  useLayoutEffect(() => () => show?.(undefined), [show]);
   const hoveredTabX = pointer && pointer.y === y + 1 ? pointer.x : undefined;
   const layout = buildQuestionRows({question, position, total, width, height, y, tabs, focus: state.focus, checked: state.checked,
     text: state.draft.text, cursor: state.draft.cursor, attached: !question.multiSelect && state.focus < options.length && state.draft.text ? options[state.focus]?.label ?? null : null,
@@ -335,6 +370,25 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
   const tabBar = hasTabs && layout.rows.some(line => line.targets !== undefined && line.targets.length > 0);
   useEffect(() => {if (!tabBar && tabFocus) setTabFocus(false);}, [tabBar, tabFocus]);
   useMouse(event => {
+    if (float) {
+      if (!drawn || event.x < drawn.x || event.y < drawn.y || event.y >= drawn.y + drawn.layout.height) return;
+      const action = questionActionAt(drawn.layout, event.x - drawn.x, event.y - drawn.y);
+      if (collapsed) {if (event.action === 'press' && event.button === 0) {invalidate(); onToggleFold();} return;}
+      if (action === 'cancel' && event.action === 'press' && event.button === 0) {invalidate(); live.current = waiting; onCancel(); return;}
+      if (waiting) return;
+      const state = current.current;
+      if (event.action === 'wheel_up' || event.action === 'wheel_down') {
+        if (options.length) focusOption(Math.max(0, Math.min(options.length - 1, state.focus + (event.action === 'wheel_up' ? -1 : 1))));
+        return;
+      }
+      if (event.action !== 'press' || event.button !== 0) return;
+      // The first click chooses, a click on what is chosen already goes on with it.
+      if (typeof action === 'number') {if (!question.multiSelect && state.focus === action) submit(); else focusOption(action, !!question.multiSelect);}
+      else if (action === 'input') change(toInput(state));
+      else if (action === 'submit') submit();
+      return;
+    }
+    if (waiting) return;
     if (event.x < 0 || event.x >= width || event.y < y || event.y >= y + (collapsed ? 1 : layout.rows.length)) return;
     if (event.action === 'wheel_up' || event.action === 'wheel_down') {
       if (collapsed) return;
@@ -353,8 +407,9 @@ export function QuestionPanel({question, position, total, width, height, y = 0, 
     if (typeof action === 'number') focusOption(action, !!question.multiSelect);
     else if (action === 'fold') {invalidate(); onToggleFold();}
     else if (action === 'submit') submit();
-    else if (action === 'input') change({...current.current, focus: inputIndex});
+    else if (action === 'input') change(toInput(current.current));
   });
+  if (float) return drawn?.layout.caret && !waiting && !collapsed ? <Caret at={{x: drawn.x + drawn.layout.caret.x, y: drawn.y + drawn.layout.caret.y}}/> : null;
   if (collapsed) return <Text color={palette.muted} wrap="truncate">{clipLine('Waiting for your answer · Ctrl+K Expand', Math.max(1, width))}</Text>;
   return <Box flexDirection="column" width={Math.max(1, width)}>
     {layout.rows.map((line, index) => {

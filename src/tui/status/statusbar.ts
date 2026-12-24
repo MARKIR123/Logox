@@ -201,12 +201,14 @@ const registry: Readonly<Record<StatusbarId, Descriptor>> = {
       : unique([label, 'Account']).map(plain);
   }},
   model: {icon: (status, appearance) => modelMark(status.model?.model, appearance.modelMarks), token: 'question', build: status => {
-    if (!status.model) return [plain('No model')];
+    if (!status.model?.model) return [plain('No model')];
     const model = clean(displayModelName(status.model.model));
     return unique([model, shortModel(model)]).map(plain);
   }},
   effort: {icon: '', token: status => effortTokens[status.effort ?? ''] ?? 'muted',
     build: status => {
+      // Before a model is connected there is no thinking to speak of.
+      if (status.model?.model === '') return [];
       const effort = status.effort === 'Unsupported' ? 'unsupported' : status.effort === 'Unavailable' ? 'unavailable' : status.effort ?? 'unsupported';
       return [plain('Thinking ' + effort), plain(effort)];
     }},

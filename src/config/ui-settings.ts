@@ -133,6 +133,8 @@ export class UiPreferences {
   get(): Readonly<UiPreferencesData> {return this.data;}
   /** True when a preference file was read (or written); false means everything is still the default. */
   get saved(): boolean {return this.existed;}
+  /** How the critters show when they show, whether or not they do now. */
+  get shownTheater(): 'auto' | 'always' {return this.data.theater === 'off' ? this.data.theaterBeforeOff ?? defaultTheater : this.data.theater;}
   /** Toggle the latest saved choice, even after a restart or another terminal's change. */
   toggleTheater(): Promise<void> {
     return this.update(current => ({theater: current.theater === 'off' ? current.theaterBeforeOff ?? defaultTheater : 'off'}));

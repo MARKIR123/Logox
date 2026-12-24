@@ -10,7 +10,7 @@ Use `workspace-hub.ts:WorkspaceHub.blankSession()` only for browser creation. Sk
 |---|---|---|
 | Limit stdio and browser children | `child-budget.ts:ChildBudget` | `src/extensions/mcp-client.ts:McpClient`, `tests/child-budget.test.ts` |
 | Share services between projects | `shared-services.ts:createSharedServices()` | `src/project-host.ts:ProjectHost.open()` |
-| Initialize user profiles on the first host activation | `shared-services.ts:SharedServices.ensureProfiles()` | Concurrent projects await the same copy before loading their own actor catalogs. |
+| Initialize user profiles on the first host activation | `shared-services.ts:SharedServices.ensureProfiles()` | It adds the missing profiles, then checks them. Concurrent projects await the same copy before loading their own actor catalogs. |
 | Register, rename or hide a workspace | `workspace-registry.ts:WorkspaceRegistry` | `contracts.ts:workspaceEntrySchema`, `src/config/project-data.ts:workspaceKeyFor()` |
 | Rename a session | `workspace-hub.ts:WorkspaceHub.renameSession()` | A live writer keeps a temporary title until its first task. Cold edits take a catalog lease without starting a host. See `tests/session-terminal.test.tsx`. |
 | Browse projects and manage cold history | `workspace-catalog.ts:WorkspaceCatalog` | `src/store/sessions.ts:SessionManager.forData()`, `src/store/session-pins.ts:SessionPins` |

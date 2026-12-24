@@ -31,7 +31,8 @@ import {TaskModels, TaskModelLedger} from './actors/task-models.js';
 import {runsTaskModel, settledForHarvest, waitsOnPeers} from './actors/facts.js';
 import type {Config} from './config/config.js';
 import {StateFile, preferenceSchema} from './config/model-preferences.js';
-import {uiSettings} from './config/ui-settings.js';
+import {applyUiSettings, uiSettings} from './config/ui-settings.js';
+import {applyThemePreset} from './config/theme-presets.js';
 import {RoundNotifier} from './tui/terminal/notify.js';
 import {terminalFocus} from './tui/terminal/focus.js';
 import {UsageLedger} from './context/usage.js';
@@ -46,7 +47,6 @@ import {resolveProviderCapabilities, usesAppendOnlyHistory} from './providers/ca
 import {ProviderRegistry} from './providers/registry.js';
 import {SessionAccount} from './providers/session-account.js';
 import {LoginFlow} from './providers/login.js';
-import {askPreferredName} from './providers/login-wizard.js';
 import {createProviderManagement} from './providers/management.js';
 import type {SharedServices} from './host/shared-services.js';
 import {readOnboardingPrefs, markOnboardingDone, markOnboardingSkipped, shouldOfferOnboarding, ONBOARDING_VERSION} from './config/onboarding-preferences.js';
@@ -80,7 +80,7 @@ import type {CommandContext} from './commands.js';
 import {createModelSelection} from './commands/model-selection.js';
 import {createProvidersPage} from './commands/providers-page.js';
 import {createCommandContext, workbenchEvalOptions} from './commands/command-context.js';
-import {createPages} from './commands/pages.js';
+import {createPages, selectedTheme} from './commands/pages.js';
 import {createSessionStatus} from './app/status.js';
 import {createRequestAssembly} from './app/request.js';
 import {consultColleague} from './app/consultation.js';
@@ -358,7 +358,7 @@ export async function createSessionApplication(options: SessionApplicationOption
     await modelPool.syncProvider(provider).catch(() => {});
     receipt('Signed in to ' + provider + '.', 'status', undefined, owner);
   }, (input, init) => registry.fetcher(input, init), undefined, accounts, () => ensemble.isBusy());
-  const providers = createProviderManagement({registry, modelPool, actors, actorServices, tools, config, env: options.env ?? process.env, authentication,
+  const providers = createProviderManagement({registry, modelPool, actors, actorServices, tools, config, homeDir, env: options.env ?? process.env, authentication,
     signal: commands.signal, selection: modelSelection.current, saveSelection: modelSelection.saveSelection, notice, receipt});
   let loginError = '';
   const stopLoginErrors = authentication.subscribe(() => {
@@ -576,8 +576,6 @@ export async function createSessionApplication(options: SessionApplicationOption
       parts: [{text: 'Restored ' + skill.name + ' twice — add `pinned: true` to keep it'}, {text: skill.path}]});
   };
   const welcomeTitle = 'Session ' + session;
-  const welcomeSelection = modelSelection.current();
-  const modelLabel = welcomeSelection.model ? `${welcomeSelection.provider}/${welcomeSelection.model}` : undefined;
   const reentryBrief = replayed.hasHistory || !options.arrival ? undefined : await collectProjectReentry({
     cwd,
     dataDir: options.dataDir,
@@ -594,11 +592,15 @@ export async function createSessionApplication(options: SessionApplicationOption
       return {memories: unreadMemories, skills: unreadSkills};
     },
   }).catch(() => undefined);
-  const {body: welcomeBody} = formatWelcomeBody({modelLabel, brief: reentryBrief});
-  systems.emit(welcomeTitle + '\n' + welcomeBody, 'task_notice', DIRECTOR_ID, undefined, false, {
-    presentation: 'welcome',
-    ...(reentryBrief?.latestSession ? {reentry: true} : {}),
-  });
+  /** Said again when the first setup changed what it says: the page shows the last one. */
+  const welcome = () => {
+    const {provider, model} = modelSelection.current();
+    systems.emit(welcomeTitle + '\n' + formatWelcomeBody({modelLabel: model ? `${provider}/${model}` : undefined, brief: reentryBrief}).body, 'task_notice', DIRECTOR_ID, undefined, false, {
+      presentation: 'welcome',
+      ...(reentryBrief?.latestSession ? {reentry: true} : {}),
+    });
+  };
+  welcome();
   if (replayed.hasHistory) {
     const restoreSummary = formatRestoreSummary({...replayed.summary, openPlan: summarizeOpenPlan(plans.active())});
     if (restoreSummary) systems.emit(restoreSummary, 'task_notice', DIRECTOR_ID, undefined, false, {presentation: 'status'});
@@ -618,10 +620,32 @@ export async function createSessionApplication(options: SessionApplicationOption
     }
   });
   const input = createInput({session, state, store, ensemble, openPlanRoot: () => plans.openPlanRoot(), systems, notice, beforeTask: async () => {await options.beforeTask(); await accounts.persist();}});
+  /** The first setup, at the first start and behind `/setup`. The page behind it shows every choice at once. */
+  const setUp = async (owner: string): Promise<void> => {
+    state.loginOwner = owner;
+    const had = modelSelection.current().model, family = ui.get().themeFamily;
+    const outcome = await providers.firstRun(owner, {
+      name: () => ui.userName, saveName: name => ui.saveName(name),
+      ...(family === 'retro-modern' ? {look: {
+        current: () => selectedTheme(ui, family), show: name => {applyThemePreset(name, family);},
+        keep: async name => {await ui.save({retroTheme: name}); applyThemePreset(name, family);},
+      }} : {}),
+      critters: {
+        shown: () => ui.get().theater !== 'off', show: on => applyUiSettings({theater: on ? ui.shownTheater : 'off'}),
+        keep: on => ui.save({theater: on ? ui.shownTheater : 'off'}),
+      },
+    });
+    const {model} = modelSelection.current();
+    if (outcome === 'connected') markOnboardingDone(ONBOARDING_VERSION, homeDir);
+    else if (!readOnboardingPrefs(homeDir).completed) markOnboardingSkipped(ONBOARDING_VERSION, homeDir);
+    if (model !== had) welcome();
+    if (outcome === 'connected') receipt('Setup complete · ' + model, 'status', undefined, owner);
+    else receipt('Setup closed. /setup opens it again.', 'status', undefined, owner);
+  };
   const submitCommand = createSubmit({onUndo: owner => systems.recordAction('undo', owner), session, cwd, homeDir, state, env: options.env ?? process.env, resourceOptions: options.resourceOptions, store, journal,
     surfaces, authentication, ensemble, permissions, tools, toolRegistry, actors, actorServices, plans, resources, contexts, registry, modelPool, owners,
     memory: {prompt: anamnesis.lifecycle.memoryPrompt, refresh: anamnesis.lifecycle.refreshMemory}, anamnesis: anamnesis.api, ...(options.editFile ? {editFile: options.editFile} : {}), shellJobs, ui, signal: commands.signal, notice, receipt, queryResult, input, modelSelection, providers, pages, buildContext,
-    sessionCommand: options.sessionCommand, requireIdle, foregroundSubmitted: () => anamnesis.lifecycle.foregroundSubmitted()});
+    sessionCommand: options.sessionCommand, requireIdle, setUp, foregroundSubmitted: () => anamnesis.lifecycle.foregroundSubmitted()});
   state.userName = ui.userName;
   const stopProfile = ui.onUserName(name => {state.userName = name;});
   return {
@@ -662,22 +686,7 @@ export async function createSessionApplication(options: SessionApplicationOption
         process.execArgv.some(arg => arg.startsWith('--test'));
       const onboardingPrefs = readOnboardingPrefs(homeDir);
       if (interactive && shouldOfferOnboarding(onboardingPrefs) && !modelSelection.current().model && !checkpoints.length && session !== 'demo' && !isTest && Boolean(process.stdout.isTTY)) {
-        void (async () => {
-          if (!ensemble.isBusy() && !authentication.getSnapshot()) {
-            state.loginOwner = DIRECTOR_ID;
-            // Optional first step: Enter on an empty field or Esc skips it and setup continues.
-            const preferred = await askPreferredName(authentication.ask);
-            if (preferred) await ui.saveName(preferred).catch(() => {});
-            const outcome = await providers.loginWizard(DIRECTOR_ID);
-            if (outcome === 'added' || outcome === 'signed-in') {
-              markOnboardingDone(ONBOARDING_VERSION, homeDir);
-              receipt('Setup complete! Model preference activated.', 'status', undefined, DIRECTOR_ID);
-            } else if (outcome === 'cancelled') {
-              markOnboardingSkipped(ONBOARDING_VERSION, homeDir);
-              notice('Setup skipped — run /setup anytime to re-launch.', 'command_result', DIRECTOR_ID, undefined, {presentation: 'silent'});
-            }
-          }
-        })().catch(() => {});
+        if (!ensemble.isBusy() && !authentication.getSnapshot()) void setUp(DIRECTOR_ID).catch(() => {});
       }
     },
     commandContext: (actorId?: string): CommandContext => modelSelection.completionContext(actorId),

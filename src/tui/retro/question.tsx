@@ -5,6 +5,7 @@
 import {Text} from 'ink';
 import {palette} from '../appearance/theme.js';
 import {accentFor} from '../appearance/accent.js';
+import {mixHex} from '../appearance/colors.js';
 import {graphemes} from '../input/editor.js';
 import type {QuestionAction, QuestionArea, QuestionFacts, QuestionHit, QuestionLayout, QuestionShell} from '../interactions/question-shell.js';
 import {clipEllipsis, displayWidth, safeText, wrapCells} from '../terminal/text.js';
@@ -56,7 +57,10 @@ function choices(facts: QuestionFacts, width: number, details: 'full' | 'line' |
       const words: Ink = {x: beside ? tab : start, text, color: on ? palette.fg : palette.muted};
       if (beside) (rows[at] ??= []).push(words); else rows.push([words]);
     });
-    if (badge && !said.length && start + displayWidth(label[0] ?? '') + GAP + displayWidth(badge) <= width - MARGIN) rows[0]!.push({x: width - MARGIN - displayWidth(badge), text: badge, color: palette.muted});
+    // What state the choice is in stands at the right, if the words leave room for it. The origin goes first, then the state.
+    const free = width - MARGIN - GAP - Math.max(...rows[0]!.map(ink => ink.x + displayWidth(ink.text))), state = option.badge?.at(-1)?.text ?? '';
+    const shown = [badge, state].find(text => text && displayWidth(text) <= free);
+    if (shown) rows[0]!.push({x: width - MARGIN - displayWidth(shown), text: shown, color: option.badge?.at(-1)?.tone === 'success' ? palette.success : palette.muted});
     return rows.map(inks => ({inks, action: index, on}));
   });
 }
@@ -74,7 +78,7 @@ export function typed({text, cursor: at, secret, hint, on}: {readonly text: stri
 }
 function own(facts: QuestionFacts, width: number) {
   const count = facts.question.options?.length ?? 0;
-  return typed({text: facts.text, cursor: facts.cursor, secret: facts.question.secret, hint: facts.question.inputLabel ?? (count ? 'Or type your own answer' : 'Type your answer'), on: !facts.tabFocused && facts.selected === count}, width);
+  return typed({text: facts.text, cursor: facts.cursor, secret: facts.question.secret, hint: facts.question.placeholder ?? facts.question.inputLabel ?? (count ? 'Or type your own answer' : 'Type your answer'), on: !facts.tabFocused && facts.selected === count && facts.question.wait === undefined}, width);
 }
 
 /** The keys belong to the input box until the person comes over, by Tab or by a click. */
@@ -102,13 +106,18 @@ function plan(facts: QuestionFacts, width: number, height: number, accent: strin
     return {rows: rows.slice(0, height)};
   }
   const asked = wrapCells(safeText(question.question), inner, {trim: true}).map((text): Row => ({inks: [{x: MARGIN, text, color: palette.strong, bold: true}]}));
-  const about = [question.detail, question.link].filter((value): value is string => !!value).flatMap((value, index) => wrapCells(safeText(value), inner, {trim: true}).map((text): Row => ({inks: [{x: MARGIN, text, color: value === question.link ? palette.link : palette.fg}]})));
-  const input = !question.hideCustomInput || !count ? own(facts, width) : undefined;
+  const about = [question.detail, question.link].filter((value): value is string => !!value).flatMap((value, index) => wrapCells(safeText(value), inner, {trim: true}).map((text): Row => ({inks: [{x: MARGIN, text, color: value === question.link ? palette.link : question.quietDetail ? mixHex(palette.fg, palette.muted, 0.55) : palette.fg}]})));
+  const input = !question.hideCustomInput || !count && question.wait === undefined ? own(facts, width) : undefined;
   // Too long for the row: the least needed goes first, never half a word of the last.
-  const keys = [several ? '↑ to the questions' : '', count ? '↑↓ choose' : '', question.multiSelect ? 'Space tick' : ''].filter(Boolean), always = ['Enter answer', 'Esc ' + (question.escLabel ?? 'later').toLowerCase()];
+  const keys = [several ? '↑ to the questions' : '', count ? '↑↓ choose' : '', question.multiSelect ? 'Space tick' : ''].filter(Boolean), waits = question.wait || undefined, does = 'Enter ' + (question.enterLabel ?? 'answer'), leaves = 'Esc ' + (question.escLabel ?? 'later').toLowerCase(), always = waits ? [waits, leaves] : [does, leaves];
+  if (waits) keys.length = 0;
   const said = () => [...keys.filter(key => !key.startsWith('↑ ')), ...keys.filter(key => key.startsWith('↑ ')), ...always].join('   ');
   while (keys.length && displayWidth(said()) > width - 4) keys.shift();
-  const hint = words(error || (facts.focused ? said() : AWAY), error ? palette.error : palette.muted);
+  const foot0 = error || (facts.focused ? said() : AWAY), keyHit = (text: string, action: QuestionAction) => {
+    const at = foot0.lastIndexOf(text);
+    return at < 0 ? [] : [{x: MARGIN + displayWidth(foot0.slice(0, at)), width: displayWidth(text), action}];
+  };
+  const hint: Row = {...words(foot0, error ? palette.error : palette.muted), ...(question.keyHits && !error ? {hits: [...waits ? [] : keyHit(does, 'submit'), ...keyHit(leaves, 'cancel')]} : {})};
   // Give up space in this order: air, long descriptions, descriptions, the detail, the hint, then choices far from the current one. The question and its current choice stay.
   let airs = 3, body = [...asked, ...about], details: 'full' | 'line' | 'none' = 'full', list = choices(facts, width, details), foot = true;
   const size = () => 1 + body.length + list.reduce((sum, rows) => sum + rows.length, 0) + (input ? 1 : 0) + (foot ? 1 : 0) + airs;
@@ -145,6 +154,12 @@ export function askingSheet(inner: Plan, focused: boolean, area: QuestionArea): 
     <Text key={x} {...(part.color ? {color: part.color} : {})} {...(part.bg ? {backgroundColor: part.bg} : {})} bold={!!part.bold}>{part.text}</Text>)}</Text>);
   return {height: rows.length, ...(caret ? {caret} : {}), hits, content, paint};
 };
+
+/** Put aside: one row of the same glass, at the foot of the page, that opens again with a click. */
+export function retroFolded(title: string, area: QuestionArea): QuestionLayout {
+  const accent = accentFor(area.windowColor), name = clipEllipsis(flat(title), Math.max(1, area.width - MARGIN * 2 - 18));
+  return askingSheet({rows: [{action: 'submit', inks: [{x: MARGIN, text: name, color: accent, bold: true}, {x: MARGIN + displayWidth(name) + GAP, text: 'Ctrl+K open', color: palette.muted}]}]}, true, {...area, height: 1});
+}
 
 export const retroQuestion: QuestionShell = (facts, area) => {
   const width = Math.max(1, Math.floor(area.width)), height = Math.max(1, Math.floor(area.height));

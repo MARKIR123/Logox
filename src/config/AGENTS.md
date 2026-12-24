@@ -29,8 +29,8 @@ Workspace registration checks `project-data.ts:isWorkspacePath()` before resolvi
 | Add or change a `/settings` row (label, description, group, kind, options, default, persistence) | `settings-definitions.ts:settingDefinitions` | `settings-definitions.ts:settingsPages` (linked pages, including Providers), `ui-settings.ts:UiPreferences`, `tests/settings-definitions.test.ts` |
 | Presentation preferences read by renderers (tool tint, per-theme background overrides, thinking display, diff layout, tool output (`concise`/`verbose`), splash, animated cursor, enter key, notify) | `ui-settings.ts:uiSettings()` | `ui-settings.ts:applyUiSettings`, `~/.logox/ui-preferences.json` |
 | Shared display name | `ui-settings.ts:UiPreferences.saveName()` | Each session copies the initial name and follows `ui-settings.ts:UiPreferences.onUserName()` until close. |
-| Preferred user name (`/name`, onboarding step, live timeline label) | `user-profile.ts:sanitizeUserName()` | `user-profile.ts:saveUserName()`, `src/context/environment.ts:formatEnvironment()` |
-| First-run onboarding flag | `onboarding-preferences.ts:shouldOfferOnboarding()` | `~/.logox/` onboarding file |
+| Preferred user name (`/name`, first setup, start page greeting, live timeline label) | `user-profile.ts:sanitizeUserName()` | `user-profile.ts:saveUserName()`, `src/context/environment.ts:formatEnvironment()` |
+| First-run onboarding flag | `onboarding-preferences.ts:shouldOfferOnboarding()` | `~/.logox/` onboarding file; the pages are `src/providers/first-run.ts:runFirstRun` |
 
 ## 3. Common Changes
 ### Add a config key

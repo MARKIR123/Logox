@@ -47,6 +47,8 @@ export async function saveUserName(homeDir: string, raw: string | undefined): Pr
 let displayName: string | undefined;
 let revision = 0;
 /** Live label the timeline uses for the human speaker; renderers read it, the application owns it. */
+/** The chosen name; undefined for a person who gave none. */
+export function userName(): string | undefined {return displayName;}
 export function userLabel(): string {return displayName ?? DEFAULT_USER_LABEL;}
 export function userLabelRevision(): number {return revision;}
 export function setUserLabel(name: string | undefined): void {

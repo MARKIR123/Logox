@@ -41,7 +41,7 @@ export const commandCatalog: readonly CommandDefinition[] = [
   {name: 'anamnesis', usage: '/anamnesis [recap|dream]', description: 'Recap and memory: review what was learned, or run it', argument: 'none'},
   {name: 'name', usage: '/name [new name | --reset]', description: 'Show, set or clear the name Logox calls you', argument: 'text'},
   {name: 'doctor', usage: '/doctor', description: 'Check fonts, browser, ripgrep, credentials and actors', argument: 'none'},
-  {name: 'setup', usage: '/setup', description: 'Run the first setup again (providers and models)', argument: 'none'},
+  {name: 'setup', usage: '/setup', description: 'Name, model connection and look, step by step', argument: 'none'},
 ] as const;
 
 /** Public names only; TUI does not read auth or make remote requests during typing. */

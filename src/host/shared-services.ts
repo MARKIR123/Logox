@@ -65,8 +65,8 @@ export async function createSharedServices(options: SharedServicesOptions = {}):
     childBudget: new ChildBudget(),
     // Hosts starting together must not load a partially copied set of user profiles.
     ensureProfiles() {
-      return profiles ??= (resolve(home) === resolve(homedir()) ? assertActorProfiles(home)
-        : seedActorProfiles(home).then(() => {})).catch(error => {profiles = undefined; throw error;});
+      // A package manager may skip install scripts, so the first start puts the missing ones in place. It never writes over a file that is there.
+      return profiles ??= seedActorProfiles(home).then(() => assertActorProfiles(home)).catch(error => {profiles = undefined; throw error;});
     },
     authStorage: new AuthStorage(options.authPath ?? join(root, 'auth.json')),
     customProviders: new CustomProviderStorage(join(root, 'custom-providers.json')),

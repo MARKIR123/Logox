@@ -201,17 +201,18 @@ export interface ModelSettings {
  * A template is not a provider by itself; it becomes one when the user saves a record for it (`catalog: true` in the provider store).
  * `account` marks an account-only template: its credential is a browser account sign-in (OAuth), it has no API-key flow and no `api_key_env`.
  * `accountSibling` lets an API-key template name the account template for the same vendor (the /login list then reminds the user that the account is signed in).
+ * `label` is the name people know it by, `starters` the models the first setup puts on top (the first one listed by the service is preselected).
  * `family` names the model catalog the template shares with others (capacity table, reasoning protocol); unset means its own name.
  */
-export const presets: Record<string, {kind: ModelSettings['kind']; base_url: string; api_key_env?: string; model_kinds?: Record<string, ModelSettings['kind']>; account?: boolean; accountSibling?: string; family?: string; description: string; listed?: false}> = {
-  deepseek: {kind: 'openai_compat', base_url: 'https://api.deepseek.com', api_key_env: 'DEEPSEEK_API_KEY', description: 'DeepSeek official API'},
-  openai: {kind: 'openai_compat', base_url: 'https://api.openai.com/v1', api_key_env: 'OPENAI_API_KEY', accountSibling: 'openai-auth', description: 'OpenAI API (pay-as-you-go)'},
+export const presets: Record<string, {kind: ModelSettings['kind']; base_url: string; api_key_env?: string; model_kinds?: Record<string, ModelSettings['kind']>; account?: boolean; accountSibling?: string; family?: string; label?: string; starters?: readonly string[]; description: string; listed?: false}> = {
+  deepseek: {kind: 'openai_compat', base_url: 'https://api.deepseek.com', api_key_env: 'DEEPSEEK_API_KEY', label: 'DeepSeek', starters: ['deepseek-v4-pro', 'deepseek-flash'], description: 'DeepSeek official API'},
+  openai: {kind: 'openai_compat', base_url: 'https://api.openai.com/v1', api_key_env: 'OPENAI_API_KEY', accountSibling: 'openai-auth', label: 'OpenAI', starters: ['gpt-6.2-sol', 'gpt-6.1-sol'], description: 'OpenAI API (pay-as-you-go)'},
   // Account-only: ChatGPT OAuth always speaks streaming Responses on this endpoint (decided from the credential at request time, `http.ts:createProvider()`).
-  'openai-auth': {kind: 'openai_compat', base_url: 'https://api.openai.com/v1', account: true, family: 'openai', description: 'ChatGPT account (subscription)'},
+  'openai-auth': {kind: 'openai_compat', base_url: 'https://api.openai.com/v1', account: true, family: 'openai', label: 'ChatGPT account', starters: ['gpt-6.2-sol', 'gpt-6.1-sol'], description: 'ChatGPT account (subscription)'},
   // A user's local proxy, not a built-in provider: `listed: false` keeps its endpoint knowledge (default URL, the Claude routing below) without offering it as a template.
   // The local proxy serves Claude over the native Messages endpoint too; its OpenAI view of Claude intermittently mislabels the answer as reasoning.
   antigravity: {kind: 'openai_compat', base_url: 'http://127.0.0.1:8045/v1', model_kinds: {'claude-*': 'anthropic'}, description: 'Local Antigravity proxy on port 8045', listed: false},
-  anthropic: {kind: 'anthropic', base_url: 'https://api.anthropic.com/v1', api_key_env: 'ANTHROPIC_API_KEY', description: 'Anthropic Claude API'},
+  anthropic: {kind: 'anthropic', base_url: 'https://api.anthropic.com/v1', api_key_env: 'ANTHROPIC_API_KEY', label: 'Anthropic', starters: ['claude-opus-5-5', 'claude-sonnet-5-5'], description: 'Anthropic Claude API'},
 };
 /** Every listed template name, whether or not the user set it up. Entries with `listed: false` are known endpoints only (see `presets`). */
 export function templateNames(): string[] {return Object.entries(presets).filter(([, template]) => template.listed !== false).map(([name]) => name);}

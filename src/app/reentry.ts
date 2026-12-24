@@ -407,7 +407,7 @@ export function formatWelcomeBody(options: {
   const {modelLabel, brief, now = Date.now()} = options;
   const header = modelLabel
     ? `${modelLabel} · Type /help for assistance`
-    : 'Welcome to Logox Ensemble! No model configured yet.\n\nQuick setup:\n  • Run /login to connect providers (DeepSeek, OpenAI, Anthropic, or local)\n  • Or add your API key to .env in your project\n  • Type /doctor to diagnose environment readiness';
+    : 'Welcome to Logox. No model is connected yet.\n  /setup    Connect a model, step by step';
 
   if (!modelLabel) {
     const firstGuide = [

@@ -522,3 +522,11 @@ test('declining the delete confirmation returns to the edit menu; a closed wizar
   assert.equal(await runLoginWizard(closing.deps), 'cancelled');
   assert.equal(asked, 2, 'a closed wizard asks nothing more');
 });
+
+test('a form that opens after the application closed is answered as closed instead of waiting for ever', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'logox-wizard-closed-')); t.after(() => rm(cwd, {recursive: true, force: true}));
+  const flow = new LoginFlow(new AuthStorage(join(cwd, 'auth.json')), () => {});
+  await flow.close();
+  assert.deepEqual(await flow.ask({title: 'T', question: 'Which?', options: [{id: 'a', label: 'A', description: ''}]}), {status: 'closed'});
+  assert.equal(flow.getSnapshot(), null);
+});

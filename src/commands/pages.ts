@@ -38,7 +38,7 @@ import {shortcutRows} from './shortcuts.js';
 import {tabContent} from './tab-rows.js';
 import type {CommandSurfaces, PageActions, ThemeActions} from './surfaces.js';
 
-function selectedTheme(ui: UiPreferences, family: ThemeFamily): string {
+export function selectedTheme(ui: UiPreferences, family: ThemeFamily): string {
   const {theme, retroTheme} = ui.get();
   return resolveTheme(family === 'classic' ? theme : retroTheme, family)?.name ?? defaultTheme(family);
 }

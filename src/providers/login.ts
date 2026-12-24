@@ -10,6 +10,8 @@ export interface WizardDraft {readonly selected: readonly string[]; readonly cus
 export interface LocalWizardView {
   readonly key: number; readonly index: number; readonly questions: readonly WizardQuestion[];
   readonly answered: number;
+  /** The page is answered and stays while the run works: what it is waiting for, or nothing worth saying. It takes no keys but Esc. */
+  readonly wait?: string | undefined;
 }
 
 export function expandPortOrUrl(input: string): string {
@@ -106,6 +108,33 @@ export class LoginFlow {
     answers: (WizardDraft | undefined)[]; drafts: (WizardDraft | undefined)[];
     resolve: (answers: readonly WizardAnswer[] | null) => void} | undefined;
 
+  /** A guided run: its pages follow each other without the sheet closing in between. */
+  private guided: {ended: boolean; work?: AbortController | undefined; draft?: WizardDraft | undefined} | undefined;
+  async guide<T>(run: () => Promise<T>): Promise<T> {
+    if (this.state || this.wizardBatch || this.guided || this.closed) throw new Error('Authentication is already in progress.');
+    const own = this.guided = {ended: false};
+    try {return await run();}
+    finally {
+      if (this.guided === own) this.guided = undefined;
+      if (this.getSnapshot()?.phase === 'wizard' && !this.wizardBatch) this.publish(null);
+    }
+  }
+  /** Works while the answered page stays open and says what it waits for. Esc aborts `signal`. */
+  async hold<T>(wait: string, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const own = this.guided, controller = new AbortController();
+    if (own) own.work = controller;
+    if (own?.ended) controller.abort();
+    if (this.state?.wizard && !this.wizardBatch) this.publish({...this.state, wizard: {...this.state.wizard, wait}});
+    try {return await work(controller.signal);}
+    finally {if (own?.work === controller) own.work = undefined;}
+  }
+  /** The form is answered: a guided run keeps it on screen until its next page. */
+  private settle(draft?: WizardDraft): void {
+    if (!this.guided || this.guided.ended || !this.state?.wizard) {this.publish(null); return;}
+    this.guided.draft = draft;
+    this.publish({...this.state, wizard: {...this.state.wizard, wait: ''}});
+  }
+
   /** Local forms never enter runtime interactions, transcripts, or model context. */
   ask = async (question: WizardQuestion): Promise<WizardAnswer> =>
     (await this.askBatch([question]))?.[0] ?? {status: 'cancelled'};
@@ -116,14 +145,21 @@ export class LoginFlow {
       return;
     }
     const batch = this.wizardBatch;
-    if (batch) {this.wizardBatch = undefined; this.publish(null); batch.resolve(null);} else this.cancel();
+    if (batch) {this.wizardBatch = undefined; this.settle(); batch.resolve(null);}
+    else if (this.guided && this.state?.phase === 'wizard') this.guided.work?.abort();
+    else this.cancel();
   };
   askBatch = (questions: readonly WizardQuestion[]): Promise<readonly WizardAnswer[] | null> => {
-    if (this.state || this.wizardBatch) throw new Error('Authentication is already in progress.');
+    const guided = this.guided;
+    // A form that opens after the application closed would wait for an answer nobody can give.
+    if (this.closed || guided?.ended) return Promise.resolve([{status: 'closed'}]);
+    if (this.wizardBatch || this.state && !(guided && this.state.phase === 'wizard')) throw new Error('Authentication is already in progress.');
     if (!questions.length) return Promise.resolve([]);
+    const kept = questions[0]!.keepDraft ? guided?.draft : undefined;
+    if (guided) guided.draft = undefined;
     return new Promise(resolve => {
       this.wizardSequence++;
-      this.wizardBatch = {questions, index: 0, answers: [], drafts: [], resolve};
+      this.wizardBatch = {questions, index: 0, answers: [], drafts: kept ? [kept] : [], resolve};
       this.refreshWizard();
     });
   };
@@ -132,7 +168,7 @@ export class LoginFlow {
     this.publish(batch ? {phase: 'wizard', provider: '', error: '', collapsed: this.state?.collapsed ?? false,
       wizard: {key: this.wizardSequence, index: batch.index, questions: batch.questions, answered: batch.answers.filter(Boolean).length}} : null);
   }
-  wizardDraft = (): WizardDraft | undefined => this.wizardBatch?.drafts[this.wizardBatch.index];
+  wizardDraft = (): WizardDraft | undefined => this.wizardBatch ? this.wizardBatch.drafts[this.wizardBatch.index] : this.guided?.draft;
   keepWizardDraft = (draft: WizardDraft): void => {
     const batch = this.wizardBatch; if (batch) batch.drafts[batch.index] = draft;
   };
@@ -141,7 +177,7 @@ export class LoginFlow {
     batch.answers[batch.index] = draft; batch.drafts[batch.index] = draft;
     const next = batch.questions.findIndex((_question, index) => !batch.answers[index]);
     if (next >= 0) {batch.index = next; this.refreshWizard(); return;}
-    this.wizardBatch = undefined; this.publish(null);
+    this.wizardBatch = undefined; this.settle(draft);
     batch.resolve(batch.questions.map((question, index) => {
       const answer = batch.answers[index]!;
       return {status: 'answered', value: question.multiSelect ? answer.custom ?? '' : answer.selected[0] ?? answer.custom ?? '', selected: answer.selected};
@@ -158,7 +194,7 @@ export class LoginFlow {
   };
   /** Starts the browser sign-in of an account provider (`startOAuth`); resolves when it finished or was cancelled. A failure is published as `error` (and surfaced by the host) before the flow closes. */
   async browserLogin(provider: string, preserveModel = false): Promise<'done' | 'cancelled'> {
-    if (this.state || this.wizardBatch) throw new Error('Login already in progress. Complete or cancel first.');
+    if (this.wizardBatch || this.state && !(this.guided && this.state.phase === 'wizard')) throw new Error('Login already in progress. Complete or cancel first.');
     this.publish({phase: 'oauth', provider, error: ''});
     const generation = this.oauthGeneration + 1;
     const succeeded = await this.startOAuth('initial', undefined, preserveModel);
@@ -226,6 +262,7 @@ export class LoginFlow {
   cancel(): void {
     const batch = this.wizardBatch;
     // Closing is not Esc: the wizard must end, not reopen the previous page.
+    if (this.guided && this.state?.phase !== 'oauth') {this.guided.ended = true; this.guided.work?.abort();}
     if (batch) {this.wizardBatch = undefined; this.publish(null); batch.resolve([{status: 'closed'}]); return;}
     this.oauthGeneration++; this.oauthAbort?.abort();
     this.oauthSession?.cancel();

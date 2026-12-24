@@ -4,6 +4,8 @@ import {AccountPanel} from './account-panel.js';
 import {LoginWizardPanel} from './login-wizard.js';
 import type {LoginFlow, LoginState} from '../../providers/login.js';
 import {pageGround} from '../appearance/page-ground.js';
+import type {PanelFloat} from '../interactions/question-panel.js';
+import {questionActionAt} from '../interactions/question-shell.js';
 import {palette} from '../appearance/theme.js';
 import {hoverStyle} from '../appearance/hover.js';
 import {pointerOnRow} from '../appearance/selection.js';
@@ -20,7 +22,9 @@ export const EmbeddedLogin = createContext<((height: number, y: number) => React
  * The login surface: the local wizard form (its own mouse handling lives in `QuestionPanel`), or the browser sign-in in progress (link, error, Esc to cancel).
  * Login belongs to no window, so its accent is the theme accent (`palette.accent`); the cancel row is clickable and lights up under the pointer.
  */
-export function LoginDialog({flow, state, width, height, y, onClose, embedded}: {
+export function LoginDialog({flow, state, width, height, y, onClose, embedded, float}: {
+  /** The page lies on a sheet of glass the host paints; only its keys and clicks live here. */
+  float?: PanelFloat | undefined;
   embedded?: boolean | undefined;
   flow: LoginFlow; state: LoginState; width: number; height: number; y: number; onClose(): void;
   notice?: string;
@@ -34,13 +38,18 @@ export function LoginDialog({flow, state, width, height, y, onClose, embedded}: 
   });
   const cancellable = state.phase === 'oauth' && !state.error;
   useMouse(event => {
+    if (float && state.phase === 'oauth') {
+      if (event.action === 'press' && event.button === 0 && float.drawn && questionActionAt(float.drawn.layout, event.x - float.drawn.x, event.y - float.drawn.y) === 'cancel') flow.cancel();
+      return;
+    }
     if (!cancellable || event.action !== 'press' || event.button !== 0) return;
     if (pointerOnRow(event, y + CANCEL_ROW, CANCEL_LABEL.length, {x0: MARGIN})) flow.cancel();
   });
 
   if (state.phase === 'accounts' && state.accounts) return <AccountPanel flow={flow} state={state} view={state.accounts} width={width} height={height} y={y}/>;
-  if (state.phase === 'wizard') return <LoginWizardPanel embedded={embedded} flow={flow} state={state} width={width} height={height} y={y}/>;
+  if (state.phase === 'wizard') return <LoginWizardPanel float={float} embedded={embedded} flow={flow} state={state} width={width} height={height} y={y}/>;
 
+  if (float) return null;
   const hovered = cancellable && pointerOnRow(pointer, y + CANCEL_ROW, CANCEL_LABEL.length, {x0: MARGIN});
   const look = hoverStyle(hovered, palette.accent, {color: palette.muted});
   return <Box width={width} height={height} overflow="hidden" flexDirection="column" paddingX={MARGIN} {...pageGround()()}>

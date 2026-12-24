@@ -12,6 +12,7 @@ import {TerminalScreen} from './terminal-screen.js';
 import {App} from '../src/tui/app.js';
 import {createApplication} from '../src/application.js';
 import {loadConfig} from '../src/config/config.js';
+import {applyThemePreset} from '../src/config/theme-presets.js';
 import {palette} from '../src/tui/appearance/theme.js';
 import {MouseHost, type SgrMouseEvent} from '../src/tui/terminal/mouse.js';
 import {LoginDialog} from '../src/tui/login/login.js';
@@ -27,6 +28,8 @@ async function fixture() {
   const app = await createApplication({cwd, config, resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json'),
     fetcher: async () => new Response(JSON.stringify({data: [{id: 'fixture-model'}]})),
     provider: {respond: async () => {throw new Error('No model call is allowed');}}});
+  // The rows of Classic; the sheet of Retro Modern has its own tests in `retro-first-run.test.tsx`.
+  applyThemePreset('logox-dark', 'classic');
   const input = new Input(), output = new TerminalScreen(); output.columns = 80; output.rows = 28;
   let instance!: ReturnType<typeof render>;
   await act(async () => {
@@ -40,7 +43,8 @@ async function fixture() {
   };
   let submitted: Promise<unknown> | undefined;
   return {app, output, send, screen: () => output.lines.map(label).join('\n'),
-    begin: async () => {await act(async () => {submitted = app.submit('/login'); await delay(25);}); await flush();},
+    begin: async () => {await act(async () => {submitted = app.submit('/login');
+      for (let tries = 0; !app.authentication.getSnapshot() && tries < 200; tries++) await delay(10); await delay(25);}); await flush();},
     close: async () => {await act(async () => {await app.close(); await submitted; instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy(); await rm(cwd, {recursive: true, force: true});}};
 }
 const accentSgr = (hex: string) => `38;2;${parseInt(hex.slice(1, 3), 16)};${parseInt(hex.slice(3, 5), 16)};${parseInt(hex.slice(5, 7), 16)}`;
@@ -76,6 +80,7 @@ test('real /login: the wizard takes the mouse (hover lights a row, the wheel ste
 });
 
 test('browser sign-in: the cancel row lights under the pointer and a click cancels', async () => {
+  applyThemePreset('logox-dark', 'classic');
   const input = new Input(), output = new TerminalScreen(); output.columns = 60; output.rows = 10;
   const listeners = new Set<(event: SgrMouseEvent) => void>();
   let cancels = 0, instance!: ReturnType<typeof render>;

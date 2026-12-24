@@ -35,7 +35,7 @@ export interface QuestionArea {
   readonly width: number; readonly height: number;
   readonly pointer?: Point | undefined; readonly windowColor?: string | undefined; readonly motion?: boolean | undefined;
 }
-export type QuestionAction = number | 'input' | 'submit' | {readonly jump: number};
+export type QuestionAction = number | 'input' | 'submit' | 'cancel' | {readonly jump: number};
 export interface QuestionHit extends Point {readonly width: number; readonly height: number; readonly action: QuestionAction}
 /** All coordinates, including samples in paint, are relative to the panel. Ink content is the non-plane fallback. */
 export interface QuestionLayout {

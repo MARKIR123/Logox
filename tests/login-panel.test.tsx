@@ -11,6 +11,7 @@ import {TerminalScreen} from './terminal-screen.js';
 import {App} from '../src/tui/app.js';
 import {createApplication} from '../src/application.js';
 import {loadConfig} from '../src/config/config.js';
+import {applyThemePreset} from '../src/config/theme-presets.js';
 Object.assign(globalThis, {IS_REACT_ACT_ENVIRONMENT: true});
 class Input extends PassThrough {isTTY = true; setRawMode(): this {return this;} ref(): this {return this;} unref(): this {return this;}}
 async function fixture() {
@@ -19,6 +20,8 @@ async function fixture() {
   const app = await createApplication({cwd, config, resourceOptions: {home: cwd, boundary: cwd}, env: {}, authPath: join(cwd, 'auth.json'),
     fetcher: async () => new Response(JSON.stringify({data: [{id: 'fixture-model'}]})),
     provider: {respond: async () => {throw new Error('No model call is allowed');}}});
+  // The rows of Classic; the sheet of Retro Modern has its own tests in `retro-first-run.test.tsx`.
+  applyThemePreset('logox-dark', 'classic');
   const input = new Input(), output = new TerminalScreen(); output.columns = 80; output.rows = 28;
   const submissions: string[] = []; let instance!: ReturnType<typeof render>;
   await act(async () => {
@@ -32,7 +35,8 @@ async function fixture() {
   };
   let submitted: Promise<unknown> | undefined;
   return {app, input, output, submissions, key, screen: () => output.lines.join('\n'),
-    begin: async () => {await act(async () => {submitted = app.submit('/login'); await delay(25);}); await flush();},
+    begin: async () => {await act(async () => {submitted = app.submit('/login');
+      for (let tries = 0; !app.authentication.getSnapshot() && tries < 200; tries++) await delay(10); await delay(25);}); await flush();},
     finish: async () => {await act(async () => {await submitted;}); await flush();},
     close: async () => {await act(async () => {await app.close(); await submitted; instance.unmount();}); await instance.waitUntilExit(); input.destroy(); output.destroy(); await rm(cwd, {recursive: true, force: true});}, cwd};
 }

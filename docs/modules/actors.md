@@ -12,7 +12,7 @@ Logox 里的工作由几个角色分担：Logox 负责协调，Aletheia 调查�
 ## 档案的安装与覆盖
 
 1. 构建只把 `src/actors/profiles/` 复制到 `dist`，不碰用户目录。
-2. 安装时或执行 `logox --install-profiles`，把缺失的档案复制到 `~/.logox/actors/`，不覆盖已有文件。
+2. 启动时（或执行 `logox --install-profiles`）把缺失的档案复制到 `~/.logox/actors/`，不覆盖已有文件。
 3. 运行时从用户目录读取母本，再叠加项目覆盖。
 4. `npm run sync:profiles` 会强制替换角色目录，只用于开发，使用前请先备份。
 

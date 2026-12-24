@@ -217,6 +217,8 @@ test('valid Actor identity overrides decorative schemes but malformed colors nev
     }
   }
   assert.match(statusbarText({...status, effort: 'Unsupported'}, 80, [{id: 'effort', enabled: true}]), /Thinking unsupported/);
+  const none = statusbarText({...status, model: {...status.model!, model: ''}, effort: 'Unsupported'}, 80, [{id: 'model', enabled: true}, {id: 'effort', enabled: true}]);
+  assert.match(none, /No model/); assert.doesNotMatch(none, /Thinking/);
 });
 
 test('context never loses its usage gauge or USED label when compacted', () => {

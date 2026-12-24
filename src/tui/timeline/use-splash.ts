@@ -5,11 +5,12 @@ import {useEffect, useMemo, useRef, useState} from 'react';
 import {createRequire} from 'node:module';
 import type {Message} from '../../runtime/contracts.js';
 import {uiSettings} from '../../config/ui-settings.js';
+import {userName} from '../../config/user-profile.js';
 import type {ActorStyles} from '../appearance/actor-style.js';
 import {splashLines, taglineFor} from '../appearance/emblem.js';
 import {stepSplashLight, TAB_GLIDE_MS, TAB_GLIDE_TICK_MS, type SplashLightState} from '../appearance/lighting.js';
 import {palette} from '../appearance/theme.js';
-import {startModel, startSurface, type StartShell, type StartRecent} from './start-shell.js';
+import {greetingAt, startModel, startSurface, type StartShell, type StartRecent} from './start-shell.js';
 
 /** The package version for the splash; resolves both from dist/src/tui/timeline/ (4 levels) and dist/bundle/ (2 levels). */
 const APP_VERSION = (() => {
@@ -54,13 +55,14 @@ export function useSplash({welcome, width, timelineHeight, roles, themeVersion, 
 }
 
 /** A plane-owned start page. Inactive means a still, not a missing page. */
-export function useStartSurface({welcome, width, timelineHeight, themeVersion, pointer = null, motion = true, shell, recent, pick, active, moves}:
+export function useStartSurface({welcome, width, timelineHeight, themeVersion, pointer = null, motion = true, shell, recent, pick, active, moves, bare = false}:
   Omit<Parameters<typeof useSplash>[0], 'roles'> & {
-    roles?: ActorStyles; shell: StartShell | undefined; recent?: readonly StartRecent[] | undefined; pick?: string | null | undefined; active: boolean; moves: boolean;
+    roles?: ActorStyles; shell: StartShell | undefined; recent?: readonly StartRecent[] | undefined; pick?: string | null | undefined; active: boolean; moves: boolean; bare?: boolean;
   }) {
   const enabled = !!shell && !!welcome && uiSettings().startPage;
-  const model = useMemo(() => enabled && welcome ? startModel(welcome, APP_VERSION, recent) : undefined, [enabled, welcome, recent]);
+  const greeting = greetingAt(new Date(), userName());
+  const model = useMemo(() => enabled && welcome ? startModel(welcome, APP_VERSION, recent, greeting) : undefined, [enabled, welcome, recent, greeting]);
   return useMemo(() => model && shell ? startSurface(shell, model, {
-    width, height: timelineHeight, pointer, now: Date.now(), motion, pick,
-  }, active, moves) : undefined, [model, shell, width, timelineHeight, themeVersion, pointer, motion, pick, active, moves]);
+    width, height: timelineHeight, pointer, now: Date.now(), motion, pick, bare,
+  }, active, moves) : undefined, [model, shell, width, timelineHeight, themeVersion, pointer, motion, pick, bare, active, moves]);
 }
