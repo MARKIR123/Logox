@@ -188,4 +188,6 @@ logox --demo
 
 ## 许可
 
-[MIT](https://github.com/MARKIR123/Logox/blob/HEAD/LICENSE)
+代码以 [MIT](https://github.com/MARKIR123/Logox/blob/HEAD/LICENSE) 发布，可以自由使用、修改和分发，请保留版权声明。
+
+“Logox”这个名字和它的标志代表这个项目本身，不在 MIT 的授权范围内。欢迎做你自己的版本，请换一个名字，并说明它来自 Logox。

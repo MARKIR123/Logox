@@ -190,4 +190,6 @@ The [roadmap](https://github.com/MARKIR123/Logox/blob/HEAD/docs/ROADMAP.md) (中
 
 ## License
 
-[MIT](https://github.com/MARKIR123/Logox/blob/HEAD/LICENSE)
+The code is released under [MIT](https://github.com/MARKIR123/Logox/blob/HEAD/LICENSE): use, change and share it freely, and keep the copyright notice.
+
+The name "Logox" and its logo stand for this project and are not covered by the MIT License. You are welcome to make your own version: please give it another name and say that it comes from Logox.
